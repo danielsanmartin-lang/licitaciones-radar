@@ -1092,6 +1092,7 @@ progress:not([value]) { opacity: .7; }
 .pill.plazo-vencido { background: var(--rojo-tenue); color: var(--rojo); }
 .pill.incumbente { background: var(--ambar-tenue); color: var(--ambar); }
 .pill.anuncios { background: var(--relleno); color: var(--texto-sec); }
+.pill.sda { background: rgb(11 143 153 / .12); color: var(--turquesa); font-weight: 600; }
 /* Llegó ya adjudicada y sin plazo: gris, porque no pide nada, y con contorno para que se
    lea como etiqueta y no como dato. La explicación sale al pasar el ratón. */
 .pill.cerrada { background: var(--relleno); color: var(--texto-sec); cursor: help;
@@ -1130,6 +1131,9 @@ progress:not([value]) { opacity: .7; }
 }
 .dias.pronto { color: var(--ambar); }
 .dias.vencido { color: var(--rojo); }
+/* Un SDA abierto: no hay cuenta atrás que leer, solo que admite adhesiones. */
+.dias.sda { color: var(--turquesa); }
+.dias.sda span { font-size: 0.7em; letter-spacing: 0.02em; }
 .publicada {
   font-size: var(--txt-xs);
   color: var(--texto-ter);
@@ -1255,6 +1259,95 @@ progress:not([value]) { opacity: .7; }
   from { transform: translateX(24px); opacity: 0; }
   to { transform: none; opacity: 1; }
 }
+/* El aviso de adjudicaciones de lo que sigues: un diálogo encima de todo, que solo se
+ * quita con «OK». Encima de la ficha (20) y del aviso de lote (65), por debajo de nada. */
+.adjudicadas {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  padding: var(--e-5);
+  background: rgb(7 14 52 / .35);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  overflow-y: auto;
+}
+.adjudicadas[hidden] { display: none; }
+.adjudicadas-caja {
+  margin: auto;
+  width: min(560px, 100%);
+  padding: var(--e-6) var(--e-6) var(--e-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--e-4);
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio-xl);
+  box-shadow: var(--sombra-2);
+}
+.adjudicadas-caja h2 {
+  font: 700 var(--txt-xl)/1.3 var(--letra-titulo);
+  letter-spacing: -0.01em;
+}
+.adjudicadas-lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--e-3);
+}
+.adjudicadas-lista li {
+  padding: var(--e-3) var(--e-4);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.adjudicadas-lista .que { font-weight: 600; }
+.adjudicadas-lista li.seccion {
+  border: 0;
+  padding: var(--e-2) 0 0;
+  font-size: var(--txt-sm);
+  font-weight: 600;
+  color: var(--texto-sec);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.adjudicadas-lista .quien { font-size: var(--txt-sm); color: var(--texto-sec); }
+.adjudicadas-lista .gano { font-weight: 600; color: var(--verde); }
+.adjudicadas-lista .cuando { font-weight: 600; color: var(--acento-texto); }
+/* «Encaja el lote 3 · …»: lo que de verdad interesa de un contrato con muchos lotes. */
+.lote-encaja {
+  margin-top: 4px;
+  padding: 3px 8px;
+  border-left: 3px solid var(--acento);
+  background: var(--acento-tenue);
+  color: var(--acento-texto);
+  font-size: var(--txt-sm);
+  font-weight: 600;
+  border-radius: 0 var(--radio-sm) var(--radio-sm) 0;
+}
+/* Relicitación esperada (Vencimientos). La de confianza baja, apagada: es solo el fin
+ * del contrato menos unos meses. La ventana abierta, en ámbar: es el momento de llamar. */
+.pill.relicitacion { background: var(--acento-tenue); color: var(--acento-texto); }
+.pill.relicitacion.confianza-baja { background: var(--relleno); color: var(--texto-sec); }
+.pill.relicitacion.abierta { background: var(--ambar-tenue); color: var(--ambar); font-weight: 600; }
+.relicitacion-nota { color: var(--texto-sec); }
+
+/* Las bajas del organismo en la ficha de la licitación. */
+.bajas-lineas {
+  margin: 0;
+  padding-left: 1.1em;
+  font-size: var(--txt-sm);
+  color: var(--texto-sec);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adjudicadas-caja .boton-pri { align-self: flex-end; min-width: 96px; }
+
 .panel-fondo {
   position: fixed;
   inset: 0;
@@ -1389,6 +1482,20 @@ progress:not([value]) { opacity: .7; }
 .consejos ul { margin: 0; padding-left: 1.4em; }
 .consejos li { margin: 3px 0; }
 .consejos b { color: var(--texto); }
+
+/* La lista nueva del equipo, cuando espera a que decidas. Encima de todo y con el borde
+   del acento: es lo único de la pestaña que pide algo. */
+.aviso-equipo {
+  margin-bottom: var(--e-4);
+  padding: var(--e-4);
+  background: var(--acento-tenue);
+  border-radius: var(--radio-xl);
+  box-shadow: 0 0 0 1.5px var(--acento-borde);
+  font-size: var(--txt-md);
+}
+.aviso-equipo p { margin: 0 0 var(--e-3); }
+.aviso-equipo .botones { display: flex; gap: var(--e-3); flex-wrap: wrap; }
+.aviso-equipo .resultado { margin-top: var(--e-3); color: var(--texto-sec); }
 
 /* Cada perfil, una tarjeta de ajustes como las de Zepo Desk. */
 .perfil-caja {
@@ -2271,7 +2378,7 @@ progress:not([value]) { opacity: .7; }
   .cuerpo-ancho, .vista-cabecera { width: auto; padding: 0; margin: 0; }
   .vista-cabecera { padding-bottom: var(--e-3); }
 
-  .lateral, .panel, .panel-fondo, .arranque, .carga, .avisos, .vista-icono, .atras,
+  .lateral, .panel, .panel-fondo, .arranque, .adjudicadas, .carga, .avisos, .vista-icono, .atras,
   .detalle-barra, .analitica-filtros, .filtros, .kpis, .metodo, .tt,
   .boton-pri, .boton-sec, .estrella, .mas { display: none !important; }
   .solo-impresion { display: block; }

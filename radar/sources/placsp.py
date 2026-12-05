@@ -110,6 +110,13 @@ PROCEDIMIENTOS = {
     "999": "Otros",
 }
 
+# `cbc:ContractingSystemCode` (lista ContractingSystemTypeCode-2.08 de CODICE): qué
+# sistema de contratación es. Comprobado contra los títulos de una muestra: 2 establece un
+# sistema dinámico de adquisición y 4 es un contrato basado en uno (con su plazo de
+# verdad). El resto (0 no aplica, 1 y 3 acuerdo marco) no dice nada de SDA: None deja
+# decidir al título (ver `model.parece_sda`).
+SISTEMAS_SDA = {"2": True, "4": False}
+
 _RE_NIF = re.compile(r"^[A-Z]\d{8}$|^\d{8}[A-Z]$|^[A-Z]\d{7}[A-Z0-9]$")
 
 
@@ -367,6 +374,7 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
     lote_num, lote_desc, lotes = _texto_lotes(cfs)
 
     proc = _txt(cfs, "cac:TenderingProcess/cbc:ProcedureCode")
+    sistema = _txt(cfs, "cac:TenderingProcess/cbc:ContractingSystemCode")
     tipo = _txt(proyecto, "cbc:TypeCode") if proyecto is not None else None
     meses, inicio, fin = _periodo_ejecucion(proyecto)
 
@@ -415,6 +423,7 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
             (_txt(resultado, "cac:Contract/cbc:IssueDate") or "").split("+")[0] or None
             if resultado is not None else None),
         fecha_anuncio_adjudicacion=_fecha_anuncio_adjudicacion(cfs),
+        sda=SISTEMAS_SDA.get(sistema),
         raw={"lotes": lotes, "id_entry": id_entry} if lotes else {"id_entry": id_entry},
     )
 

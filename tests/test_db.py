@@ -658,5 +658,128 @@ class TestFusionTedPorOrgano(unittest.TestCase):
         self.assertEqual(db.parejas_ted_por_organo(self.con), ([], 0))
 
 
+
+class TestFusionTedSinPlazo(unittest.TestCase):
+    """La tercera regla: el previo y la adjudicación de TED siguen a su licitación.
+
+    El caso real: la «Estrategia de Cultura en Alfabetización mediática y ciberseguridad»
+    de Castilla-La Mancha se adjudicó en octubre y seguía en la Bandeja, abierta y «sin
+    plazo», por su anuncio previo de junio. El anuncio de licitación de TED estaba unido al
+    expediente de PLACSP; el previo y la adjudicación, sin plazo, se habían quedado fuera.
+    """
+
+    ORGANO = "Secretaría General de la Consejería de Hacienda"
+    TITULO = "España – Servicios de enseñanza y formación – Estrategia de alfabetización mediática y ciberseguridad"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.con = db.conectar(Path(self.dir.name) / "t.db")
+        db.guardar(self.con, lic(
+            fuente="placsp:licitaciones", id_externo="P1", expediente="2026/032471",
+            organo=self.ORGANO, estado="adjudicada",
+            objeto="Estrategia de alfabetización mediática y ciberseguridad",
+            valor_estimado=1363156.05, fecha_publicacion="2026-06-18",
+            fecha_limite_presentacion="2026-09-07T14:00:00"))
+        db.guardar(self.con, self._ted("CN", "publicada", "2026-08-12",
+                                       limite="2026-09-07T14:00:00+02:00"))
+
+    def tearDown(self):
+        self.con.close()
+        self.dir.cleanup()
+
+    def _ted(self, id_externo, estado, publicada, limite=None, importe=1363156.05):
+        return lic(fuente="ted", id_externo=id_externo, expediente=f"{id_externo}-2026",
+                   organo=self.ORGANO, objeto=self.TITULO, estado=estado,
+                   valor_estimado=importe, fecha_publicacion=publicada,
+                   fecha_limite_presentacion=limite)
+
+    def _grupo(self, id_externo):
+        return self.con.execute(
+            "SELECT clave_grupo FROM licitaciones WHERE id_externo = ?", (id_externo,)
+        ).fetchone()["clave_grupo"]
+
+    def test_el_previo_y_la_adjudicacion_van_al_expediente(self):
+        db.guardar(self.con, self._ted("PIN", "previo", "2026-06-22", importe=None))
+        db.guardar(self.con, self._ted("CAN", "adjudicada", "2026-11-17", importe=413910.93))
+        stats = db.fusionar_grupos_ted(self.con)
+        self.assertEqual(stats["por_titulo"], 2)
+        for anuncio in ("CN", "PIN", "CAN"):
+            with self.subTest(anuncio=anuncio):
+                self.assertEqual(self._grupo(anuncio), self._grupo("P1"))
+        # Idempotente.
+        self.assertEqual(db.fusionar_grupos_ted(self.con)["anuncios_fusionados"], 0)
+
+    def test_la_adjudicacion_del_contrato_anterior_no_entra(self):
+        """Mismo título, pero adjudicado antes de que se licitara este: es otro."""
+        db.guardar(self.con, self._ted("CAN-VIEJO", "adjudicada", "2024-03-01", importe=None))
+        db.fusionar_grupos_ted(self.con)
+        self.assertNotEqual(self._grupo("CAN-VIEJO"), self._grupo("P1"))
+
+    def test_si_el_titulo_lleva_a_dos_expedientes_no_elige(self):
+        """Un contrato que se licita cada año con el mismo título tiene un expediente por
+        año: el previo no se sabe a cuál va."""
+        db.guardar(self.con, lic(
+            fuente="placsp:licitaciones", id_externo="P2", expediente="2025/000001",
+            organo=self.ORGANO, objeto="Estrategia de alfabetización mediática y ciberseguridad",
+            valor_estimado=900000, fecha_publicacion="2025-06-18",
+            fecha_limite_presentacion="2025-09-07T14:00:00"))
+        db.guardar(self.con, self._ted("CN-2025", "publicada", "2025-08-12",
+                                       limite="2025-09-07T14:00:00+02:00", importe=900000))
+        db.guardar(self.con, self._ted("PIN", "previo", "2026-06-22", importe=None))
+        stats = db.fusionar_grupos_ted(self.con)
+        self.assertEqual(stats["ambiguos_por_titulo"], 1)
+        self.assertNotIn(self._grupo("PIN"), (self._grupo("P1"), self._grupo("P2")))
+
+    def test_el_previo_deja_de_estar_abierto_y_no_da_la_cara(self):
+        """En la Bandeja, el expediente es la licitación: el previo ni la abre ni la
+        representa, aunque sea el anuncio más reciente que casa.
+
+        Con fechas relativas a hoy: un previo de hace más de `DIAS_ABIERTA_SIN_PLAZO`
+        ya no estaría abierto de todas formas, y el test pasaría sin probar nada.
+        """
+        from datetime import timedelta
+
+        from radar import consultas
+
+        hoy = date.today()
+        organo = "Ayuntamiento de Otra Prueba"
+        titulo = "España – Servicios de formación – Campaña de concienciación digital"
+        db.guardar(self.con, lic(
+            fuente="placsp:licitaciones", id_externo="P9", expediente="EXP-9",
+            organo=organo, objeto="Campaña de concienciación digital", estado="adjudicada",
+            valor_estimado=250000, fecha_publicacion=(hoy - timedelta(days=40)).isoformat(),
+            fecha_limite_presentacion=(hoy - timedelta(days=10)).isoformat()))
+        db.guardar(self.con, lic(
+            fuente="ted", id_externo="PIN9", expediente="PIN9-2026", organo=organo,
+            objeto=titulo, estado="previo", valor_estimado=None,
+            fecha_publicacion=(hoy - timedelta(days=38)).isoformat(),
+            fecha_limite_presentacion=None))
+
+        def abiertas():
+            return [f["id_externo"] for f in self.con.execute(
+                "SELECT id_externo FROM licitaciones l"
+                f" WHERE {consultas._PLAZO_SIN_VENCER}")]
+
+        self.assertIn("PIN9", abiertas(), "suelto, el previo cuenta como abierto")
+        # Llega el anuncio de licitación de TED y la fusión lo une al de PLACSP.
+        db.guardar(self.con, lic(
+            fuente="ted", id_externo="CN9", expediente="CN9-2026", organo=organo,
+            objeto=titulo, estado="publicada", valor_estimado=250000,
+            fecha_publicacion=(hoy - timedelta(days=35)).isoformat(),
+            fecha_limite_presentacion=(hoy - timedelta(days=10)).isoformat()))
+        db.fusionar_grupos_ted(self.con)
+        self.assertEqual(self._grupo("PIN9"), self._grupo("P9"))
+        self.assertNotIn("PIN9", abiertas())
+
+        cara = self.con.execute(
+            """SELECT id_externo FROM (
+                  SELECT l.id_externo, ROW_NUMBER() OVER (
+                      PARTITION BY l.clave_grupo
+                      ORDER BY l.estado = 'previo', l.fecha_publicacion DESC, l.id DESC) AS rn
+                    FROM licitaciones l WHERE l.id_externo IN ('P9', 'PIN9')) WHERE rn = 1"""
+        ).fetchone()["id_externo"]
+        self.assertEqual(cara, "P9", "el previo es más reciente, pero no da la cara")
+
+
 if __name__ == "__main__":
     unittest.main()

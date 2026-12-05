@@ -148,7 +148,7 @@ database, no accounts.
 
 ### Passing it on to a colleague
 
-One file and one warning.
+One file.
 
 ```bash
 python3 herramientas/construir_app.py --zip
@@ -159,15 +159,25 @@ you need to send: by email, Slack or AirDrop. Your colleague unzips it, drags th
 Applications and opens it. No folders to copy, no paths to respect, nothing to install
 beyond Python.
 
-The warning: **that copy carries the generic search-term template, not yours.** That is
-deliberate — terms refined over months do not travel inside a package that gets handed
-round — but it means it would start with a filter that finds nothing. If you want it to
-start with your configuration, send your `config/perfiles.json` separately and have them
-put it in:
+**It carries the team's search terms**, `config/perfiles.equipo.json`, and your colleague
+starts with them. They are not your `config/perfiles.json`, which is your working file
+and never travels: they are the copy you publish on purpose when you want the others to
+search the way you do.
 
+```bash
+python3 radar.py compartir-perfiles
 ```
-~/Library/Application Support/Radar de Licitaciones/config/perfiles.json
-```
+
+Copies your terms to the team list. Push it to the repository with the next version and,
+when it updates, each colleague's app:
+
+- **if they have not touched their terms**, swaps them for the new ones by itself;
+- **if they have**, does not overwrite them: the «Términos de búsqueda» tab tells them
+  there are new team terms and lets them see what would change, use them, or keep their
+  own. If they use them, the previous ones are kept in `perfiles.anterior.json`.
+
+When building the app, `construir_app.py` warns you if your terms are no longer the
+team's, so a version does not go out with the old list by accident.
 
 What **never** travels inside the app, and it is worth knowing: your database, your
 triage and your notes. A test guards this (`tests/test_rutas.py`), because sending
@@ -320,6 +330,18 @@ shows a summary and waits for you to press **Continuar** (Continue).
 - **The version**, and whether it is the latest one published on GitHub.
 - If a source failed or was cut off, it says so too.
 
+**Alerts on opening.** After the summary, if there is something to tell, a window comes
+up that you dismiss with **OK**:
+
+- **Awards** of what you follow or bid on: who won it and for how much. Each procurement
+  file is announced once, and again if the winner changes (a correction, an annulled
+  award). Anything already awarded when this version was installed, or when you marked it
+  «Seguir», is not announced: you are already looking at it.
+- **Re-tenders coming up**: Vencimientos contracts whose expected re-tender, with high or
+  medium confidence, starts in less than two months (see
+  [Vencimientos](#vencimientos-expiring-contracts)). Once per window: if the estimate
+  changes, it alerts again.
+
 **If the search is slow.** The State Procurement Platform sometimes answers very slowly
 —0.05 MB/s has been seen, with pages of about 13 MB—, and then an ordinary search can run
 for over an hour without being stuck. After two minutes the screen explains why it is
@@ -410,7 +432,7 @@ the filters, and then what is past its deadline shows too.
 **«Ocultar sin plazo»** (Hide without deadline) removes from the list what does not
 publish a deadline. It combines with any counter and is remembered next time.
 
-**«Más filtros»** (More filters) unfolds a second row with seven more, for when the
+**«Más filtros»** (More filters) unfolds a second row with eight more, for when the
 question is not «what is there» but «what is there from…»:
 
 - **Contracting body** and **winning company**, with suggestions as you type. They look
@@ -423,6 +445,8 @@ question is not «what is there» but «what is there from…»:
   exactly what you get when you pick it.
 - **Published from / to**: the date of the procurement file's *first* publication, the
   one on the «publicada» pill. A 2024 tender awarded this year is still a 2024 one.
+- **SDA**: «Solo SDA vigentes» keeps the dynamic purchasing systems that still admit
+  companies; «Sin SDA», everything else (see [Bandeja](#bandeja-inbox)).
 
 The button says how many are set («Más filtros · 2») and the row stays open while any
 is. They show up in «Filtrando por», in the CSV and in «‹» (Back). The figures in «Qué
@@ -529,10 +553,36 @@ antigua** (oldest published) and **mayor importe** (highest value). The two date
 also use the first publication of the procurement file, so sorting by "most recent" puts
 the ones labelled Nueva right at the top.
 
+**SDAs (dynamic purchasing systems).** An SDA is not a tender that closes: it is an
+open list companies join over several years —the Community of Madrid, the Generalitat or
+Mutua Navarra run them for two to four years—, from which the specific contracts are later
+awarded. Its «deadline» is how long it admits companies, so the card says **«admite
+adhesiones hasta …»** (admits members until …) instead of «cierra» (closes), and the big
+figure does not count days: a three-year SDA should not look like the tender with the
+most room on the list. It is recognised by PLACSP's `ContractingSystemCode` field when
+present and, otherwise, by the title, which has to *introduce itself* as an SDA —contracts
+based on an SDA mention it too, and those are ordinary tenders— and give at least 90 days
+to apply. The filter is in «Más filtros».
+
+**Matching lots.** In a tender with many lots where only one or two are yours, the card is
+still the whole tender, but it carries a highlighted line: **«Encaja el lote 3 ·
+Concienciación… · 85.000 € (de 2,1 M€ en total)»** (lot 3 matches · … · €85,000 out of
+€2.1M in total). Sorting by value and the maximum-value filter use those lots, not the
+total: a €2M contract of which one €85,000 lot is yours should not show up as the
+largest. A tender your profiles excluded because of its general title gets in if one of
+its lots matches, and «Por qué ha entrado» says which. PLACSP only, since it is the
+source that publishes lots one by one.
+
 Clicking a tender opens the detail panel, which holds the important part:
 **«Por qué ha entrado»** (Why it's here), which says exactly which word or which CPV code
 (the EU's Common Procurement Vocabulary) made it appear. If something should not be
 there, this tells you what to fine-tune.
+
+Below it goes **how much that body discounts** in what this tender is about: its median
+discount across all of IT and in each of the tender's topics, with the market's in that
+topic alongside. It is the reference for pricing. With fewer than three comparable
+contracts its own is not given, only the market's (see [discounts by type of
+service](#contracting-body-and-competitor-profiles)).
 
 Each tender can be marked **Seguir** (Follow), **Presentada** (Submitted) or
 **Descartar** (Discard), and you can add notes. When you discard, it asks for the reason
@@ -637,8 +687,10 @@ the contract duration and the award or start date. If those are missing too —P
 feed of regional platforms never publishes the award date—, it is estimated, and the card
 says so with a tag and, on hover, how it was computed:
 
-- **estimada** (estimated): contract formalisation, or publication of the award notice,
-  plus the duration. Off by days.
+- **estimada** (estimated): award, contract formalisation or publication of the award
+  notice, plus the duration. If the notice with the winner does not publish the duration
+  but another notice of the same procurement file does (it happens a lot: the tender says
+  it and the award does not), it is taken from that one. Off by days.
 - **aproximada** (approximate): publication of the tender plus the duration, only when
   there is already a winner. It runs early by however long the award took (usually 2-6
   months), which for prospecting is the right side to err on.
@@ -659,12 +711,32 @@ the same body has published something later in your profiles, the card says so
 («después publicó: …»): it may be the renewal, and then it is no longer time to call but
 to bid.
 
+**Expected re-tender.** For calling, what matters is not when the contract ends but when
+the tender that renews it will come out, so each card estimates it: **«relicitación
+esperada mar–may 2027 · confianza alta»** (expected re-tender Mar–May 2027 · high
+confidence), and on hover, why («licitó en mar 2021, abr 2023 y mar 2025»: it tendered
+in…).
+
+- **High**: three or more publications in the same chain of renewals (see [how we know
+  which contract renews which](#contracting-body-and-competitor-profiles)) at a regular
+  pace; the next one is expected at that same interval after the last.
+- **Medium**: two publications, or more at an irregular pace.
+- **Low**: no history, between six and two months before the contract ends, which is how
+  long a tender takes to prepare.
+
+If the window has passed and nothing has come out, it says so («aún no ha salido»: not
+out yet — it may be about to, may have been extended or may have come out under another
+title); after a year it stops expecting it. High and medium ones also show in the
+contracting body's profile and in the alert on opening when it is close. On the real
+database: 3 high, 28 medium and 153 low.
+
 **Exportar Excel** (Export to Excel) asks where to save it (next time it suggests the same
 folder) and downloads an `.xlsx` with three sheets: the ones
 ending in the chosen window (3 months gives fewer rows than 6), the recently expired and
 the ones with no date. They go in full, without the on-screen cut, with what it takes to
 understand each contract —subject, description, body, incumbent, value, duration, dates,
-whether the end date is estimated and how, CPV, follow-up, note and the link to the
+whether the end date is estimated and how, CPV, the expected re-tender with its
+confidence and reason, follow-up, note and the link to the
 official record— and they respect the profile and «Ver descartados». The contracting body and the incumbent on each card lead
 to their profile.
 
@@ -699,9 +771,11 @@ discount from a single notice and the deadline from the first — and the same s
 selector.
 
 - **Body**: its figures (files, median value, discount and deadline when there are at
-  least three cases, awarded), in which months it publishes, whom it awards to, **whether
+  least three cases, awarded), in which months it publishes and **when its next tender
+  is expected** for what it tenders at a known pace, whom it awards to, **whether
   it changes supplier** on renewal, **how it buys** (procedure, contract length, days to
-  award, whether it splits into lots, and its open market consultations), which of its
+  award, whether it splits into lots, and its open market consultations), **how much it
+  discounts by type of service** against the market, which of its
   contracts expire in the next 24 months and with whom, what it has open today and its
   earlier files with the usual card.
 - **Competitor**: what it has won and for how much, year by year, in which regions, which
@@ -713,6 +787,15 @@ selector.
   «Presentada» and it won, and what you discarded as «incumbente atado» at bodies where it
   already had a contract). And its awards, merging its registered names as the
   Adjudicatarios ranking does.
+
+**Discounts by type of service.** A single median discount mixes everything: a body that
+buys licences at list price and awards consultancy at a 25 % discount came out at 12 %,
+which helps with neither bid. This block splits it by topic (development, licences,
+consultancy, cybersecurity…), with the market's alongside, which is the question when
+pricing: «does this body squeeze harder than the rest in my line?». The same rules as
+Analítica —median, per procurement file, out with whatever is not a discount— plus one:
+out with PLACSP notices with several lots, which compare the first lot's value with the
+budget of all of them (measured: 62 % of those pairs gave over a 50 % discount).
 
 **How a contract is matched to its renewal.** The source does not say, so it is inferred:
 the same body, published at least three months later and with a similar subject (words in
@@ -1117,12 +1200,20 @@ editing:
    documents; without that variant you lose real business.
 3. **Catalan texts are in Catalan.** Include both forms (*ciberseguridad* and
    *ciberseguretat*). Accents make no difference.
-4. **The trailing space counts.** `ens ` with a trailing space requires the standalone
-   acronym: it matches «del ens incluido» and «els seus ens dependents», but not
-   «ensayo» (test) or «enseñanza» (teaching). Without that space it would be a stem and
-   would match «ensayo» (though no longer «defensa» or «bienes», because there the
-   acronym sits in the middle of the word). The screen does not trim spaces, and warns
-   you when a term of three letters or fewer has none.
+4. **The trailing space counts.** `spf ` with a trailing space requires the standalone
+   acronym: it matches «registros SPF y DKIM», but not «spfx». Without that space it
+   would be a stem and grow to the right (though it never matches in the middle of a
+   word). The screen does not trim spaces, and warns you when a term of three letters
+   or fewer has none.
+
+   **ENS is not written as a term.** In Catalan «ens» means «entity» («l'Ens
+   d'Abastament d'Aigua Ter-Llobregat», «els ens locals») and also «us», and since terms
+   are compared in lowercase, `ens ` let general training from Catalan public entities
+   into the inbox: 37 records in a real database. The program now looks for the acronym
+   in the original text, **in capitals**, and when it is there it adds «esquema nacional
+   de seguridad» to the text, which is what your terms should contain. «Codi ENS» —the
+   Generalitat's school code— and entities named in capitals («L'ENS D'ABASTAMENT») do
+   not count.
 5. **Watch out for short acronyms.** `spf` looked harmless and let in ten absurd
    tenders: sun protection for beach lifeguards, SPF laboratory mice and «Entidades
    SPF» (Sector Público Foral, a regional public-sector category). It is set as an
@@ -1165,14 +1256,17 @@ top of that most of them fall out anyway because of `importe_minimo`.
 - **The region filter does not apply to TED notices.** TED does not expose any usable
   region field in its API (all the `place-performance-*` fields were tried), so its
   tenders appear without a region. For the other sources it works.
-- **Post-award data from the regional portals.** Andalusia, the Valencian Community,
+- **Contract registers from the regional portals.** Andalusia, the Valencian Community,
   Castilla y León, Asturias, the Canary Islands and Aragón publish their own CSV files
   and APIs, but **they are not new tenders**: they are records of contracts already
-  signed. Castilla y León's includes in each row an `enlace_de_publicacion` pointing to
-  `contrataciondelestado.es`, and the Generalitat Valenciana itself says it publishes
-  its tenders on PLACSP. What they would add is `adjudicatario`, `fecha_formalizacion`
-  and `plazo_de_ejecucion_meses`, which is exactly what the Vencimientos view is missing.
-  Pending as an improvement to that view, not as a source of tenders.
+  signed (Castilla y León's links each row to `contrataciondelestado.es`). Using them to
+  complete Vencimientos with their `adjudicatario`, `fecha_formalizacion` and
+  `plazo_de_ejecucion_meses` was considered, and measured first: in those six regions
+  there is **no** awarded procurement file of your profiles left without an end date.
+  What was missing was elsewhere —award notices without a duration whose procurement file
+  did publish it in another notice— and it is now solved by estimating per procurement
+  file (see [Vencimientos](#vencimientos-expiring-contracts)), which gives an end date to
+  about 1,600 rows of the database.
 - **Alerts outside the app.** The alerts are the number on the Dock icon and the macOS
   notification, and only while the app is running (window closed is fine; quit is not).
   There is no email or Slack.
@@ -1385,6 +1479,7 @@ radar/
   diagnostico.py      las comprobaciones de `radar.py doctor`
   sources/            un conector por fuente, independientes entre sí
 config/perfiles.json  tus búsquedas guardadas — esto es lo que se edita (no se versiona)
+config/perfiles.equipo.json  los términos del equipo: viajan en la app (`radar.py compartir-perfiles`)
 config/perfiles.ejemplo.json  la plantilla genérica de la que se crea el anterior
 web/                  la interfaz
 macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña

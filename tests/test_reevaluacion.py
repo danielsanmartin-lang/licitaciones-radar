@@ -392,6 +392,25 @@ class TestElNombreDelOrganoNoCasa(Base):
             "SELECT texto_reglas_norm FROM licitaciones").fetchone()
         self.assertIn("phishing", fila["texto_reglas_norm"])
 
+    def test_la_version_2_solo_recalcula_las_fichas_con_la_sigla_ens(self):
+        """Una base en la versión 1 tiene el texto de reglas calculado sin la sigla.
+
+        La migración tiene que añadir «esquema nacional de seguridad» a las que dicen
+        «ENS» en mayúsculas, y a las demás no tocarlas: son cientos de miles de filas y
+        recalcularlas todas al abrir la app tras actualizar sería esperar sin motivo.
+        """
+        self.guardar(1, objeto="Formación para la adecuación al ENS")
+        self.guardar(2, objeto="Formació pel personal de l'Ens d'Abastament")
+        self.con.execute("UPDATE licitaciones SET texto_reglas_norm = 'viejo'")
+        db.escribir_preferencia(self.con, "version_texto_reglas", "1")
+        self.con.commit()
+
+        db.migrar(self.con)
+        textos = dict(self.con.execute(
+            "SELECT expediente, texto_reglas_norm FROM licitaciones").fetchall())
+        self.assertIn("esquema nacional de seguridad", textos["EXP/1"])
+        self.assertEqual(textos["EXP/2"], "viejo", "no llevaba la sigla: no se toca")
+
 
 class TestEscrituras(Base):
     def test_no_emite_un_solo_delete_cuando_nada_ha_dejado_de_casar(self):

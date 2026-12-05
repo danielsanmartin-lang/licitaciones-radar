@@ -269,6 +269,13 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
             fusion["ambiguos"] + fusion["ambiguos_por_organo"],
         )
 
+    # También después de la fusión: el anuncio de TED que acaba de entrar en el expediente
+    # de un SDA de PLACSP pasa a serlo.
+    db.propagar_sda(con)
+    # Y las adjudicaciones que acaban de entrar en el expediente de su licitación toman
+    # de ella la duración para estimar cuándo acaban (sobre todo las de TED).
+    db.estimar_fin_por_expediente(con)
+
     # Va después de la fusión, no antes: un anuncio que acaba de entrar en el grupo de
     # un expediente ya triado tiene que heredar ese triaje aquí. Si no, lo descartado
     # reaparecería en la bandeja al día siguiente por la puerta de atrás.

@@ -1,0 +1,146 @@
+"""Histórico de bajas: cuánto rebaja cada organismo, por tipo de servicio.
+
+La ficha del organismo ya daba una «baja mediana», pero mezclada: un ayuntamiento que
+compra licencias a precio de catálogo y adjudica consultoría con un 25 % de baja salía
+con un 12 % que no sirve para ninguna de las dos ofertas. Aquí va desglosada por las
+temáticas de `radar/categorias.py` y al lado de la del mercado en esa misma temática,
+que es la pregunta que se hace uno al preparar el precio: «¿este organismo aprieta más
+o menos que el resto en lo mío?».
+
+Las mismas reglas que la Analítica y las fichas (`consultas._clasificar_bajas`): la
+mediana y nunca la media, y fuera los pares que no son una baja (adjudicado = licitado,
+sobrecostes, y más de un 50 %, que suelen ser precios unitarios o un lote contra el
+total). Y una más, que aquí pesa: fuera los anuncios de PLACSP con varios lotes. PLACSP
+guarda una fila por licitación y de ella solo el ganador y el importe del PRIMER lote, que
+se compararía con el presupuesto de todos: medido sobre la base, el 62 % de esos pares
+daba más de un 50 % de baja, y los que no, una baja inflada que sí pasaba el filtro.
+
+Por expediente, como todo lo demás: de cada uno, el par de la adjudicación más reciente
+(la misma elección que `consultas._por_expediente`), y cuenta en cada temática que tenga
+alguno de sus anuncios.
+
+Una pasada sobre toda la IT (unos 100.000 pares: 2,7 s la primera vez, 0,4 s con la base
+en caché) da a la vez el mercado y todos los organismos, y se guarda hasta que entra algo
+nuevo en la base.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from . import categorias
+from .consultas import _clasificar_bajas, _mediana_redondeada
+
+# Con menos expedientes que esto no se da mediana: con dos, la «mediana» es la media de
+# dos contratos. El mismo umbral que la ficha (MINIMO_MEDIANA_FICHA en app.js).
+MINIMO_COMPARABLES = 3
+TODA_LA_IT = categorias.TODA_LA_IT
+
+_MEMO: dict = {}
+_CERROJO = threading.Lock()
+
+
+def _firma(con) -> tuple:
+    """Cambia cuando entra una licitación o cambia una adjudicación (que deja versión).
+    No con el triaje: las bajas no dependen de lo que hayas descartado."""
+    return tuple(con.execute(
+        "SELECT (SELECT MAX(id) FROM licitaciones),"
+        "       (SELECT MAX(id) FROM licitaciones_versiones),"
+        "       (SELECT valor FROM preferencias WHERE clave = ?)",
+        (categorias.CLAVE_VERSION,)).fetchone())
+
+
+def _pares(con) -> dict:
+    """{expediente: (organo, {temáticas}, (presupuesto, adjudicación))}."""
+    claves = list(categorias.POR_CLAVE)
+    marcas = ", ".join("?" * len(claves))
+    expedientes: dict = {}
+    elegido: dict = {}
+    for g, lid, organo, cat, pres, adj, fecha in con.execute(
+        f"""SELECT COALESCE(l.clave_grupo, CAST(l.id AS TEXT)), l.id, l.organo,
+                   c.categoria, l.importe_sin_iva, l.importe_adjudicacion,
+                   l.fecha_adjudicacion
+              FROM categorias c JOIN licitaciones l ON l.id = c.licitacion_id
+             WHERE c.categoria IN ({marcas})
+               AND l.importe_sin_iva > 0 AND l.importe_adjudicacion > 0
+               AND COALESCE(json_array_length(l.raw, '$.lotes'), 0) <= 1""",
+        claves,
+    ):
+        organo_actual, cats, par = expedientes.get(g, (organo, set(), None))
+        cats.add(cat)
+        orden = (fecha or "", -lid)
+        if par is None or orden > elegido[g]:
+            elegido[g] = orden
+            organo_actual, par = organo, (pres, adj)
+        expedientes[g] = (organo_actual, cats, par)
+    return expedientes
+
+
+def _resumen(pares: list) -> dict:
+    bajas = _clasificar_bajas(pares)[0]
+    return {"mediana": _mediana_redondeada(bajas, 1) if len(bajas) >= MINIMO_COMPARABLES
+            else None, "comparables": len(bajas)}
+
+
+def _calcular(con) -> dict:
+    mercado: dict = {}
+    organismos: dict = {}
+    for organo, cats, par in _pares(con).values():
+        de_organo = organismos.setdefault(organo, {})
+        for clave in (TODA_LA_IT, *cats):
+            mercado.setdefault(clave, []).append(par)
+            de_organo.setdefault(clave, []).append(par)
+    return {
+        "mercado": {k: _resumen(v) for k, v in mercado.items()},
+        "organismos": {o: {k: _resumen(v) for k, v in d.items()}
+                       for o, d in organismos.items() if o},
+    }
+
+
+def _estadisticas(con) -> dict:
+    firma = _firma(con)
+    with _CERROJO:
+        if firma not in _MEMO:
+            _MEMO.clear()
+            _MEMO[firma] = _calcular(con)
+        return _MEMO[firma]
+
+
+def _fila(clave: str, del_organismo: dict | None, mercado: dict) -> dict:
+    return {
+        "categoria": clave,
+        "nombre": categorias.NOMBRES.get(clave, clave) if clave != TODA_LA_IT
+                  else "Toda la IT",
+        "mediana": (del_organismo or {}).get("mediana"),
+        "comparables": (del_organismo or {}).get("comparables", 0),
+        "mercado": mercado.get(clave, {}).get("mediana"),
+    }
+
+
+def de_organismo(con, organo: str) -> dict | None:
+    """Para la ficha: la baja del organismo en toda la IT y en cada temática, con la del
+    mercado al lado. None si no tiene ningún expediente comparable."""
+    stats = _estadisticas(con)
+    suyo = stats["organismos"].get(organo)
+    if not suyo or not suyo.get(TODA_LA_IT, {}).get("comparables"):
+        return None
+    temas = [_fila(k, suyo[k], stats["mercado"]) for k in categorias.POR_CLAVE if k in suyo]
+    temas.sort(key=lambda f: -f["comparables"])
+    return {"total": _fila(TODA_LA_IT, suyo[TODA_LA_IT], stats["mercado"]),
+            "por_categoria": temas, "minimo": MINIMO_COMPARABLES}
+
+
+def para_licitacion(con, organo: str | None, temas: list[str]) -> dict | None:
+    """Para la ficha de una licitación: cómo rebaja ese organismo en lo que es ella.
+
+    Las temáticas de la licitación aunque el organismo no tenga ahí bastantes contratos:
+    la del mercado sirve igual de referencia. None si no hay nada que decir.
+    """
+    temas = [t for t in temas if t in categorias.POR_CLAVE]
+    stats = _estadisticas(con)
+    suyo = (stats["organismos"].get(organo) or {}) if organo else {}
+    filas = [_fila(t, suyo.get(t), stats["mercado"]) for t in temas]
+    total = _fila(TODA_LA_IT, suyo.get(TODA_LA_IT), stats["mercado"])
+    if total["mediana"] is None and not any(f["mediana"] or f["mercado"] for f in filas):
+        return None
+    return {"organismo": total, "por_categoria": filas, "minimo": MINIMO_COMPARABLES}

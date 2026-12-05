@@ -20,8 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import (automatica, busqueda, categorias, consultas, db, desglose, enlaces,
-               pipeline, rutas)
+from . import (automatica, avisos_adjudicacion, bajas, busqueda, categorias, consultas, db,
+               desglose, enlaces, pipeline, relicitacion, rutas)
 from .db import ESTADOS_REVISION
 from .sources.base import NUTS2_CCAA
 
@@ -100,6 +100,7 @@ def _filtros_bandeja(params: dict) -> dict:
         publicada_desde=params.get("publicada_desde") or None,
         publicada_hasta=params.get("publicada_hasta") or None,
         importe_max=float(params["importe_max"]) if params.get("importe_max") else None,
+        sda=params.get("sda") or None,
         orden=params.get("orden", consultas.ORDEN_POR_DEFECTO),
     )
 
@@ -219,6 +220,14 @@ class Manejador(BaseHTTPRequestHandler):
 
         elif partes.path == "/api/siguiendo":
             self._json(consultas.siguiendo(self.con))
+
+        elif partes.path == "/api/avisos-al-abrir":
+            # El diálogo al entrar: lo que sigues y se ha adjudicado desde el último «OK»,
+            # y las relicitaciones esperadas cuya ventana se abre.
+            self._json({
+                "adjudicaciones": avisos_adjudicacion.pendientes(self.con),
+                "relicitaciones": relicitacion.pendientes(self.con),
+            })
 
         elif partes.path == "/api/otras":
             elegidas = [c for c in (params.get("categorias") or "").split(",") if c]
@@ -380,10 +389,15 @@ class Manejador(BaseHTTPRequestHandler):
                 datos = leer_fichero_perfiles()
             except (OSError, ValueError) as exc:
                 return self._error(f"No se pudo leer perfiles.json: {exc}", 500)
+            from .perfiles_equipo import PENDIENTE, Sincronizador
+
             self._json({
                 "perfiles": datos.get("perfiles", []),
                 "ayuda": datos.get("_ayuda", []),
                 "motivos_descarte": list(db.MOTIVOS_DESCARTE),
+                # Hay una lista nueva del equipo y no se ha aplicado sola porque estos
+                # términos son tuyos: la pestaña pregunta.
+                "equipo_pendiente": Sincronizador().situacion() == PENDIENTE,
             })
 
         elif partes.path == "/api/busqueda-estado":
@@ -481,6 +495,10 @@ class Manejador(BaseHTTPRequestHandler):
                             WHERE licitacion_id = l.id) AS motivo,
                           (SELECT MAX(puntuacion) FROM matches
                             WHERE licitacion_id = l.id) AS puntuacion,
+                          (SELECT MAX(lotes) FROM matches
+                            WHERE licitacion_id = l.id) AS lotes_encajan,
+                          (SELECT MAX(importe_lotes) FROM matches
+                            WHERE licitacion_id = l.id) AS importe_lotes,
                           COALESCE(r.estado, 'nuevo') AS estado_revision,
                           r.asignado_a, r.notas
                      FROM licitaciones l
@@ -494,8 +512,11 @@ class Manejador(BaseHTTPRequestHandler):
             d["cpv"] = (d.get("cpv") or "").split()
             d["urls_pliegos"] = json.loads(d.get("urls_pliegos") or "[]")
             d.pop("raw", None)
+            d["lotes_encajan"] = consultas._lotes_encajan(d.get("lotes_encajan"))
             d["historial"] = consultas.historial(self.con, lic_id)
             d["categorias"] = consultas.categorias_de(self.con, lic_id)
+            # Cuánto rebaja este organismo en lo que es esta licitación, y el mercado.
+            d["bajas"] = bajas.para_licitacion(self.con, d.get("organo"), d["categorias"])
             # Si llegó ya adjudicada y sin plazo, el panel lo explica (ver
             # `consultas.anotar_llego_cerrada`): la misma regla que la tarjeta.
             consultas.anotar_llego_cerrada(self.con, [d])
@@ -593,8 +614,26 @@ class Manejador(BaseHTTPRequestHandler):
                 )
             except ValueError as exc:
                 return self._error(str(exc))
+            if estado in avisos_adjudicacion.ESTADOS_SEGUIDOS:
+                # Si ya estaba adjudicada, lo estás viendo ahora: no se avisa luego.
+                avisos_adjudicacion.reconocer(self.con, lic_id)
             self.con.commit()
             self._json({"ok": True})
+
+        elif partes.path == "/api/avisos-al-abrir/vistos":
+            # «OK» en el diálogo: lo enseñado deja de avisarse.
+            listas = {k: cuerpo.get(k) for k in ("adjudicaciones", "relicitaciones")}
+            for k, v in listas.items():
+                if v is not None and not (isinstance(v, list)
+                                          and all(isinstance(c, str) for c in v)):
+                    return self._error(f"{k} debe ser una lista de textos")
+            n = 0
+            if listas["adjudicaciones"]:
+                n += avisos_adjudicacion.marcar_vistas(self.con, listas["adjudicaciones"])
+            if listas["relicitaciones"]:
+                n += relicitacion.marcar_vistas(self.con, listas["relicitaciones"])
+            self.con.commit()
+            self._json({"ok": True, "vistos": n})
 
         elif partes.path == "/api/enlace":
             # «Es esta» / «no es esta» sobre la licitación que ha salido de una consulta
@@ -638,6 +677,32 @@ class Manejador(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self._error("ids debe ser una lista de números")
             self._json({"ok": True, "deshechas": db.desmarcar_vistas(self.con, ids)})
+
+        elif partes.path == "/api/perfiles-equipo":
+            # La lista nueva del equipo, cuando no se aplicó sola: verla, usarla o
+            # quedarse con la tuya (ver `perfiles_equipo`).
+            from .matching import cargar_perfiles, previsualizar, reevaluar, validar_perfiles
+            from .perfiles_equipo import Sincronizador
+
+            sinc = Sincronizador()
+            accion = cuerpo.get("accion")
+            del_equipo = sinc.perfiles_del_equipo()
+            if del_equipo is None:
+                return self._error("No hay una lista de términos del equipo que aplicar.")
+            if accion == "previsualizar":
+                return self._json(previsualizar(self.con, validar_perfiles(del_equipo)))
+            if accion == "descartar":
+                sinc.descartar()
+                return self._json({"ok": True})
+            if accion != "aplicar":
+                return self._error("accion debe ser previsualizar, aplicar o descartar")
+            try:
+                sinc.aplicar()
+            except OSError as exc:
+                return self._error(f"No se pudo escribir perfiles.json: {exc}", 500)
+            stats = reevaluar(self.con, cargar_perfiles())
+            self._json({"ok": True, "coincidencias": stats["matches"],
+                        "por_perfil": stats["por_perfil"]})
 
         elif partes.path == "/api/perfiles":
             from .matching import guardar_perfiles, previsualizar, reevaluar, validar_perfiles
@@ -746,6 +811,8 @@ def arrancar(puerto: int = 8811, ruta_bd: Path | None = None) -> ThreadingHTTPSe
     try:
         # Desde aquí se avisa de lo que llegue, no del histórico (ver `automatica`).
         automatica.preparar_marca(con)
+        # Y de las adjudicaciones de lo que sigues, igual: las que ya había no se avisan.
+        avisos_adjudicacion.preparar(con)
     finally:
         con.close()
     servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)

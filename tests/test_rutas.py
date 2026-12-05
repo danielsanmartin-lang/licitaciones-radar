@@ -114,8 +114,9 @@ class TestElBundleNoSeLlevaDatosDeNadie(unittest.TestCase):
     """Lo que se copia dentro del `.app` es una lista blanca, y esto lo vigila.
 
     Es el test más importante de este fichero. Si `config/perfiles.json` o `data/`
-    entraran en el bundle, mandar la app a un compañero sería mandarle los términos
-    afinados durante meses y, peor, el triaje y las notas de cada oportunidad.
+    entraran en el bundle, mandar la app a un compañero sería mandarle tu fichero de
+    trabajo y, peor, el triaje y las notas de cada oportunidad. Los términos que sí viajan
+    son los del equipo, `perfiles.equipo.json`, que se publican a propósito.
     """
 
     def setUp(self):
@@ -140,6 +141,12 @@ class TestElBundleNoSeLlevaDatosDeNadie(unittest.TestCase):
     def test_entra_la_plantilla_de_terminos(self):
         """Sin ella, un compañero no tendría de dónde crear su `perfiles.json`."""
         self.assertIn("config/perfiles.ejemplo.json", self.constructor.DENTRO_DEL_BUNDLE)
+
+    def test_entra_la_lista_del_equipo(self):
+        """Es lo que hace que un compañero arranque con los términos buenos."""
+        self.assertIn("config/perfiles.equipo.json", self.constructor.DENTRO_DEL_BUNDLE)
+        self.assertTrue((RAIZ / "config" / "perfiles.equipo.json").exists(),
+                        "la lista del equipo tiene que estar en el repositorio")
 
     def test_no_se_cuela_el_bytecode(self):
         self.assertIn("__pycache__", self.constructor.NO_COPIAR)

@@ -45,7 +45,9 @@ ORDENES = {
     # traen fecha de publicación, que no son antiguas sino desconocidas. En DESC caen
     # solas al final y no hace falta.
     "antigua": "primera_publicacion IS NULL, primera_publicacion ASC",
-    "importe": "l.importe_referencia DESC",
+    # Por lo que vale lo que encaja: si de un contrato de 2,1 M€ solo casa el lote de
+    # 85.000 €, cuenta como 85.000 € (ver `matching._lotes_que_encajan`).
+    "importe": "importe_orden DESC",
 }
 
 # El de fábrica es «reciente», y no «urgencia» como lo fue hasta la 1.3.0. Ordenar por
@@ -138,12 +140,22 @@ _CERRADOS_SQL = ", ".join(f"'{e}'" for e in (*ESTADOS_CERRADOS, ESTADO_ANULADA))
 # fecha de publicación tampoco, se deja abierta: no hay con qué decir que no). Una sola
 # expresión para la Bandeja, sus contadores y la Analítica, por lo mismo que
 # `_condiciones()`: cuando cada sitio escribía la suya, acababan contando cosas distintas.
+#
+# Un anuncio previo, además, deja de estar abierto en cuanto su expediente tiene otro
+# anuncio —el de licitación—: desde entonces lo que dice si se puede ofertar es ese, con
+# su plazo, y el previo solo anunciaba que llegaría. Sin esto, el previo de junio de la
+# «Estrategia de Cultura en Alfabetización mediática y ciberseguridad» de Castilla-La
+# Mancha seguía en la Bandeja como abierto y «sin plazo» con el contrato ya adjudicado.
 _PLAZO_SIN_VENCER = (
     "(substr(l.fecha_limite_presentacion, 1, 10) >= date('now')"
     " OR (l.fecha_limite_presentacion IS NULL"
     f"     AND COALESCE(l.estado, '') NOT IN ({_CERRADOS_SQL})"
     "     AND (l.fecha_publicacion IS NULL"
-    f"         OR substr(l.fecha_publicacion, 1, 10) >= date('now', '-{DIAS_ABIERTA_SIN_PLAZO} day'))))"
+    f"         OR substr(l.fecha_publicacion, 1, 10) >= date('now', '-{DIAS_ABIERTA_SIN_PLAZO} day'))"
+    f"     AND NOT (l.estado = '{ESTADO_PREVIO}' AND l.clave_grupo IS NOT NULL"
+    "              AND EXISTS (SELECT 1 FROM licitaciones o"
+    "                           WHERE o.clave_grupo = l.clave_grupo"
+    f"                            AND o.estado != '{ESTADO_PREVIO}'))))"
 )
 
 
@@ -201,6 +213,8 @@ def _condiciones(
     publicada_desde: str | None = None,
     publicada_hasta: str | None = None,
     importe_max: float | None = None,
+    sda: str | None = None,
+    por_lote: bool = False,
 ) -> tuple[list[str], list]:
     """Construye el WHERE de la bandeja. Lo comparten la lista y los contadores.
 
@@ -260,8 +274,9 @@ def _condiciones(
     if fuente:
         where.append("l.fuente LIKE ?")
         params.append(f"{fuente}%")
+    importe = _IMPORTE_POR_LOTE if por_lote else "l.importe_referencia"
     if importe_min:
-        where.append("l.importe_referencia >= ?")
+        where.append(f"{importe} >= ?")
         params.append(importe_min)
     if busqueda:
         where.append(
@@ -296,14 +311,16 @@ def _condiciones(
                 f"{_GRUPO} IN (SELECT g FROM ("
                 f"  SELECT {_GRUPO} AS g, l.estado AS estado,"
                 f"         ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
-                "                             ORDER BY l.fecha_publicacion DESC, l.id DESC) AS rn"
+                f"                             ORDER BY l.estado = '{ESTADO_PREVIO}',"
+                "                                      l.fecha_publicacion DESC, l.id DESC) AS rn"
                 f"  {entrada}) WHERE rn = 1 AND {cond})")
             params.extend(p_entrada + p_fase)
 
     _condiciones_mas_filtros(
         con, where, params, organo=organo, empresa=empresa, cpv=cpv,
         procedimiento=procedimiento, publicada_desde=publicada_desde,
-        publicada_hasta=publicada_hasta, importe_max=importe_max)
+        publicada_hasta=publicada_hasta, importe_max=importe_max, sda=sda,
+        importe=importe)
     return where, params
 
 
@@ -378,9 +395,22 @@ def _es_dia(valor: str) -> bool:
         return False
 
 
+# El importe con el que la Bandeja filtra: el de los lotes que encajan, si de la
+# licitación solo encajan algunos lotes, o el de la licitación. Solo donde la consulta
+# une `matches` como `m` (la Bandeja y su contador): «Otras» no tiene coincidencias.
+_IMPORTE_POR_LOTE = "COALESCE(m.importe_lotes, l.importe_referencia)"
+
+# Valores del filtro de sistemas dinámicos de adquisición. «vigentes»: los SDA que aún
+# admiten adhesiones (fin de plazo sin pasar, o sin fecha). No se mira el estado: PLACSP
+# marca «adjudicada» un SDA en cuanto admite a los primeros, y sigue abierto a los demás.
+SDA_VIGENTES = "vigentes"
+SDA_SIN = "sin"
+
+
 def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa, cpv,
                              procedimiento, publicada_desde, publicada_hasta,
-                             importe_max) -> None:
+                             importe_max, sda=None,
+                             importe="l.importe_referencia") -> None:
     """Añade a `where` los de «Más filtros». Todos van por anuncio, como los de siempre,
     salvo las fechas, que van por expediente: «publicada» es la PRIMERA publicación, la de
     la píldora de la tarjeta y la de la Analítica, y la adjudicación de un pliego de 2024
@@ -398,8 +428,18 @@ def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa,
     if procedimiento:
         _en_lista(where, params, "l.procedimiento", _procedimientos_crudos(con, procedimiento))
     if importe_max is not None:
-        where.append("l.importe_referencia <= ?")
+        where.append(f"{importe} <= ?")
         params.append(float(importe_max))
+    # Sistemas dinámicos de adquisición (ver `model.parece_sda`): los SDA vigentes, o
+    # todo menos los SDA. La marca es igual en todo el expediente (`db.propagar_sda`), así que
+    # filtrar por anuncio no parte ninguna tarjeta.
+    if sda == SDA_VIGENTES:
+        where.append("l.sda = 1 AND (l.fecha_limite_presentacion IS NULL"
+                     " OR substr(l.fecha_limite_presentacion, 1, 10) >= date('now'))")
+    elif sda == SDA_SIN:
+        where.append("COALESCE(l.sda, 0) = 0")
+    elif sda:
+        raise ValueError(f"sda tiene que ser '{SDA_VIGENTES}' o '{SDA_SIN}'")
     for valor, nombre in ((publicada_desde, "publicada_desde"),
                           (publicada_hasta, "publicada_hasta")):
         if valor and not _es_dia(valor):
@@ -568,6 +608,7 @@ def bandeja(
     publicada_desde: str | None = None,
     publicada_hasta: str | None = None,
     importe_max: float | None = None,
+    sda: str | None = None,
     orden: str = ORDEN_POR_DEFECTO,
     limite: int = 200,
     offset: int = 0,
@@ -585,7 +626,7 @@ def bandeja(
         puntuacion_min=puntuacion_min, cerradas=cerradas, fase=fase,
         organo=organo, empresa=empresa, cpv=cpv, procedimiento=procedimiento,
         publicada_desde=publicada_desde, publicada_hasta=publicada_hasta,
-        importe_max=importe_max,
+        importe_max=importe_max, sda=sda, por_lote=True,
     )
     where, params = _condiciones(con, **filtros)
     orden_sql = ORDENES.get(orden, ORDENES[ORDEN_POR_DEFECTO])
@@ -600,13 +641,19 @@ def bandeja(
     #    lo largo de su vida (licitación, corrección, adjudicación por lotes) y cada
     #    uno es un registro: LANTIK aparecía dos veces y CSIRT Canarias cuatro. Se
     #    queda el anuncio más reciente de cada expediente, con el número de anuncios
-    #    del grupo para poder decirlo en la tarjeta.
+    #    del grupo para poder decirlo en la tarjeta. El anuncio previo va el último
+    #    aunque sea más reciente: PLACSP fecha la licitación el día de su primer anuncio,
+    #    que puede ser anterior al previo de TED, y la tarjeta enseñaría «sin plazo» de un
+    #    contrato ya licitado. Mismo orden en el filtro de fase y en sus cifras.
     sql = f"""
         SELECT * FROM (
             SELECT l.*,
                    group_concat(DISTINCT m.perfil) AS perfil,
                    MAX(m.puntuacion) AS puntuacion,
                    group_concat(m.motivo, '  ||  ') AS motivo,
+                   MAX(m.lotes) AS lotes_encajan,
+                   MAX(m.importe_lotes) AS importe_lotes,
+                   COALESCE(MAX(m.importe_lotes), l.importe_referencia) AS importe_orden,
                    COALESCE(r.estado, 'nuevo') AS estado_revision,
                    r.asignado_a, r.notas, r.motivo_descarte,
                    CASE
@@ -627,7 +674,8 @@ def bandeja(
                        AS primera_publicacion,
                    ROW_NUMBER() OVER (
                        PARTITION BY {_GRUPO}
-                       ORDER BY l.fecha_publicacion DESC, l.id DESC
+                       ORDER BY l.estado = '{ESTADO_PREVIO}',
+                                l.fecha_publicacion DESC, l.id DESC
                    ) AS _rn
               {_DESDE_BANDEJA}
              WHERE {_VISIBLE} AND {" AND ".join(where)}
@@ -652,6 +700,15 @@ def bandeja(
     return {"total": total, "total_sin_filtros": total_sin_filtros, "items": items}
 
 
+def _lotes_encajan(texto: str | None) -> list[dict]:
+    """Los lotes que encajan, tal como los guarda `matching._lotes_que_encajan`."""
+    try:
+        lotes = json.loads(texto) if texto else []
+    except json.JSONDecodeError:
+        return []
+    return lotes if isinstance(lotes, list) else []
+
+
 def _preparar_item(d: dict) -> dict:
     """Una fila de la bandeja tal como la pinta la tarjeta. La usan también las fichas."""
     d["cpv"] = (d.get("cpv") or "").split()
@@ -661,6 +718,7 @@ def _preparar_item(d: dict) -> dict:
         d["urls_pliegos"] = []
     d.pop("raw", None)
     d.pop("texto_busqueda", None)
+    d["lotes_encajan"] = _lotes_encajan(d.get("lotes_encajan"))
     d["dias_restantes"] = _dias_restantes(d.get("fecha_limite_presentacion"))
     # «Nueva» se decide aquí y no en la interfaz: la regla vive en un sitio, y así
     # el CSV y la pantalla no pueden discrepar sobre qué es reciente.
@@ -802,6 +860,8 @@ TIPOS_CONTRATO = {
 # La urgencia de `ORDENES` desempata por puntuación, que aquí no existe: queda a NULL
 # para todas y el desempate pasa al `l.id` final. «Mejor puntuación» no se ofrece.
 ORDENES_OTRAS = {k: v for k, v in ORDENES.items() if k != "puntuacion"}
+# «Otras» no pasa por `matches`: ahí no hay lotes que encajen, cuenta la licitación entera.
+ORDENES_OTRAS["importe"] = "l.importe_referencia DESC, l.id ASC"
 
 
 def _condiciones_otras(con, *, categorias_elegidas, tipo, **filtros) -> tuple[list, list]:
@@ -2105,6 +2165,8 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     `q` filtra los tres apartados y sus recuentos (ver `_casa_busqueda_prospeccion`).
     El calendario de renovaciones (`por_mes`) no: es la foto del ámbito entero.
     """
+    from . import relicitacion
+
     expedientes = _expedientes_prospeccion(con, perfil)
     # Las renovaciones se buscan antes de filtrar: «después publicó» tiene que mirar todo
     # lo del órgano, no solo lo que casa con la búsqueda.
@@ -2112,6 +2174,8 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     palabras = _normalizar_busqueda(q).split()
     if palabras:
         expedientes = [e for e in expedientes if _casa_busqueda_prospeccion(e, palabras)]
+    # Cuándo debería salir el pliego que lo renueva (ver `radar/relicitacion.py`).
+    relicitacion.anotar(con, expedientes)
 
     # Las fronteras las calcula SQLite y no Python, para que sean las mismas fechas que
     # el calendario de renovaciones (`EN_VENTANA`): sumar meses no es trivial en el 31
@@ -2269,6 +2333,8 @@ def _columnas_prospeccion():
         Columna("Procedimiento", ancho=16), Columna("CPV", ancho=14),
         Columna("Perfil", ancho=20), Columna("Fuente", ancho=16),
         Columna("Publicado después por el órgano", ancho=40),
+        Columna("Relicitación esperada", ancho=16), Columna("Confianza", ancho=10),
+        Columna("Por qué", ancho=40),
         Columna("Seguimiento", ancho=11), Columna("Nota", ancho=30),
         Columna("Ficha oficial", ENLACE, 40),
     ]
@@ -2287,6 +2353,8 @@ def _fila_prospeccion(e: dict) -> list:
         e["perfil"].replace(",", " · "), e["fuente"],
         (f"{renovacion['objeto']} ({_dd_mm_aaaa(renovacion.get('publicada'))})"
          if renovacion.get("objeto") else None),
+        *((r["texto"], r["confianza"], r["motivo"]) if (r := e.get("relicitacion"))
+          else (None, None, None)),
         _ETIQUETA_SEGUIMIENTO.get(e["prospeccion"]["estado"], e["prospeccion"]["estado"]),
         e["prospeccion"]["nota"], e["url_detalle"],
     ]
@@ -3159,7 +3227,8 @@ def _bloque_cartera(con, ambito) -> dict:
             "SELECT estado, COUNT(*) AS expedientes FROM ("
             "  SELECT l.estado AS estado,"
             f"        ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
-            "                            ORDER BY l.fecha_publicacion DESC, l.id DESC) AS rn"
+            f"                            ORDER BY l.estado = '{ESTADO_PREVIO}',"
+            "                                     l.fecha_publicacion DESC, l.id DESC) AS rn"
             f"  {entrada}"
             ") WHERE rn = 1 GROUP BY estado ORDER BY expedientes DESC", params)
     ]
@@ -4166,6 +4235,8 @@ def _adjudicacion_de(e: dict) -> tuple:
 def ficha_organismo(con: sqlite3.Connection, nombre: str, *,
                     ambito: Ambito | None = None) -> dict | None:
     """Todo lo que se sabe de un órgano en este ámbito. None si no tiene expedientes."""
+    from . import bajas, relicitacion  # importan de aquí: a nivel de módulo, circular
+
     ambito = ambito or Ambito()
 
     def calcular():
@@ -4197,6 +4268,13 @@ def ficha_organismo(con: sqlite3.Connection, nombre: str, *,
             "anteriores_total": sum(1 for e in expedientes if not e["viva"]),
             "proveedor": _cambios_de_proveedor(_sucesiones(con, ambito), nombre),
             "como_compra": _como_compra(con, ambito, nombre, expedientes),
+            # Por temática y con el mercado al lado. Siempre sobre toda la IT, sea cual
+            # sea el ámbito: la baja de un organismo en ciberseguridad no depende de qué
+            # perfiles tengas. Ver `radar/bajas.py`.
+            "bajas": bajas.de_organismo(con, nombre),
+            # Lo que suele licitar con un ritmo conocido y cuándo se espera lo siguiente.
+            # De lo que casa con tus perfiles, como Vencimientos.
+            "relicitaciones": relicitacion.de_organismo(con, nombre),
         }
 
     return _memo_fichas(con, ("organismo", nombre, ambito), calcular)
@@ -4360,6 +4438,9 @@ def _resumen_sucesion(e: dict, ganadores: dict) -> dict:
     ultimo = next(f for f in e["anuncios_filas"] if f["id"] == e["id"])
     return {
         "id": e["id"],
+        # El expediente: lo que encadena una renovación con la siguiente (ver
+        # `relicitacion.cadenas`), que `id` no puede porque es solo uno de sus anuncios.
+        "g": e["g"],
         "objeto": ultimo["objeto"],
         "fecha": (e["primera_publicacion"] or "")[:10] or None,
         "empresas": [{"clave": c, "nombre": n} for c, n in sorted(ganadores.items())],
