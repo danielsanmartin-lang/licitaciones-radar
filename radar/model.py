@@ -79,6 +79,119 @@ def normalizar(texto: str | None) -> str:
     return re.sub(r"\s+", " ", sin_acentos)
 
 
+# La sigla del Esquema Nacional de Seguridad, como palabra suelta y EN MAYÚSCULAS.
+_SIGLA_ENS = re.compile(r"(?<![^\W\d_])ENS(?![^\W\d_])")
+# Las mayúsculas que no son el Esquema: el código de centro educativo de la Generalitat
+# («Codi ENS: 03784») y entes catalanes con nombre en mayúsculas («L'ENS D'ABASTAMENT»,
+# «L'ENS DE GESTIÓ URBANÍSTICA»). Medido sobre la base real: de 457 fichas con «ENS» en
+# mayúsculas, estas eran las únicas que no hablaban del Esquema.
+_ENS_DELANTE_NO = re.compile(r"codi\s*$", re.IGNORECASE)
+_ENS_DETRAS_NO = re.compile(r"\s+(d['’]|de\s+gesti)", re.IGNORECASE)
+EXPANSION_ENS = "esquema nacional de seguridad"
+
+
+def menciona_sigla_ens(texto: str | None) -> bool:
+    """Si el texto habla del Esquema Nacional de Seguridad por su sigla.
+
+    En catalán «ens» es «ente» («l'Ens d'Abastament d'Aigua Ter-Llobregat», «els ens
+    locals») y también «nos», así que buscar «ens » sobre el texto normalizado —en
+    minúsculas— metía en la bandeja formación general de entes catalanes: 37 fichas de
+    la base real entraban solo por eso. La sigla se escribe en mayúsculas y el pronombre
+    y el sustantivo no, así que se mira en el texto ORIGINAL, antes de normalizar.
+    """
+    if not texto or "ENS" not in texto:
+        return False
+    for m in _SIGLA_ENS.finditer(texto):
+        if _ENS_DELANTE_NO.search(texto[max(0, m.start() - 8):m.start()]):
+            continue
+        if _ENS_DETRAS_NO.match(texto, m.end()):
+            continue
+        return True
+    return False
+
+
+def componer_texto_reglas(objeto: str | None, descripcion: str | None,
+                          lote_desc: str | None) -> str:
+    """El texto sobre el que corren las reglas (ver `Licitacion.texto_reglas`).
+
+    Si menciona la sigla ENS se le añade su nombre completo, que es lo que buscan los
+    perfiles: el motor trabaja sobre minúsculas y ahí la sigla ya no se distingue del
+    «ens» catalán. Vive fuera de la clase porque `db.rellenar_texto_reglas` lo recompone
+    desde las columnas de la base y tiene que salir idéntico.
+    """
+    texto = " \n".join(p for p in (objeto, descripcion, lote_desc) if p)
+    if menciona_sigla_ens(texto):
+        texto += f" \n{EXPANSION_ENS}"
+    return texto
+
+
+# Sistemas dinámicos de adquisición (SDA). Un SDA no es un pliego con plazo: es una lista
+# abierta de proveedores homologados a la que se puede pedir entrar mientras esté vigente,
+# y PLACSP publica esa vigencia en el mismo campo que el fin de plazo. Sin distinguirlo,
+# la Bandeja enseñaba «cierra dentro de 543 días» como si fuera un concurso.
+#
+# La señal buena es el «sistema de contratación» de PLACSP (`ContractingSystemCode` 2,
+# ver `sources/placsp.py`), pero las fichas guardadas antes no lo traen y las otras
+# fuentes no lo publican. Para esas, el título, y solo si EMPIEZA por el SDA: «SDA de
+# servicios TIC», «Establecimiento de un sistema dinámico de adquisición para…». Los
+# contratos basados en un SDA también lo nombran, pero detrás de lo que compran
+# («Suministro de sillas … (SDA Suministros, categoría 6ª)») o con «derivado»,
+# «específico» o «basado» delante, y esos sí tienen un plazo de verdad. Medido sobre la
+# base real: mirar la descripción, o el SDA en cualquier parte del título, marcaba como
+# SDA cientos de contratos basados.
+_SDA_SIGLA = re.compile(r"\bsdas?\b")
+_SDA_TEXTO = re.compile(r"\bsistemas? dinamic(?:o|os|s)? d(?:e |'|’| )?\s*adquisici")
+# Lo único que puede ir delante: verbos de crear el sistema, artículos y el código del
+# expediente («E2546:», «2025/14 -»).
+_SDA_DELANTE = frozenset("""
+    establecimiento implantacion implementacion creacion constitucion puesta en marcha
+    tramitacion y ejecucion licitacion convocatoria procedimiento de para la el un una
+    del al nuevo nueva establiment implantacio creacio constitucio nou nova licitacio
+    convocatoria procediment per d l els les dels
+""".split())
+
+
+# Lo que delata un contrato basado aunque el título empiece por el SDA: «SDA Servicios
+# (Categoría 2ª): Trabajos de impresión», «sda 0332/2026 Contratación específica…».
+_SDA_BASADO = re.compile(r"\b(especific|derivad|derivat|basad|basat)|\bcategoria \d")
+# Un SDA admite solicitudes durante años; un contrato basado, unas semanas. Con menos
+# margen que esto entre publicación y fin de plazo, el título solo no basta.
+DIAS_MINIMOS_SDA = 90
+# Cuántos caracteres detrás del SDA se mira si dice «específico», «categoría 2»…
+VENTANA_BASADO_SDA = 40
+
+
+def parece_sda(objeto: str | None, procedimiento: str | None = None,
+               publicacion: str | None = None, limite: str | None = None) -> bool:
+    """Si el título dice que la ficha ES un sistema dinámico de adquisición."""
+    if not objeto:
+        return False
+    if procedimiento and "basado" in normalizar(procedimiento):
+        return False
+    if publicacion and limite:
+        try:
+            margen = (datetime.fromisoformat(limite[:10])
+                      - datetime.fromisoformat(publicacion[:10])).days
+        except ValueError:
+            margen = None
+        if margen is not None and margen < DIAS_MINIMOS_SDA:
+            return False
+    norm = normalizar(objeto)
+    m = _SDA_TEXTO.search(norm)
+    if "SDA" in objeto:
+        sigla = _SDA_SIGLA.search(norm)
+        if sigla and (m is None or sigla.start() < m.start()):
+            m = sigla
+    if m is None:
+        return False
+    # Lo de «basado» solo cerca del SDA: el propio SDA puede acabar explicando que de él
+    # saldrán «contrataciones derivadas» o «necesidades formativas específicas».
+    if _SDA_BASADO.search(norm[:m.end() + VENTANA_BASADO_SDA]):
+        return False
+    delante = re.findall(r"[a-z0-9]+", norm[:m.start()])
+    return all(p in _SDA_DELANTE or any(c.isdigit() for c in p) for p in delante)
+
+
 def titulo_util_ted(titulo: str | None) -> str:
     """Quita el prefijo genérico de los títulos de TED.
 
@@ -157,6 +270,8 @@ ORIGEN_FIN_APROXIMADA = "aproximada"  # publicación de la licitación + duraci�
 CAMPOS_FUERA_DE_HUELLA = frozenset({
     "fecha_formalizacion", "fecha_anuncio_adjudicacion",
     "fecha_fin_estimada", "fin_origen", "fin_base",
+    # Si es un sistema dinámico de adquisición: un dato nuevo que no cambia la licitación.
+    "sda",
 })
 
 
@@ -283,6 +398,10 @@ class Licitacion:
     fecha_fin_estimada: str | None = None
     fin_origen: str | None = None
     fin_base: str | None = None
+    # Si es un sistema dinámico de adquisición, cuando la fuente lo dice: True (lo es),
+    # False (no lo es: p. ej. un contrato basado en uno) o None (no lo dice; entonces
+    # decide el título, ver `parece_sda`).
+    sda: bool | None = None
 
     raw: dict = field(default_factory=dict)
 
@@ -379,8 +498,7 @@ class Licitacion:
         El expediente también se queda fuera: es un código, y lo que casara dentro de
         «F260000477_492» sería casualidad, no señal.
         """
-        partes = [self.objeto, self.descripcion, self.lote_desc]
-        return " \n".join(p for p in partes if p)
+        return componer_texto_reglas(self.objeto, self.descripcion, self.lote_desc)
 
     @property
     def importe_referencia(self) -> float | None:
@@ -418,4 +536,18 @@ class Licitacion:
         d["texto_norm"] = normalizar(self.texto_busqueda)
         d["texto_reglas_norm"] = normalizar(self.texto_reglas)
         d["importe_referencia"] = self.importe_referencia
+        d["sda"] = self.es_sda
         return d
+
+    @property
+    def es_sda(self) -> int | None:
+        """1 si es un SDA, 0 si la fuente dice que no, None si no se sabe (ver `parece_sda`).
+
+        None y no 0 cuando ni la fuente ni el título lo dicen: así `db.propagar_sda` puede
+        extenderle la marca de otro anuncio del mismo expediente sin pisar un «no» de la
+        fuente.
+        """
+        if self.sda is not None:
+            return int(self.sda)
+        return 1 if parece_sda(self.objeto, self.procedimiento, self.fecha_publicacion,
+                               self.fecha_limite_presentacion) else None

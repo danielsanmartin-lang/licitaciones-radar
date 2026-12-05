@@ -261,6 +261,23 @@ CREATE TABLE IF NOT EXISTS favoritos (
     creado_en TEXT NOT NULL,
     PRIMARY KEY (tipo, clave)
 );
+
+-- Qué adjudicación de lo que sigues se ha enseñado ya en el aviso de «Se ha adjudicado
+-- algo que sigues» (ver `avisos_adjudicacion`). Por expediente, como `prospeccion`: si
+-- el adjudicatario cambia, se vuelve a avisar.
+-- Y de qué ventana de relicitación esperada se ha avisado (ver `relicitacion`): si la
+-- predicción se mueve a otra ventana, se vuelve a avisar.
+CREATE TABLE IF NOT EXISTS avisos_relicitacion (
+    clave    TEXT PRIMARY KEY,
+    desde    TEXT NOT NULL,
+    visto_en TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS avisos_adjudicacion (
+    clave         TEXT PRIMARY KEY,
+    adjudicatario TEXT NOT NULL,
+    visto_en      TEXT NOT NULL
+);
 """
 
 # «vista» es lo que deja «Limpiar sin revisar»: ya no cuenta como pendiente, pero sigue en
@@ -335,9 +352,19 @@ COLUMNAS_NUEVAS = {
         ("fecha_fin_estimada", "TEXT"),
         ("fin_origen", "TEXT"),
         ("fin_base", "TEXT"),
+        # 1 si es un sistema dinámico de adquisición: su «fin de plazo» es hasta cuándo
+        # admite adhesiones, no un plazo de concurso. Ver `model.parece_sda`.
+        ("sda", "INTEGER"),
     ],
     "revisiones": [
         ("motivo_descarte", "TEXT"),
+    ],
+    # Los lotes que casan de una licitación con varios, y lo que suman: lo que usan la
+    # tarjeta («Encaja el lote 3…») y la ordenación por importe. Ver
+    # `matching._lotes_que_encajan`.
+    "matches": [
+        ("lotes", "TEXT"),
+        ("importe_lotes", "REAL"),
     ],
     "licitaciones_versiones": [
         ("fecha_cambio", "TEXT"),
@@ -397,6 +424,11 @@ def hay_indice(con, nombre: str) -> bool:
 # cualquier compañero se autocorrige al actualizar.
 VERSION_CLAVE_GRUPO = "3"
 
+# Se sube cuando cambia `unir_ted_sin_plazo`. Va aparte de VERSION_CLAVE_GRUPO a
+# propósito: subir aquella recalcula la clave de todas las filas y repite la fusión
+# entera, dos minutos sobre la base real con la app esperando; esto son 0,6 s.
+VERSION_TED_SIN_PLAZO = "1"
+
 # Se sube cuando cambia lo que se guarda en el snapshot de las versiones, para
 # recortar de una vez las copias antiguas.
 VERSION_SNAPSHOT = "2"
@@ -407,7 +439,10 @@ VERSION_TEXTO_NORM = "1"
 # Igual, para `texto_reglas_norm`. Va en su propia versión y no reusa la de arriba
 # porque son dos columnas con dos contenidos distintos: compartir marcador obligaría a
 # recalcular las dos cada vez que cambiara cualquiera de ellas, y son 686.302 filas.
-VERSION_TEXTO_REGLAS = "1"
+#
+# La "2" añade al texto el nombre completo del ENS cuando aparece la sigla en mayúsculas
+# (ver `model.componer_texto_reglas`); solo se recalculan las filas que la llevan.
+VERSION_TEXTO_REGLAS = "2"
 
 # Se sube cuando cambia la forma de estimar `fecha_fin_estimada`. Se recalcula desde las
 # columnas que ya están en la base, sin descargar nada, y NO al abrir sino al empezar la
@@ -415,6 +450,14 @@ VERSION_TEXTO_REGLAS = "1"
 # encontrar las filas que pueden llevarla es recorrer la tabla entera, 27 s sobre la base
 # real de 4 GB con la caché fría, y al abrir la app espera al servidor.
 VERSION_FIN_ESTIMADO = "1"
+
+# Se sube cuando cambia `model.parece_sda` o `propagar_sda`: vuelve a marcar los sistemas
+# dinámicos de adquisición de lo ya guardado. Barato: los candidatos salen del índice de
+# texto completo, no de recorrer la tabla.
+VERSION_SDA = "1"
+
+# Igual, para `estimar_fin_por_expediente`.
+VERSION_FIN_POR_EXPEDIENTE = "1"
 
 # Los campos que se reescriben aunque la huella no cambie: están fuera de ella (ver
 # `model.CAMPOS_FUERA_DE_HUELLA`), y es lo que permite rellenarlos en lo ya guardado
@@ -494,7 +537,7 @@ def rellenar_texto_norm(con: sqlite3.Connection) -> int:
     return len(filas)
 
 
-def rellenar_texto_reglas(con: sqlite3.Connection) -> int:
+def rellenar_texto_reglas(con: sqlite3.Connection, *, solo_sigla_ens: bool = False) -> int:
     """Calcula `texto_reglas_norm` de las filas que no lo tengan.
 
     Se recompone desde las columnas y no desde `texto_busqueda`, que es de donde
@@ -502,25 +545,27 @@ def rellenar_texto_reglas(con: sqlite3.Connection) -> int:
     no hay manera fiable de despegárselo —los separadores son saltos de línea y los
     propios objetos de los pliegos traen saltos de línea a puñados—. Las tres columnas
     que hacen falta están en la tabla, así que se leen de ahí.
-    """
-    from .model import normalizar
 
+    Con `solo_sigla_ens` recalcula además las que llevan «ENS» en mayúsculas, que son
+    las únicas a las que cambió el texto la versión 2 (ver `model.componer_texto_reglas`).
+    `GLOB` distingue mayúsculas y `LIKE` no: sin él serían todas las que dicen «ens»,
+    «bienes» o «defensa».
+    """
+    from .model import componer_texto_reglas, normalizar
+
+    donde = "texto_reglas_norm IS NULL"
+    if solo_sigla_ens:
+        donde += (" OR (COALESCE(objeto, '') || COALESCE(descripcion, '')"
+                  " || COALESCE(lote_desc, '')) GLOB '*ENS*'")
     filas = con.execute(
-        "SELECT id, objeto, descripcion, lote_desc FROM licitaciones"
-        " WHERE texto_reglas_norm IS NULL"
+        f"SELECT id, objeto, descripcion, lote_desc FROM licitaciones WHERE {donde}"
     ).fetchall()
     if filas:
         con.executemany(
             "UPDATE licitaciones SET texto_reglas_norm = ? WHERE id = ?",
             [
-                (
-                    normalizar(
-                        " \n".join(
-                            p for p in (f["objeto"], f["descripcion"], f["lote_desc"]) if p
-                        )
-                    ),
-                    f["id"],
-                )
+                (normalizar(componer_texto_reglas(f["objeto"], f["descripcion"],
+                                                  f["lote_desc"])), f["id"])
                 for f in filas
             ],
         )
@@ -600,8 +645,10 @@ def fusionar_grupos_ted(con: sqlite3.Connection) -> dict:
 
     Lo que esta regla no puede unir —TED sin importe, o un importe ambiguo— pasa después
     por una segunda, de órgano, día de cierre y título, que une también con Cataluña:
-    ver `parejas_ted_por_organo`. `anuncios_fusionados` cuenta los de las dos, y
-    `por_organo` los de la segunda.
+    ver `parejas_ted_por_organo`. Y los anuncios de TED sin plazo —previo, adjudicación—
+    siguen después a sus hermanos de TED ya unidos: ver `parejas_ted_por_titulo`.
+    `anuncios_fusionados` cuenta los de las tres, `por_organo` los de la segunda y
+    `por_titulo` los de la tercera.
     """
     grupos = con.execute(
         """SELECT l.importe_referencia AS importe,
@@ -640,9 +687,151 @@ def fusionar_grupos_ted(con: sqlite3.Connection) -> dict:
     con.executemany("UPDATE licitaciones SET clave_grupo = ? WHERE id = ?",
                     [(clave, ted_id) for ted_id, clave in parejas])
     fusionadas += len(parejas)
+
+    # Y la última, sobre lo que las dos anteriores ya han unido: los anuncios de TED sin
+    # plazo —el previo, el de adjudicación— que se quedaron atrás.
+    hermanos, ambiguos_titulo = unir_ted_sin_plazo(con)
+    fusionadas += hermanos
     con.commit()
     return {"grupos": len(cambios), "anuncios_fusionados": fusionadas, "ambiguos": ambiguos,
-            "por_organo": len(parejas), "ambiguos_por_organo": ambiguos_organo}
+            "por_organo": len(parejas), "ambiguos_por_organo": ambiguos_organo,
+            "por_titulo": hermanos, "ambiguos_por_titulo": ambiguos_titulo}
+
+
+def unir_ted_sin_plazo(con: sqlite3.Connection) -> tuple[int, int]:
+    """Aplica `parejas_ted_por_titulo` hasta que no quede nada que unir.
+
+    Una pasada no basta: un anuncio que se une en ella puede ser el ancla de un hermano
+    que en esa misma pasada aún no tenía a quién seguir. Medido sobre la base real, la
+    segunda pasada une 7 más y la tercera ninguno; el tope es por si algún día no
+    converge. Devuelve (unidos, ambiguos de la última pasada). No hace commit.
+    """
+    unidos, ambiguos = 0, 0
+    for _ in range(5):
+        parejas, ambiguos = parejas_ted_por_titulo(con)
+        if not parejas:
+            break
+        con.executemany("UPDATE licitaciones SET clave_grupo = ? WHERE id = ?",
+                        [(clave, ted_id) for ted_id, clave in parejas])
+        unidos += len(parejas)
+    return unidos, ambiguos
+
+
+# Cuánto puede separarse un anuncio de TED sin plazo del de licitación al que se une, en
+# días desde la publicación de este. El previo va antes y se publica hasta un año antes
+# (el máximo que admite la directiva para reducir plazos con él); la adjudicación va
+# después, y dos años bastan para resolver casi cualquier procedimiento.
+DIAS_PREVIO_ANTES = 365
+DIAS_ADJUDICACION_DESPUES = 730
+DIAS_OTRO_ANUNCIO = 365
+
+
+def parejas_ted_por_titulo(con: sqlite3.Connection) -> tuple[list[tuple[int, str]], int]:
+    """Los anuncios de TED sin plazo que se quedaron fuera del expediente de su licitación.
+
+    Devuelve `([(id del anuncio, clave_grupo de destino)], ambiguos)` y no escribe nada.
+
+    Las dos reglas de arriba necesitan día de cierre, y un anuncio previo o uno de
+    adjudicación no lo tienen. Así que al unir el anuncio de licitación de TED con su
+    expediente de PLACSP, sus hermanos de TED —que compartían con él la clave por
+    título— se quedaban solos. El caso real: la «Estrategia de Cultura en Alfabetización
+    mediática y ciberseguridad» de Castilla-La Mancha, adjudicada en octubre, seguía en
+    la Bandeja como abierta por su anuncio previo de junio, «sin plazo» y sin rastro de la
+    adjudicación.
+
+    La regla aprovecha lo que ya se sabe: si un anuncio de TED con la MISMA clave por
+    título (mismo órgano, mismo título) ya está unido a un expediente de PLACSP o
+    Cataluña, el hermano va al mismo expediente. Con dos condiciones:
+
+    - Que esa clave lleve a un único expediente. Un contrato que se licita cada año con el
+      mismo título tiene un expediente por año, y entonces no se sabe a cuál va: ambiguo.
+    - Que las fechas cuadren con el lugar del anuncio en la vida de un contrato: el previo,
+      antes del de licitación (`DIAS_PREVIO_ANTES`); la adjudicación, después
+      (`DIAS_ADJUDICACION_DESPUES`). Así no se cuela la adjudicación del contrato anterior
+      con el mismo título.
+    """
+    from .model import (ESTADO_ADJUDICADA, ESTADO_ANULADA, ESTADO_FORMALIZADA,
+                        ESTADO_PREVIO, ESTADO_RESUELTA, Licitacion)
+
+    cerrados = {ESTADO_ADJUDICADA, ESTADO_FORMALIZADA, ESTADO_RESUELTA, ESTADO_ANULADA}
+    filas = con.execute(
+        """SELECT t.id, t.id_externo, t.organo, t.expediente, t.objeto, t.estado,
+                  substr(t.fecha_publicacion, 1, 10) AS publicada, t.clave_grupo,
+                  EXISTS (SELECT 1 FROM licitaciones h
+                           WHERE h.clave_grupo = t.clave_grupo AND h.fuente != 'ted')
+                      AS anclado
+             FROM licitaciones t
+            WHERE t.fuente = 'ted' AND t.clave_grupo IS NOT NULL"""
+    ).fetchall()
+
+    def por_titulo(f) -> str:
+        return Licitacion(fuente="ted", id_externo=f["id_externo"], organo=f["organo"],
+                          expediente=f["expediente"], objeto=f["objeto"]).clave_grupo
+
+    # Clave por título -> {expediente al que ya está unido: primera publicación de TED}.
+    destinos: dict[str, dict[str, str]] = {}
+    sueltos = []
+    for f in filas:
+        if f["anclado"]:
+            if f["publicada"]:
+                d = destinos.setdefault(por_titulo(f), {})
+                previa = d.get(f["clave_grupo"])
+                d[f["clave_grupo"]] = min(previa, f["publicada"]) if previa else f["publicada"]
+        else:
+            sueltos.append(f)
+
+    parejas: list[tuple[int, str]] = []
+    ambiguos = 0
+    textos: dict[str, set] = {}
+    for f in sueltos:
+        if not f["publicada"]:
+            continue
+        candidatos = destinos.get(por_titulo(f))
+        if not candidatos:
+            continue
+        if len(candidatos) > 1:
+            ambiguos += 1
+            continue
+        (clave, licitada), = candidatos.items()
+        try:
+            dias = (date.fromisoformat(f["publicada"]) - date.fromisoformat(licitada)).days
+        except ValueError:
+            continue
+        if f["estado"] == ESTADO_PREVIO:
+            cuadra = -DIAS_PREVIO_ANTES <= dias <= 0
+        elif f["estado"] in cerrados:
+            cuadra = 0 <= dias <= DIAS_ADJUDICACION_DESPUES
+        else:
+            cuadra = abs(dias) <= DIAS_OTRO_ANUNCIO
+        if cuadra and _titulo_casa_con_grupo(con, f, clave, textos):
+            parejas.append((f["id"], clave))
+    return parejas, ambiguos
+
+
+def _titulo_casa_con_grupo(con: sqlite3.Connection, ted, clave: str,
+                           cache: dict[str, set]) -> bool:
+    """Si el título del anuncio de TED se parece al texto del expediente de destino.
+
+    La misma prueba que `parejas_ted_por_organo` (`UMBRAL_TITULO_TED`), y por lo mismo:
+    la regla del importe a veces une dos contratos distintos que coinciden al céntimo y
+    en el día de cierre. Sin esta prueba, `parejas_ted_por_titulo` arrastraba ese error a
+    los hermanos: medido, la adjudicación de una «consultoría en publicidad» acababa en
+    el expediente de un «segmento espacial en banda Ku».
+    """
+    from .model import titulo_util_ted
+
+    raices_ted = _raices(titulo_util_ted(ted["objeto"])) - _raices(ted["organo"])
+    if not raices_ted:
+        return False
+    if clave not in cache:
+        raices: set = set()
+        for f in con.execute(
+                """SELECT objeto, descripcion, lote_desc FROM licitaciones
+                    WHERE clave_grupo = ? AND fuente != 'ted'""", (clave,)):
+            raices |= _raices(" ".join(p for p in (f["objeto"], f["descripcion"],
+                                                   f["lote_desc"]) if p))
+        cache[clave] = raices
+    return len(raices_ted & cache[clave]) / len(raices_ted) >= UMBRAL_TITULO_TED
 
 
 # Raíces que salen en el título de casi cualquier contrato y no dicen cuál es: «servicio»
@@ -823,6 +1012,17 @@ def migrar(con: sqlite3.Connection) -> list[str]:
                     f"triaje extendido a {heredados} anuncios del mismo expediente"
                 )
 
+        if leer_preferencia(con, "version_ted_sin_plazo") != VERSION_TED_SIN_PLAZO:
+            unidos, _ = unir_ted_sin_plazo(con)
+            # Como tras la fusión: lo que entra en un expediente ya triado hereda su
+            # triaje, o lo descartado volvería a la Bandeja por el anuncio previo.
+            heredados = propagar_revisiones_en_grupos(con) if unidos else 0
+            escribir_preferencia(con, "version_ted_sin_plazo", VERSION_TED_SIN_PLAZO)
+            con.commit()
+            if unidos:
+                aplicadas.append(f"anuncios previos y de adjudicación de TED unidos a su "
+                                 f"expediente ({unidos}; triaje extendido a {heredados})")
+
         if leer_preferencia(con, "version_texto_norm") != VERSION_TEXTO_NORM:
             n = rellenar_texto_norm(con)
             escribir_preferencia(con, "version_texto_norm", VERSION_TEXTO_NORM)
@@ -830,12 +1030,29 @@ def migrar(con: sqlite3.Connection) -> list[str]:
             if n:
                 aplicadas.append(f"texto normalizado calculado ({n} filas)")
 
-        if leer_preferencia(con, "version_texto_reglas") != VERSION_TEXTO_REGLAS:
-            n = rellenar_texto_reglas(con)
+        version_reglas = leer_preferencia(con, "version_texto_reglas")
+        if version_reglas != VERSION_TEXTO_REGLAS:
+            # Una base que ya tenía la versión 1 solo necesita las filas con la sigla;
+            # una sin versión, todas las que estén vacías.
+            n = rellenar_texto_reglas(con, solo_sigla_ens=version_reglas is not None)
             escribir_preferencia(con, "version_texto_reglas", VERSION_TEXTO_REGLAS)
             con.commit()
             if n:
                 aplicadas.append(f"texto de reglas calculado ({n} filas)")
+
+        if leer_preferencia(con, "version_sda") != VERSION_SDA:
+            n = marcar_sda(con)
+            escribir_preferencia(con, "version_sda", VERSION_SDA)
+            con.commit()
+            if n:
+                aplicadas.append(f"sistemas dinámicos de adquisición marcados ({n} anuncios)")
+
+        if leer_preferencia(con, "version_fin_por_expediente") != VERSION_FIN_POR_EXPEDIENTE:
+            n = estimar_fin_por_expediente(con)
+            escribir_preferencia(con, "version_fin_por_expediente", VERSION_FIN_POR_EXPEDIENTE)
+            con.commit()
+            if n:
+                aplicadas.append(f"fin estimado con la duración de su expediente ({n})")
 
         if leer_preferencia(con, "version_snapshot") != VERSION_SNAPSHOT:
             n = recortar_snapshots(con)
@@ -858,7 +1075,7 @@ CAMPOS = (
     "url_detalle", "urls_pliegos", "lote_num", "lote_desc", "adjudicatario",
     "importe_adjudicacion", "fecha_adjudicacion", "duracion_meses",
     "fecha_inicio_ejecucion", "fecha_fin_prevista", "clave_grupo",
-    "raw", "huella", "texto_busqueda", "texto_norm", "texto_reglas_norm",
+    "raw", "huella", "texto_busqueda", "texto_norm", "texto_reglas_norm", "sda",
 ) + CAMPOS_FIN
 
 # Lo que hace que un cambio merezca una entrada en el historial. Antes se guardaba
@@ -953,10 +1170,12 @@ def guardar(con: sqlite3.Connection, lic) -> str:
         return "anterior"
 
     if prev["huella"] == fila["huella"]:
+        # `sda` también está fuera de la huella, pero con COALESCE: un «no lo sé» de esta
+        # ficha no borra la marca que le ha extendido otro anuncio del expediente.
         con.execute(
             f"UPDATE licitaciones SET {', '.join(f'{c} = ?' for c in CAMPOS_FIN)},"
-            " visto_ultima_vez = ? WHERE id = ?",
-            [fila[c] for c in CAMPOS_FIN] + [momento, lic_id])
+            " sda = COALESCE(?, sda), visto_ultima_vez = ? WHERE id = ?",
+            [fila[c] for c in CAMPOS_FIN] + [fila["sda"], momento, lic_id])
         return "igual"
 
     asignaciones = ", ".join(f"{c} = ?" for c in CAMPOS)
@@ -1217,6 +1436,100 @@ MOTIVOS_DESCARTE = (
 # Lo que decide una persona sobre un expediente. Se copia tal cual entre los
 # anuncios del grupo, así que va en un solo sitio.
 CAMPOS_REVISION = ("estado", "asignado_a", "notas", "motivo_descarte")
+
+
+def estimar_fin_por_expediente(con) -> int:
+    """Estima el fin de las adjudicaciones sin duración con la de su propio expediente.
+
+    TED publica la duración en el anuncio de licitación y casi nunca en el de
+    adjudicación, que es el que trae al ganador. Cada anuncio por separado no tiene con
+    qué estimar cuándo acaba el contrato, pero juntos sí: la fecha de la adjudicación de
+    uno y la duración del otro. En la base real eran la mayor parte de los expedientes
+    adjudicados que Vencimientos dejaba en «Sin fecha de fin»; con los datos
+    autonómicos, en cambio, no faltaba ninguna en las comunidades que los publican.
+
+    Se escribe en `fecha_fin_estimada` de la adjudicación, con el origen «estimada» y la
+    duración en la base («adjudicacion:2025-03-01:24»), porque la fila no tiene
+    `duracion_meses` propio y la tarjeta tiene que poder explicarlo. La rama «igual» de
+    `guardar` lo borra cuando vuelve a llegar el mismo anuncio; por eso se repite
+    después de cada búsqueda (ver `pipeline`), como `propagar_sda`.
+    """
+    from .model import ORIGEN_FIN_ESTIMADA, _sumar_meses
+
+    # Primero los candidatos y después la duración de su grupo, por el índice de
+    # `clave_grupo`: con un GROUP BY de toda la tabla en una subconsulta eran 20 s.
+    filas = con.execute(
+        """SELECT l.id, l.clave_grupo, l.fecha_adjudicacion, l.fecha_formalizacion,
+                  l.fecha_anuncio_adjudicacion, l.fecha_publicacion
+             FROM licitaciones l
+            WHERE l.adjudicatario IS NOT NULL AND l.duracion_meses IS NULL
+              AND l.fecha_fin_prevista IS NULL AND l.fecha_fin_estimada IS NULL
+              AND l.clave_grupo IS NOT NULL""").fetchall()
+    duraciones: dict = {}
+    cambios = []
+    for f in filas:
+        g = f["clave_grupo"]
+        if g not in duraciones:
+            duraciones[g] = con.execute(
+                "SELECT MAX(duracion_meses) FROM licitaciones"
+                " WHERE clave_grupo = ? AND duracion_meses > 0", (g,)).fetchone()[0]
+        if not duraciones[g]:
+            continue
+        f = {**dict(f), "meses": duraciones[g]}
+        # La fecha de adjudicación primero: con ella y la duración la fuente habría dado
+        # el fin «publicado». Después la formalización, y al final la publicación del
+        # propio anuncio, que es el de la adjudicación.
+        for nombre, base in (("adjudicacion", f["fecha_adjudicacion"]),
+                             ("formalizacion", f["fecha_formalizacion"]),
+                             ("anuncio_adjudicacion",
+                              f["fecha_anuncio_adjudicacion"] or f["fecha_publicacion"])):
+            fin = _sumar_meses(base, f["meses"])
+            if fin:
+                meses = f["meses"]
+                meses = int(meses) if float(meses).is_integer() else round(meses, 1)
+                cambios.append((fin, ORIGEN_FIN_ESTIMADA, f"{nombre}:{base[:10]}:{meses}",
+                                f["id"]))
+                break
+    con.executemany("UPDATE licitaciones SET fecha_fin_estimada = ?, fin_origen = ?,"
+                    " fin_base = ? WHERE id = ?", cambios)
+    return len(cambios)
+
+
+def marcar_sda(con) -> int:
+    """Marca los SDA de lo ya guardado por su título y extiende la marca al expediente.
+
+    Los candidatos salen del índice de texto completo (instantáneo), no de recorrer la
+    tabla: un GLOB sobre 750.000 títulos tarda 20 s al abrir la app. El índice no
+    distingue mayúsculas, así que «sda» trae también palabras sueltas en minúsculas; el
+    filtro de verdad es `model.parece_sda` sobre el título original.
+    """
+    from .model import parece_sda
+
+    filas = con.execute(
+        """SELECT l.id, l.objeto, l.procedimiento, l.sda, l.fecha_publicacion,
+                  l.fecha_limite_presentacion FROM licitaciones_fts f
+             JOIN licitaciones l ON l.id = f.rowid
+            WHERE licitaciones_fts MATCH 'sda OR (dinamic* AND adquisici*)'""").fetchall()
+    marcar = [(f["id"],) for f in filas
+              if f["sda"] is None and parece_sda(f["objeto"], f["procedimiento"],
+                                                 f["fecha_publicacion"],
+                                                 f["fecha_limite_presentacion"])]
+    con.executemany("UPDATE licitaciones SET sda = 1 WHERE id = ?", marcar)
+    return len(marcar) + propagar_sda(con)
+
+
+def propagar_sda(con) -> int:
+    """Si un anuncio del expediente es un SDA, lo son todos los que no digan lo contrario.
+
+    El caso de Ter-Llobregat: el anuncio de PLACSP dice «Sistema Dinámico de Adquisición»
+    y los lotes de Cataluña y el anuncio de TED del mismo expediente solo dicen
+    «Homologación de proveedores». Un «no» de la fuente (`sda = 0`) se respeta.
+    """
+    return con.execute(
+        """UPDATE licitaciones SET sda = 1
+            WHERE sda IS NULL AND clave_grupo IN (
+                  SELECT clave_grupo FROM licitaciones
+                   WHERE sda = 1 AND clave_grupo IS NOT NULL)""").rowcount
 
 
 def ids_del_grupo(con, lic_id: int) -> list[int]:

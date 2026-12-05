@@ -3,6 +3,7 @@ si estos dejan de pasar, el filtro se ha roto o se ha vuelto ruidoso."""
 import unittest
 
 from radar.matching import cargar_perfiles, evaluar, patron, prefijo_cpv
+from radar.model import EXPANSION_ENS, componer_texto_reglas, menciona_sigla_ens
 
 # (debe_casar, texto, cpv, importe, fuente, etiqueta)
 CASOS = [
@@ -227,6 +228,48 @@ class TestMatching(unittest.TestCase):
                         p.contexto_requerido,
                         "los términos ambiguos necesitan contexto o generan ruido",
                     )
+
+
+
+class TestSiglaENS(unittest.TestCase):
+    """«ENS» es el Esquema Nacional de Seguridad en mayúsculas y «ente» o «nos» en catalán.
+
+    Buscado como término sobre el texto en minúsculas, el homologador de formación del
+    Ens d'Abastament d'Aigua Ter-Llobregat entraba en concienciación por el nombre del
+    ente. Los casos son frases reales de la base.
+    """
+
+    def test_la_sigla_en_mayusculas_es_el_esquema(self):
+        for texto in ("Soporte implantación SGSI y adecuación a ENS",
+                      "Esquema Nacional de Seguridad (ENS) y protección de datos",
+                      "ADEQUACIÓ, AUDITORIA, FORMACIÓ I ASSESSORAMENT EN LOPD I ENS DE "
+                      "L'AJUNTAMENT DE CUBELLES",
+                      "formación a usuarios y seguridad (ENS/RGPD)",
+                      "iniciatives per al compliment de l'ENS.",
+                      "Auditories de certificació en l’ENS i evolució de l’OAT"):
+            with self.subTest(texto=texto):
+                self.assertTrue(menciona_sigla_ens(texto))
+
+    def test_el_ens_catalan_no_es_el_esquema(self):
+        for texto in ("formació pel personal de l'Ens d'Abastament Ter-Llobregat",
+                      "Suport material als ens locals de la província de Barcelona",
+                      "una empresa de formació d'anglès que ens permeti",
+                      "Escola del Camí (Codi de centre: 08031277. Codi ENS: 05093)",
+                      "(codi de centre 25006781) (codi ENS 00976)",
+                      "equipaments que gestiona L’ENS DE GESTIÓ URBANÍSTICA, SA",
+                      "HOMOLOGACIÓ DE PROVEÏDORS DE L'ENS D'ABASTAMENT",
+                      "ENSAYO CLÍNICO", "MATERIAL DE DEFENSA"):
+            with self.subTest(texto=texto):
+                self.assertFalse(menciona_sigla_ens(texto))
+
+    def test_el_texto_de_reglas_lleva_el_nombre_completo(self):
+        """Lo que buscan los perfiles es «esquema nacional de seguridad»: la sigla se
+        traduce al componer el texto, que es lo único que ve el motor."""
+        self.assertIn(EXPANSION_ENS, componer_texto_reglas(
+            "Formación y concienciación para la adecuación al ENS", None, None))
+        self.assertNotIn(EXPANSION_ENS, componer_texto_reglas(
+            "Homologació de proveïdors pel servei de formació pel personal de l'Ens "
+            "d'Abastament Ter-Llobregat", None, None))
 
 
 if __name__ == "__main__":

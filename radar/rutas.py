@@ -90,6 +90,9 @@ PERFILES = DIR_CONFIG / "perfiles.json"
 WEB = CODIGO / "web"
 CERTIFICADOS = CODIGO / "config" / "certs" / "ca-bundle.pem"
 PERFILES_PLANTILLA = CODIGO / "config" / "perfiles.ejemplo.json"
+# Los términos que se comparten con el equipo: viajan con cada versión y la app de cada
+# compañero los adopta (ver `radar/perfiles_equipo.py`).
+PERFILES_EQUIPO = CODIGO / "config" / "perfiles.equipo.json"
 ENTRADA_CLI = CODIGO / "radar.py"
 
 

@@ -126,6 +126,7 @@ const MAS_FILTROS = [
   ['organo', 'f-organo'], ['empresa', 'f-empresa'], ['cpv', 'f-cpv'],
   ['procedimiento', 'f-procedimiento'], ['importe_max', 'f-importe-max'],
   ['fuente', 'f-fuente'], ['publicada_desde', 'f-desde'], ['publicada_hasta', 'f-hasta'],
+  ['sda', 'f-sda'],
 ];
 
 function valoresMasFiltros() {
@@ -142,7 +143,7 @@ function ponerMasFiltros(valores = {}) {
 // Cuántos hay puestos. Las dos fechas son un solo filtro.
 function cuantosMasFiltros() {
   const v = valoresMasFiltros();
-  const sueltos = ['organo', 'empresa', 'cpv', 'procedimiento', 'importe_max', 'fuente']
+  const sueltos = ['organo', 'empresa', 'cpv', 'procedimiento', 'importe_max', 'fuente', 'sda']
     .filter((k) => v[k]).length;
   return sueltos + (v.publicada_desde || v.publicada_hasta ? 1 : 0);
 }
@@ -205,6 +206,7 @@ function describirMasFiltros() {
   if (v.procedimiento) partes.push(`procedimiento ${v.procedimiento.toLowerCase()}`);
   if (v.importe_max) partes.push(`hasta ${eur.format(Number(v.importe_max))}`);
   if (v.fuente) partes.push(`fuente ${textoOpcion('f-fuente')}`);
+  if (v.sda) partes.push(v.sda === 'vigentes' ? 'solo SDA vigentes' : 'sin SDA');
   if (v.publicada_desde && v.publicada_hasta) {
     partes.push(`publicadas del ${fmtFecha(v.publicada_desde)} al ${fmtFecha(v.publicada_hasta)}`);
   } else if (v.publicada_desde) {
@@ -687,6 +689,11 @@ function tarjeta(it) {
     organo.appendChild(n);
   }
 
+  // De un contrato con varios lotes, el que encaja: la tarjeta sigue siendo la
+  // licitación entera, pero lo que interesa es esto (ver `matching._lotes_que_encajan`).
+  const lote = textoLotesEncajan(it);
+  if (lote) el.querySelector('.principal').appendChild(crear('div', 'lote-encaja', lote));
+
   // --- La columna de la derecha ---------------------------------------------
   //
   // La cifra grande sigue siendo los días al cierre, que es la que se decide mirando:
@@ -695,7 +702,14 @@ function tarjeta(it) {
   // «publicación más reciente» hace falta poder ver por qué una ficha está donde está.
   const derecha = el.querySelector('.derecha');
   const dias = document.createElement('div');
-  if (d === null || d === undefined) {
+  if (it.sda && d !== null && d !== undefined && d >= 0) {
+    // Un sistema dinámico de adquisición no cierra como un concurso: su «fin de plazo» es
+    // hasta cuándo admite que se adhieran empresas, a menudo años. «543 días» se leía
+    // como un plazo para presentarse.
+    dias.className = 'dias sda';
+    dias.innerHTML = '<span>SDA</span><small>abierto</small>';
+    dias.title = `Sistema dinámico de adquisición: admite adhesiones hasta el ${fmtFecha(it.fecha_limite_presentacion)}`;
+  } else if (d === null || d === undefined) {
     // «Sin plazo» en algo ya adjudicado hacía pensar que podía seguir abierto.
     dias.className = 'dias';
     dias.innerHTML = cerrada ? '<small>cerrada</small>' : '<small>sin plazo</small>';
@@ -761,10 +775,20 @@ function tarjeta(it) {
                              { ico: 'ico-calendario',
                                titulo: 'primera publicación del expediente' }));
   }
+  if (it.sda) {
+    const p = pildora('SDA', { clase: 'sda' });
+    conExplicacion(p, 'Sistema dinámico de adquisición',
+      'No es un concurso con un plazo: es una lista abierta de proveedores. Mientras esté '
+      + 'vigente se puede pedir entrar, y los contratos se adjudican después entre los '
+      + 'admitidos.');
+    meta.appendChild(p);
+  }
   if (it.fecha_limite_presentacion) {
     const c = d === null ? '' : d < 0 ? 'plazo-vencido' : d <= 7 ? 'plazo-pronto' : 'plazo-ok';
-    meta.appendChild(pildora(`cierra ${fmtFecha(it.fecha_limite_presentacion)}`,
-                             { clase: c, ico: 'ico-reloj' }));
+    const texto = it.sda
+      ? `${d !== null && d < 0 ? 'admitía' : 'admite'} adhesiones hasta ${fmtFecha(it.fecha_limite_presentacion)}`
+      : `cierra ${fmtFecha(it.fecha_limite_presentacion)}`;
+    meta.appendChild(pildora(texto, { clase: c, ico: 'ico-reloj' }));
   }
   // Delante de «ganó …»: es lo que dice que esto nunca fue una oportunidad para
   // presentarse. La explicación, al pasar el ratón.
@@ -1356,6 +1380,87 @@ function cerrarArranque() {
   // Si la búsqueda sigue por detrás, que lo diga la cabecera desde ya y no al siguiente
   // tic del vigilante.
   if (vigilando) estadoBusqueda().then((d) => d && d.en_marcha && pintarCarga(d.detalle, d.explicacion));
+  // Ya dentro: si algo de lo que sigues se ha adjudicado, o se acerca una relicitación,
+  // se dice ahora.
+  avisarAdjudicaciones();
+}
+
+// --- Avisos al entrar ----------------------------------------------------------
+//
+// Al entrar (y al terminar una búsqueda con la app abierta), un diálogo con:
+// - cada licitación que sigues o en la que te has presentado y tiene adjudicatario
+//   nuevo: quién ganó y por cuánto (ver `radar/avisos_adjudicacion.py`);
+// - las relicitaciones esperadas cuya ventana se abre: el momento de llamar al cliente
+//   antes de que salga el pliego (ver `radar/relicitacion.py`).
+// Solo se quita con «OK», que apunta lo enseñado en el servidor para no volver a avisar.
+
+// Lo que hay en pantalla, para apuntarlo al pulsar «OK»; null si no está abierto.
+let avisosEnPantalla = null;
+
+function itemAviso(que, quien, linea, clase = 'gano') {
+  const li = document.createElement('li');
+  li.append(crear('span', 'que', que || 'Licitación sin título'),
+            crear('span', 'quien', quien || ''), crear('span', clase, linea));
+  return li;
+}
+
+async function avisarAdjudicaciones() {
+  if (avisosEnPantalla || enArranque) return;
+  let r;
+  try {
+    r = await pedirJSON('/api/avisos-al-abrir');
+  } catch {
+    return;
+  }
+  const adj = (r && r.adjudicaciones) || [];
+  const reli = (r && r.relicitaciones) || [];
+  // Dos llamadas casi a la vez (entrar y terminar la búsqueda): solo pinta la primera.
+  if ((!adj.length && !reli.length) || avisosEnPantalla || enArranque) return;
+  avisosEnPantalla = { adjudicaciones: adj.map((a) => a.clave),
+                       relicitaciones: reli.map((a) => a.clave) };
+  const titulos = [];
+  if (adj.length) {
+    titulos.push(adj.length === 1 ? 'Se ha adjudicado algo que sigues'
+      : `Se han adjudicado ${adj.length} licitaciones que sigues`);
+  }
+  if (reli.length) {
+    titulos.push(reli.length === 1 ? 'Se acerca una relicitación'
+      : `Se acercan ${reli.length} relicitaciones`);
+  }
+  $('adjudicadas-titulo').textContent = titulos.join(' · ');
+  const lista = $('adjudicadas-lista');
+  lista.textContent = '';
+  const dos = adj.length && reli.length;
+  if (dos) lista.appendChild(crear('li', 'seccion', 'Adjudicaciones'));
+  for (const a of adj) {
+    lista.appendChild(itemAviso(a.objeto, a.organo, `Ganó ${a.adjudicatario}`
+      + (a.importe_adjudicacion != null ? ` por ${fmtImporte(a.importe_adjudicacion)}` : '')
+      + (a.fecha_adjudicacion ? ` · ${fmtFecha(a.fecha_adjudicacion)}` : '')));
+  }
+  if (dos) lista.appendChild(crear('li', 'seccion', 'Relicitaciones que se acercan'));
+  for (const a of reli) {
+    const cuando = a.abierta ? `Debería salir ya (${a.texto})`
+      : `Debería salir en ${a.texto}`;
+    lista.appendChild(itemAviso(a.objeto,
+      [a.organo, a.adjudicatario ? `ahora lo tiene ${a.adjudicatario}` : ''].filter(Boolean).join(' · '),
+      `${cuando}: buen momento para llamar. Confianza ${a.confianza}: ${a.motivo}.`,
+      'cuando'));
+  }
+  $('adjudicadas').hidden = false;
+  // Que se lea desde el título: enfocar «OK» sin más bajaba hasta el final de la lista.
+  $('adjudicadas').scrollTop = 0;
+  $('adjudicadas-ok').focus({ preventScroll: true });
+}
+
+function cerrarAdjudicaciones() {
+  if (!avisosEnPantalla) return;
+  const vistos = avisosEnPantalla;
+  avisosEnPantalla = null;
+  $('adjudicadas').hidden = true;
+  // Sin esperar: si no llegara, lo peor es que la próxima vez se vuelva a avisar.
+  fetch('/api/avisos-al-abrir/vistos', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(vistos) }).catch(() => {});
 }
 
 // A partir de cuánto se dice que la búsqueda va lenta y se ofrece entrar. Dos minutos:
@@ -2220,6 +2325,7 @@ async function avisarBusquedaTerminada() {
   if (detalle) detalle += '.';
   $('terminada-detalle').textContent = [detalle, textoFallos(r)].filter(Boolean).join(' ');
   $('busqueda-terminada').hidden = false;
+  avisarAdjudicaciones();
 }
 
 function pintarPeriodos() {
@@ -2494,15 +2600,19 @@ const ESTADOS_PROSPECCION = [
 // De dónde sale una fecha de fin que no publica la fuente. `fin_base` llega como
 // «formalizacion:2025-12-31». Para la publicada no hay nada que explicar: null.
 const BASE_FIN = {
+  adjudicacion: ['adjudicación', 'Se adjudicó el'],
   formalizacion: ['formalización', 'Se formalizó el contrato el'],
   anuncio_adjudicacion: ['anuncio de adjudicación', 'Se publicó la adjudicación el'],
   publicacion: ['publicación', 'Se publicó la licitación el'],
 };
 function explicacionFin(it) {
   if (!it.fin_origen || it.fin_origen === 'publicada' || !it.fin_base) return null;
-  const [tipo, fecha] = it.fin_base.split(':');
+  // La duración puede venir en la propia base («adjudicacion:2025-03-01:24») cuando es
+  // la de otro anuncio del expediente (ver `db.estimar_fin_por_expediente`).
+  const [tipo, fecha, mesesBase] = it.fin_base.split(':');
   const [corto, largo] = BASE_FIN[tipo] || [tipo, 'Fecha de partida:'];
-  const meses = it.duracion_meses ? Math.round(it.duracion_meses) : null;
+  const durac = it.duracion_meses || (mesesBase ? Number(mesesBase) : null);
+  const meses = durac ? Math.round(durac) : null;
   const duracion = meses ? ` + ${meses} ${meses === 1 ? 'mes' : 'meses'}` : '';
   const aproximada = it.fin_origen === 'aproximada';
   return {
@@ -2514,6 +2624,28 @@ function explicacionFin(it) {
       (aproximada ? ' Tiende a adelantarse a la real, porque la adjudicación suele llegar ' +
         '2–6 meses después de publicar la licitación.' : ''),
   };
+}
+
+// Cuándo debería salir el pliego que lo renueva (ver `radar/relicitacion.py`):
+// «relicitación mar–may 2027 · confianza alta», con el porqué al pasar el ratón.
+const TEXTO_CONFIANZA = {
+  alta: 'Se ha repetido al menos tres veces con un ritmo regular.',
+  media: 'Se ha visto dos veces, o con un ritmo irregular.',
+  baja: 'No hay historia: se deduce del fin del contrato actual, porque el pliego suele ' +
+        'salir entre seis y dos meses antes.',
+};
+function pildoraRelicitacion(r) {
+  if (!r) return null;
+  const texto = r.retrasada
+    ? `relicitación esperada en ${r.texto}: aún no ha salido`
+    : r.abierta
+      ? `relicitación esperada ahora (${r.texto}) · confianza ${r.confianza}`
+      : `relicitación esperada ${r.texto} · confianza ${r.confianza}`;
+  const clase = `relicitacion confianza-${r.confianza}${r.abierta ? ' abierta' : ''}`;
+  return pildora(texto, { clase, ico: 'ico-reloj',
+    titulo: `Por qué: ${r.motivo}. ${TEXTO_CONFIANZA[r.confianza] || ''}` +
+      (r.retrasada ? ' Puede estar al caer, haberse prorrogado el contrato o haber ' +
+        'salido con otro título.' : '') });
 }
 
 // La píldora que dice que una fecha de fin es estimada y por qué. Null si es publicada.
@@ -2582,6 +2714,8 @@ function tarjetaProspecto(it, tipo) {
   if (it.ccaa) meta.appendChild(pildora(it.ccaa));
   // Lo primero que el mismo órgano ha publicado después en tus perfiles: puede ser la
   // renovación —y entonces ya no hay que llamar, hay que presentarse— o algo distinto.
+  const reli = pildoraRelicitacion(it.relicitacion);
+  if (reli) meta.appendChild(reli);
   if (it.renovacion) {
     const r = pildora(`después publicó: ${(it.renovacion.objeto || '').slice(0, 48)}`, {
       clase: 'renovacion', ico: 'ico-destello',
@@ -3219,6 +3353,83 @@ function tablaComparada(el, cabecera, filas) {
   return tabla;
 }
 
+// «Encaja el lote 3 · Concienciación · 85.000 € (de 2,1 M€ en total)». Con varios,
+// «Encajan los lotes 3 y 5 · 125.000 € (de 2,1 M€ en total)». Null si no hay.
+function textoLotesEncajan(it) {
+  const lotes = it.lotes_encajan || [];
+  if (!lotes.length) return null;
+  const total = it.importe_referencia
+    ? ` (de ${fmtImporteCorto(it.importe_referencia)} en total)` : '';
+  const importe = it.importe_lotes != null ? ` · ${fmtImporte(it.importe_lotes)}` : '';
+  // Algunos órganos numeran los lotes con un id interno («501466»): eso no es un número
+  // de lote que nadie vaya a buscar en el pliego.
+  const numero = (l) => /^\d{1,3}$/.test(String(l.lote || '').trim());
+  if (lotes.length === 1) {
+    const l = lotes[0];
+    const nombre = (l.nombre || '').replace(/^\s*lote\s*\d+\s*[:.\-–]?\s*/i, '')
+      .replace(/[\s.;,]+$/, '');
+    const cual = numero(l) ? `el lote ${l.lote}` : 'un lote';
+    return `Encaja ${cual}${nombre ? ` · ${nombre.slice(0, 90)}` : ''}${importe}${total}`;
+  }
+  if (!lotes.every(numero)) return `Encajan ${lotes.length} lotes${importe}${total}`;
+  const nums = lotes.map((l) => l.lote);
+  const lista = nums.length > 2
+    ? `${nums.slice(0, -1).join(', ')} y ${nums[nums.length - 1]}` : nums.join(' y ');
+  return `Encajan los lotes ${lista}${importe}${total}`;
+}
+
+// Para preparar el precio: cuánto rebaja este organismo en lo que es esta licitación, y
+// el mercado al lado. Con pocos contratos suyos no se da su mediana, pero sí la del
+// mercado, que sigue siendo una referencia.
+function pintarBajasPanel(b) {
+  const caja = $('p-bajas');
+  if (!b) return;
+  const pct = (v) => `${fmtDecimal(v)} %`;
+  const contratos = (n) => `${fmtEntero(n)} ${n === 1 ? 'contrato' : 'contratos'}`;
+  const linea = (f, prefijo) => {
+    const suyo = f.mediana !== null
+      ? `${prefijo} adjudica con una baja mediana del ${pct(f.mediana)} (${contratos(f.comparables)})`
+      : `${prefijo}, ${f.comparables ? `solo ${contratos(f.comparables)} comparables` : 'ningún contrato comparable'}: pocos para dar su baja`;
+    return f.mercado !== null ? `${suyo}; el mercado, ${pct(f.mercado)}.` : `${suyo}.`;
+  };
+  const lineas = [];
+  if (b.organismo.mediana !== null) lineas.push(linea(b.organismo, 'En toda la IT'));
+  for (const f of b.por_categoria) {
+    // «En ciberseguridad», pero «en IA» y «en consultoría y soporte IT»: solo la inicial.
+    const nombre = /^[A-ZÁÉÍÓÚ]{2}/.test(f.nombre) ? f.nombre
+      : f.nombre[0].toLowerCase() + f.nombre.slice(1);
+    if (f.mediana !== null || f.mercado !== null) lineas.push(linea(f, `En ${nombre}`));
+  }
+  if (!lineas.length) return;
+  const ul = caja.querySelector('ul');
+  for (const t of lineas) ul.appendChild(crear('li', '', t));
+  caja.hidden = false;
+}
+
+// Histórico de bajas por tipo de servicio (ver `radar/bajas.py`): lo que rebaja este
+// organismo en cada temática, con el mercado de esa temática al lado.
+function bloqueBajas(d) {
+  const el = bloqueAnalitica('Bajas por tipo de servicio',
+    '¿Cuánto por debajo del presupuesto adjudica, en lo tuyo y frente al resto?');
+  const b = d.bajas;
+  if (!b) {
+    nota(el, 'Ningún expediente de IT adjudicado con los dos importes publicados.');
+    return el;
+  }
+  const pct = (v) => (v === null || v === undefined ? '—' : `${fmtDecimal(v)} %`);
+  const filas = [b.total, ...b.por_categoria].map((f) =>
+    [f.nombre, pct(f.mediana), fmtEntero(f.comparables), pct(f.mercado)]);
+  tablaComparada(el, ['', 'Este organismo', 'Contratos', 'Mercado'], filas);
+  const m = metodo(el);
+  nota(m, 'Baja = cuánto por debajo del presupuesto (sin IVA) se adjudicó, en mediana. ' +
+          `Hacen falta al menos ${b.minimo} contratos; con menos sale «—». Un expediente ` +
+          'cuenta en cada tipo de servicio que tenga. Fuera los adjudicados por lo mismo ' +
+          'que se licitó, los sobrecostes, las bajas de más del 50 % (precios unitarios) ' +
+          'y los anuncios de PLACSP con varios lotes, que comparan el primer lote con el ' +
+          'total. Siempre sobre toda la IT, sea cual sea el ámbito de la ficha.');
+  return el;
+}
+
 function bloquePrecio(d) {
   const el = bloqueAnalitica('Precio y tamaño frente al mercado',
     '¿Compite en precio? ¿En qué tamaño de contrato juega?');
@@ -3416,6 +3627,19 @@ function pintarFichaOrganismo(cont, d, ambito) {
       nombre: d.organo, titulo: 'Cuándo publica', elemento: MESES_LARGOS[m.mes - 1] }) : null,
     pista: d.desde !== d.hasta ? `${pistaVer(m.expedientes)}, año a año` : pistaVer(m.expedientes),
   })), { serie: 'expedientes', etiquetarTodo: true }));
+  // Lo que licita con un ritmo conocido: la próxima vez que se espera.
+  for (const r of (d.relicitaciones || []).slice(0, 4)) {
+    const p = nota(meses, '');
+    p.classList.add('relicitacion-nota');
+    const objeto = (r.objeto || '').trim().replace(/[\s.;,]+$/, '');
+    const corto = objeto.length <= 80 ? objeto
+      : objeto.slice(0, 80).replace(/\s+\S*$/, '') + '…';
+    p.append(`Suele licitar «${corto}»: ` +
+             (r.retrasada ? `se esperaba en ${r.texto} y aún no ha salido` :
+              r.abierta ? `la próxima debería salir ya (${r.texto})` :
+              `la próxima, prevista hacia ${r.texto}`) +
+             ` (confianza ${r.confianza}; ${r.motivo}).`);
+  }
 
   const gana = bloqueAnalitica('Quién gana aquí', '¿A quién le adjudica, y cuántas veces?');
   const empresas = d.adjudicatarios.empresas;
@@ -3439,7 +3663,8 @@ function pintarFichaOrganismo(cont, d, ambito) {
   parejas(cont, [
     [meses, gana],
     [bloqueProveedor(d, ambito), bloqueComoCompra(d, ambito)],
-    [bloqueVencen(d, ambito, '¿Qué contratos suyos se acaban y quién los tiene ahora?')],
+    [bloqueVencen(d, ambito, '¿Qué contratos suyos se acaban y quién los tiene ahora?'),
+     bloqueBajas(d)],
   ]);
   cont.appendChild(bloqueTarjetas('Qué tiene abierto', '¿Qué se le puede presentar hoy?',
     d.abiertos, 'Nada abierto ahora mismo.'));
@@ -3800,12 +4025,14 @@ async function cargarAjustes() {
   if (!carga.terminar()) return;
 
   perfilesOriginales = JSON.parse(JSON.stringify(d.perfiles));
+  pintarAvisoEquipo(d.equipo_pendiente);
 
   $('consejos').innerHTML = '<ul>' + [
     '<b>Usa raíces, no palabras completas.</b> «conscienci» cubre conscienciar, conscienciació y concienciación.',
     '<b>Deja las erratas.</b> «phising» con una sola s aparece tal cual en pliegos publicados.',
     '<b>Los textos de Cataluña están en catalán.</b> Incluye ciberseguridad y ciberseguretat. Los acentos son indiferentes.',
-    '<b>Los espacios cuentan.</b> «ens » con espacio final busca la sigla suelta; sin él casaría dentro de «ensayo» o «enseñanza».',
+    '<b>Los espacios cuentan.</b> «spf » con espacio final busca la sigla suelta; sin él es una raíz y casaría en «spfx».',
+    '<b>El ENS no se escribe como término.</b> En catalán «ens» es «ente». La sigla en mayúsculas ya cuenta como «esquema nacional de seguridad».',
     '<b>Pulsa «Ver qué cambiaría» antes de guardar.</b> Te dice cuántas licitaciones entran y salen con los términos nuevos.',
   ].map((t) => `<li>${t}</li>`).join('') + '</ul>';
 
@@ -3837,12 +4064,75 @@ async function cargarAjustes() {
   $('ajustes-aviso').textContent = '';
 }
 
+// La lista de términos del equipo llega con cada versión. Si no habías tocado los tuyos
+// se aplica sola; si los habías cambiado, se pregunta aquí: ver qué cambiaría, usarla o
+// quedarte con los tuyos (ver radar/perfiles_equipo.py).
+function pintarAvisoEquipo(pendiente) {
+  const caja = $('aviso-equipo');
+  caja.hidden = !pendiente;
+  if (!pendiente) return;
+  caja.innerHTML = `
+    <p><strong>Hay términos nuevos del equipo.</strong> No se han aplicado solos porque
+      has cambiado los tuyos. Si los usas, los tuyos quedan guardados en
+      <code>perfiles.anterior.json</code>.</p>
+    <div class="botones">
+      <button class="boton-sec" data-accion="previsualizar">Ver qué cambiaría</button>
+      <button class="boton-pri" data-accion="aplicar">Usar los del equipo</button>
+      <button class="boton-sec" data-accion="descartar">Quedarme con los míos</button>
+    </div>
+    <div class="resultado" hidden></div>`;
+  caja.querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', () => decidirEquipo(b.dataset.accion)));
+}
+
+async function decidirEquipo(accion) {
+  const caja = $('aviso-equipo');
+  const resultado = caja.querySelector('.resultado');
+  caja.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+  resultado.hidden = false;
+  resultado.textContent = accion === 'descartar' ? 'Guardando…'
+    : 'Calculando sobre todo lo descargado…';
+  let r, d;
+  try {
+    r = await fetch('/api/perfiles-equipo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accion }),
+    });
+    d = await r.json();
+  } catch {
+    d = { error: 'No se pudo contactar con el radar.' };
+  } finally {
+    caja.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+  }
+  if (!r || !r.ok) {
+    resultado.textContent = d.error || 'No se pudo completar.';
+    return;
+  }
+  if (accion === 'previsualizar') {
+    resultado.innerHTML =
+      `Con los del equipo pasarías de <strong>${d.antes.toLocaleString('es-ES')}</strong> a ` +
+      `<strong>${d.despues.toLocaleString('es-ES')}</strong> coincidencias ` +
+      `(${d.entran} entran, ${d.salen} salen).`;
+    return;
+  }
+  if (accion === 'aplicar') {
+    await cargarAjustes();
+    $('ajustes-aviso').textContent =
+      `Términos del equipo aplicados · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
+    await cargarResumen();
+    await cargarLista();
+    return;
+  }
+  caja.hidden = true;
+}
+
 function leerAjustes() {
   // Los espacios de los extremos NO se recortan: hay términos que los llevan a
-  // propósito para casar una palabra suelta. «ens » con espacio busca la sigla ENS;
-  // recortado a «ens» casa dentro de "ensayo" o "enseñanza" y mete licitaciones de más.
-  // (En "defensa" o "bienes" no, porque el matcher ancla a principio de palabra: ver
-  // `patron()`.) Solo se descartan las líneas vacías y el retorno de carro.
+  // propósito para casar una palabra suelta. «spf » con espacio busca la sigla SPF;
+  // recortado a «spf» es una raíz y casa también en «spfx». (Nunca en medio de una
+  // palabra, porque el matcher ancla a principio de palabra: ver `patron()`.) Solo se
+  // descartan las líneas vacías y el retorno de carro.
   const lineas = (t) => t
     .split('\n')
     .map((s) => s.replace(/\r/g, ''))
@@ -4226,7 +4516,9 @@ async function abrirPanel(id) {
       ? fmtImporte(d.importe_referencia) : ''],
     // Sin fecha, fuera: `fmtFecha` devuelve «—» y el filtro de abajo no lo quitaba, así
     // que un contrato adjudicado enseñaba «Fin de plazo —».
-    ['Fin de plazo', d.fecha_limite_presentacion ? fmtFecha(d.fecha_limite_presentacion) : ''],
+    [d.sda ? 'Admite adhesiones hasta' : 'Fin de plazo',
+      d.fecha_limite_presentacion ? fmtFecha(d.fecha_limite_presentacion) : ''],
+    ['Sistema', d.sda ? 'Sistema dinámico de adquisición (SDA)' : ''],
     ['Publicada', d.fecha_publicacion ? fmtFecha(d.fecha_publicacion) : ''],
     ['Estado', d.estado],
     ['Procedimiento', d.procedimiento],
@@ -4264,6 +4556,10 @@ async function abrirPanel(id) {
       <div class="motivo"></div>
     </div>
     <div id="p-consulta" hidden></div>
+    <div id="p-bajas" hidden>
+      <h4>Bajas de este organismo</h4>
+      <ul class="bajas-lineas"></ul>
+    </div>
     <h4>Triaje</h4>
     <div class="acciones" id="p-acciones"></div>
     <textarea id="p-notas" placeholder="Notas: con quién hablar, qué preguntar, decisión tomada…"></textarea>
@@ -4314,6 +4610,9 @@ async function abrirPanel(id) {
       `${cerrada.etiqueta}. ${cerrada.largo}`;
   }
 
+  pintarBajasPanel(d.bajas);
+  const loteEncaja = textoLotesEncajan(d);
+  if (loteEncaja) $('p-motivo').before(crear('p', 'lote-encaja', loteEncaja));
   pintarEnlacesConsulta(d);
 
   // Acciones de triaje
@@ -4713,6 +5012,7 @@ $('buscar-ahora').addEventListener('click', () => lanzarBusqueda());
 $('arranque-entrar').addEventListener('click', cerrarArranque);
 $('arranque-sin-esperar').addEventListener('click', cerrarArranque);
 $('arranque-continuar').addEventListener('click', continuarArranque);
+$('adjudicadas-ok').addEventListener('click', cerrarAdjudicaciones);
 $('terminada-ver').addEventListener('click', () => {
   $('busqueda-terminada').hidden = true;
   periodoResumen = 'busqueda';

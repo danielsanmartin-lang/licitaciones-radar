@@ -26,10 +26,10 @@ arranque.
 Lo que NO se toca, nunca:
 
 - `data/`, donde viven la base, el triaje y las notas de cada uno.
-- `config/perfiles.json`, que es lo que cada persona ajusta desde la aplicación. Si
-  algún día hay que añadir términos nuevos por defecto, se hará fusionando con un
-  marcador de versión, como las migraciones de la base; sobrescribirlo le borraría a un
-  compañero el trabajo de meses.
+- `config/perfiles.json`, que es lo que cada persona ajusta desde la aplicación.
+  Sobrescribirlo le borraría a un compañero el trabajo de meses. Los términos nuevos del
+  equipo llegan por otro camino, `perfiles.equipo.json`, y solo se aplican solos a quien
+  no ha tocado los suyos (ver `radar/perfiles_equipo.py`).
 
 Y una advertencia que conviene tener presente: esto es, por diseño, ejecución de código
 descargado de internet. Quien controle el repositorio controla el equipo de quien

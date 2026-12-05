@@ -304,6 +304,23 @@ def cmd_match(args) -> int:
     return 0
 
 
+def cmd_compartir_perfiles(args) -> int:
+    """Publica tus términos como los del equipo (ver `radar/perfiles_equipo.py`)."""
+    from radar import perfiles_equipo
+
+    try:
+        cambiado = perfiles_equipo.compartir()
+    except (OSError, ValueError) as exc:
+        print(f"No se han compartido: {exc}")
+        return 1
+    if not cambiado:
+        print("La lista del equipo ya es la tuya: no hay nada que compartir.")
+        return 0
+    print("Copiados tus términos a config/perfiles.equipo.json. Llegarán a los compañeros\n"
+          "con la siguiente versión: súbela al repositorio y publica la release.")
+    return 0
+
+
 def cmd_clasificar(args) -> int:
     con = db.conectar(args.bd)
     progreso.iniciar()
@@ -660,6 +677,11 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("match", help="reevalúa los perfiles sobre lo ya descargado")
     s.set_defaults(func=cmd_match)
+
+    s = sub.add_parser("compartir-perfiles",
+                       help="publica tus términos como los del equipo (llegan con la "
+                            "siguiente versión)")
+    s.set_defaults(func=cmd_compartir_perfiles)
 
     s = sub.add_parser("clasificar",
                        help="reclasifica por temática todo lo ya descargado (un minuto)")

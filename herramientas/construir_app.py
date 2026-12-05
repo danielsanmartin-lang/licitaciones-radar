@@ -59,6 +59,9 @@ DENTRO_DEL_BUNDLE = (
     "web",
     "config/certs",
     "config/perfiles.ejemplo.json",
+    # La lista del equipo, que se publica a propósito con `radar.py compartir-perfiles`.
+    # `config/perfiles.json`, el fichero de trabajo de cada uno, NO entra nunca.
+    "config/perfiles.equipo.json",
 )
 
 # Lo que NO se copia aunque cuelgue de las carpetas de arriba.
@@ -361,10 +364,30 @@ def main(argv: list[str] | None = None) -> int:
           "Python 3.9+.\n\n"
           "Los datos de cada uno —la base, el triaje, los términos— van a\n"
           "~/Library/Application Support/Radar de Licitaciones, no dentro de la app.\n\n"
-          "Ojo: esta copia lleva la PLANTILLA de términos de búsqueda, no los tuyos. Si\n"
-          "quieres que un compañero arranque con los tuyos, mándale aparte tu\n"
-          "config/perfiles.json.")
+          "Lleva los términos del equipo (config/perfiles.equipo.json): quien la abra\n"
+          "empieza con ellos.")
+    aviso = aviso_terminos_sin_compartir()
+    if aviso:
+        print(f"\n{aviso}")
     return 0
+
+
+def aviso_terminos_sin_compartir() -> str | None:
+    """Si tus términos han cambiado desde la última vez que los compartiste.
+
+    Lo que viaja es `perfiles.equipo.json`, no tu `perfiles.json`: si se te olvida
+    compartirlos, los compañeros reciben la lista de la vez anterior. Se avisa y no se
+    copia solo porque publicar tus términos para todos tiene que ser una decisión.
+    """
+    propio = RAIZ / "config" / "perfiles.json"
+    equipo = RAIZ / "config" / "perfiles.equipo.json"
+    if not propio.exists() or not equipo.exists():
+        return None
+    if propio.read_text(encoding="utf-8") == equipo.read_text(encoding="utf-8"):
+        return None
+    return ("Ojo: tus términos (config/perfiles.json) no son los del equipo. Si quieres\n"
+            "que los compañeros reciban los tuyos, antes de publicar la versión:\n"
+            "  python3 radar.py compartir-perfiles")
 
 
 if __name__ == "__main__":

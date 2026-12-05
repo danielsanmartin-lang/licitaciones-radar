@@ -41,7 +41,7 @@ from pathlib import Path
 
 from . import progreso, rutas
 from .db import ahora, escribir_preferencia, leer_preferencia
-from .model import normalizar
+from .model import componer_texto_reglas, normalizar
 
 log = logging.getLogger(__name__)
 
@@ -49,9 +49,8 @@ RAIZ = rutas.CODIGO
 # Los perfiles se editan, así que van con los datos y no con el código: dentro de un
 # .app no se puede escribir, y la actualización se lleva el bundle entero por delante.
 PERFILES_POR_DEFECTO = rutas.PERFILES
-# El de ejemplo sí se versiona; el de verdad no. Los términos con los que cada uno busca
-# son su trabajo —las raíces, las erratas de los pliegos, las lenguas cooficiales— y no
-# tienen por qué acabar en un repositorio público ni viajar en una actualización.
+# El de ejemplo sí se versiona; el de cada uno no. Lo que se comparte es la lista del
+# equipo, `perfiles.equipo.json`, que se publica a propósito (ver `perfiles_equipo`).
 PERFILES_EJEMPLO = rutas.PERFILES_PLANTILLA
 
 
@@ -311,6 +310,16 @@ def preparar_perfiles(ruta: Path | str | None = None) -> Path:
     suyo y nadie lo vuelve a tocar.
     """
     ruta = Path(ruta) if ruta else PERFILES_POR_DEFECTO
+    if ruta == PERFILES_POR_DEFECTO:
+        # Antes que la plantilla: en una app repartida, quien no tiene términos empieza
+        # con los del equipo, y quien no los ha tocado recibe los nuevos. Fuera de una app
+        # empaquetada no hace nada (ver `perfiles_equipo`).
+        from .perfiles_equipo import Sincronizador
+
+        try:
+            Sincronizador(perfiles=ruta).sincronizar()
+        except OSError as exc:
+            log.warning("No se pudo aplicar la lista de términos del equipo: %s", exc)
     if not ruta.exists() and ruta == PERFILES_POR_DEFECTO and PERFILES_EJEMPLO.exists():
         ruta.parent.mkdir(parents=True, exist_ok=True)
         ruta.write_text(PERFILES_EJEMPLO.read_text(encoding="utf-8"), encoding="utf-8")
@@ -548,7 +557,16 @@ def terminos_para_consultas(perfiles: list[Perfil]) -> tuple[list[str], list[str
 # La "2" es por dejar de casar el nombre del órgano: `_SELECT_EVAL` pasó de
 # `texto_norm` a `texto_reglas_norm`. Mismo caso exacto que el de arriba —cambia lo que
 # se evalúa sin que cambie ninguna huella— y había 125 matches que retirar.
-VERSION_MATCHING = "2"
+#
+# La "3" es por la sigla ENS: `texto_reglas_norm` lleva ahora «esquema nacional de
+# seguridad» cuando el original dice «ENS» en mayúsculas (ver
+# `model.componer_texto_reglas`), y las fichas cuyo texto cambió por eso no cambian de
+# huella, así que solo una pasada completa las vuelve a mirar.
+#
+# La "4" es por los lotes que encajan (ver `_lotes_que_encajan`): las coincidencias de
+# las licitaciones con varios lotes guardan cuál de ellos casa, y las que solo entraban
+# por un lote pese a una exclusión en otro pasan a entrar.
+VERSION_MATCHING = "4"
 
 # Donde se anota con qué perfiles se evaluó la base la última vez. Mismo idioma de
 # autocorrección que las VERSION_* de `db.py`.
@@ -612,7 +630,9 @@ def _volcar(con: sqlite3.Connection, altas: list[tuple], bajas: list[tuple]) -> 
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(licitacion_id, perfil) DO UPDATE SET
                  puntuacion = excluded.puntuacion,
-                 motivo = excluded.motivo""",
+                 motivo = excluded.motivo,
+                 lotes = NULL,
+                 importe_lotes = NULL""",
             altas,
         )
         altas.clear()
@@ -657,6 +677,103 @@ def _marcar_evaluadas(con: sqlite3.Connection) -> int:
         if not cur.rowcount:
             return total
         total += cur.rowcount
+
+
+def _a_numero(valor) -> float | None:
+    try:
+        return float(valor) if valor not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def lotes_que_casan(perfil: Perfil, objeto: str | None, lotes: list[dict], cpvs: list[str],
+                    ccaa: str | None, fuente: str | None) -> list[tuple[dict, Resultado]]:
+    """Los lotes que casan con el perfil, cada uno con el título de la licitación delante.
+
+    Con el título porque es lo que da el contexto: «Lote 3: Concienciación» de un
+    contrato de «Servicios de ciberseguridad». Si el título casa solo, casan todos los
+    lotes, y eso quiere decir que encaja la licitación entera, no un lote.
+    """
+    salida = []
+    for lote in lotes:
+        texto = " \n".join(t for t in (lote.get("nombre"), lote.get("descripcion")) if t)
+        if not texto:
+            continue
+        res = evaluar(perfil, normalizar(componer_texto_reglas(objeto, texto, None)),
+                      lote.get("cpv") or cpvs, _a_numero(lote.get("importe")), ccaa, fuente,
+                      ya_normalizado=True)
+        if res.casa:
+            salida.append((lote, res))
+    return salida
+
+
+def _lotes_que_encajan(con: sqlite3.Connection, candidatos: dict[int, list],
+                       existentes: set, stats: dict, momento: str) -> None:
+    """Apunta en cada coincidencia de una licitación con varios lotes cuál de ellos casa.
+
+    Un contrato de 2,1 M€ con doce lotes entraba en la bandeja por el texto de todos
+    juntos y se ordenaba y filtraba por los 2,1 M€, cuando lo que interesa es el lote 3
+    de 85.000 €. Ahora la coincidencia guarda los lotes que casan (`lotes`, JSON) y lo
+    que suman (`importe_lotes`), que es lo que usan la ordenación y los filtros de
+    importe de la Bandeja; la tarjeta sigue siendo la licitación entera.
+
+    Solo cuando casan algunos lotes y no todos: si casan todos, encaja la licitación.
+    Y lo que se había descartado por una exclusión entra si un lote casa limpio: la
+    exclusión era de otro lote («… Lote 5: obras de adecuación»).
+
+    Va después de la pasada y no dentro: leer `raw` (75 MB) para todas las fichas
+    costaría más que toda la evaluación, y aquí solo llegan unos cientos.
+    """
+    ids = list(candidatos)
+    actualizar: list[tuple] = []
+    nuevas: list[tuple] = []
+    for i in range(0, len(ids), 500):
+        trozo = ids[i:i + 500]
+        filas = con.execute(
+            f"""SELECT id, objeto, raw, cpv, ccaa, fuente FROM licitaciones
+                 WHERE id IN ({", ".join("?" * len(trozo))})
+                   AND json_array_length(raw, '$.lotes') > 1""", trozo).fetchall()
+        for fila in filas:
+            try:
+                lotes = json.loads(fila["raw"])["lotes"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            cpvs = (fila["cpv"] or "").split()
+            for perfil, casa_entera in candidatos[fila["id"]]:
+                casan = lotes_que_casan(perfil, fila["objeto"], lotes, cpvs, fila["ccaa"],
+                                        fila["fuente"])
+                if not casan or len(casan) >= len(lotes):
+                    continue
+                resumen = [{"lote": l.get("lote"), "nombre": l.get("nombre"),
+                            "importe": _a_numero(l.get("importe"))} for l, _ in casan]
+                importes = [r["importe"] for r in resumen]
+                importe = sum(importes) if all(v is not None for v in importes) else None
+                texto = json.dumps(resumen, ensure_ascii=False)
+                par = (fila["id"], perfil.nombre)
+                if casa_entera:
+                    actualizar.append((texto, importe, *par))
+                    continue
+                mejor = max(casan, key=lambda x: x[1].puntuacion)
+                nuevas.append((*par, mejor[1].puntuacion,
+                               f"lote {mejor[0].get('lote')}: {mejor[1].motivo}",
+                               momento, texto, importe))
+                if par in existentes:
+                    stats["retirados"] -= 1
+                    stats["actualizados"] += 1
+                else:
+                    stats["creados"] += 1
+    if actualizar:
+        con.executemany("UPDATE matches SET lotes = ?, importe_lotes = ?"
+                        " WHERE licitacion_id = ? AND perfil = ?", actualizar)
+    if not nuevas:
+        return
+    con.executemany(
+        """INSERT INTO matches (licitacion_id, perfil, puntuacion, motivo, creado_en,
+                                lotes, importe_lotes)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(licitacion_id, perfil) DO UPDATE SET
+             puntuacion = excluded.puntuacion, motivo = excluded.motivo,
+             lotes = excluded.lotes, importe_lotes = excluded.importe_lotes""", nuevas)
 
 
 def reevaluar(con: sqlite3.Connection, perfiles: list[Perfil], *,
@@ -710,6 +827,7 @@ def reevaluar(con: sqlite3.Connection, perfiles: list[Perfil], *,
              "creados": 0, "actualizados": 0, "retirados": 0, "huerfanos": 0}
     altas: list[tuple] = []
     bajas: list[tuple] = []
+    por_lotes: dict[int, list] = {}
 
     # Las temáticas viajan en la misma pasada: es la que sabe qué fichas son nuevas o
     # han cambiado de verdad, y leer la tabla dos veces costaría el doble para lo mismo.
@@ -744,6 +862,11 @@ def reevaluar(con: sqlite3.Connection, perfiles: list[Perfil], *,
                 ya_normalizado=True,
             )
             par = (fila["id"], perfil.nombre)
+            # Los lotes solo los publica PLACSP en una sola fila (Cataluña da una fila por
+            # lote). Lo excluido entra también: la exclusión puede venir de otro lote.
+            if ((res.casa or res.motivo.startswith("excluido"))
+                    and (fila["fuente"] or "").startswith("placsp")):
+                por_lotes.setdefault(fila["id"], []).append((perfil, res.casa))
             if res.casa:
                 altas.append((*par, res.puntuacion, res.motivo, momento))
                 if par in existentes:
@@ -761,6 +884,7 @@ def reevaluar(con: sqlite3.Connection, perfiles: list[Perfil], *,
             reclasificar.clear()
             temas.clear()
     _volcar(con, altas, bajas)
+    _lotes_que_encajan(con, por_lotes, existentes, stats, momento)
     categorias.borrar(con, reclasificar)
     categorias.escribir(con, temas)
     if todo_pendiente:

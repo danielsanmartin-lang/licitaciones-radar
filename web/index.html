@@ -168,6 +168,18 @@
     </div>
   </div>
 
+  <!-- Los avisos al entrar: lo que sigues y se ha adjudicado, y las relicitaciones
+       esperadas cuya ventana se abre. Solo se quita con «OK», que apunta lo enseñado para
+       no volver a avisar. Lo rellena `avisarAdjudicaciones()`. -->
+  <div id="adjudicadas" class="adjudicadas" role="alertdialog" aria-modal="true"
+       aria-labelledby="adjudicadas-titulo" hidden>
+    <div class="adjudicadas-caja">
+      <h2 id="adjudicadas-titulo"></h2>
+      <ul id="adjudicadas-lista" class="adjudicadas-lista"></ul>
+      <button id="adjudicadas-ok" class="boton-pri">OK</button>
+    </div>
+  </div>
+
   <!-- La aplicación, en tres columnas como Zepo Desk: la barra lateral con las vistas, el
        contenido de la vista elegida y la ficha de la licitación abierta. El scroll vive
        dentro de `.cuerpo` y no en la página: la barra lateral y la cabecera de la vista se
@@ -363,6 +375,12 @@
                     <option value="1000000">Hasta 1.000.000 €</option>
                   </select>
                   <select id="f-fuente" aria-label="Fuente"><option value="">Todas las fuentes</option></select>
+                  <select id="f-sda" aria-label="Sistemas dinámicos de adquisición"
+                          title="Un sistema dinámico de adquisición (SDA) no cierra como un concurso: admite que se adhieran empresas mientras esté vigente">
+                    <option value="">Con y sin SDA</option>
+                    <option value="vigentes">Solo SDA vigentes</option>
+                    <option value="sin">Sin SDA</option>
+                  </select>
                   <label class="fecha">Publicada desde <input type="date" id="f-desde"></label>
                   <label class="fecha">hasta <input type="date" id="f-hasta"></label>
                   <button id="mas-filtros-quitar" class="quitar-filtros">Quitar estos filtros</button>
@@ -611,6 +629,10 @@
                 Estas son las palabras que definen tu búsqueda. Al guardar se reevalúa todo
                 lo descargado, sin volver a bajar nada.
               </p>
+              <!-- Hay una lista nueva de términos del equipo y no se ha aplicado sola porque
+                   estos términos los has cambiado tú: aquí se decide. Lo pinta
+                   `pintarAvisoEquipo` (ver radar/perfiles_equipo.py). -->
+              <div class="aviso-equipo" id="aviso-equipo" role="status" hidden></div>
               <div class="consejos" id="consejos"></div>
               <div id="lista-perfiles"></div>
               <div class="acciones-ajustes">

@@ -136,7 +136,7 @@ datos, ni cuentas.
 
 ### Pasársela a un compañero
 
-Un fichero y una advertencia.
+Un fichero.
 
 ```bash
 python3 herramientas/construir_app.py --zip
@@ -147,15 +147,25 @@ que mandar: por correo, por Slack o por AirDrop. Tu compañero lo descomprime, a
 app a Aplicaciones y la abre. No hay que copiar carpetas, ni respetar rutas, ni instalar
 nada más allá de Python.
 
-La advertencia: **esa copia lleva la plantilla genérica de términos de búsqueda, no los
-tuyos.** Es a propósito —los términos afinados durante meses no viajan dentro de un
-paquete que se reparte— pero significa que arrancaría con un filtro que no encuentra
-nada. Si quieres que empiece con tu configuración, mándale aparte tu
-`config/perfiles.json` y que lo deje en:
+**Lleva los términos de búsqueda del equipo**, `config/perfiles.equipo.json`, y tu
+compañero empieza con ellos. No son tu `config/perfiles.json`, que es tu fichero de
+trabajo y no viaja nunca: son la copia que publicas a propósito cuando quieres que los
+demás busquen como tú.
 
+```bash
+python3 radar.py compartir-perfiles
 ```
-~/Library/Application Support/Radar de Licitaciones/config/perfiles.json
-```
+
+Copia tus términos a la lista del equipo. Súbela al repositorio con la versión siguiente y,
+al actualizarse, la app de cada compañero:
+
+- **si no ha tocado sus términos**, los cambia sola por los nuevos;
+- **si los ha tocado**, no se los pisa: la pestaña «Términos de búsqueda» le avisa de que
+  hay términos nuevos del equipo y le deja ver qué cambiaría, usarlos o quedarse con los
+  suyos. Si los usa, los de antes quedan en `perfiles.anterior.json`.
+
+Al montar la app, `construir_app.py` avisa si tus términos ya no son los del equipo, para
+que no se publique una versión con la lista vieja sin querer.
 
 Lo que **no** viaja nunca dentro de la app, y conviene saberlo: tu base de datos, tu
 triaje y tus notas. Hay un test que lo vigila (`tests/test_rutas.py`), porque mandar la
@@ -301,6 +311,18 @@ a que pulses **Continuar**.
 - **La versión**, y si es la última publicada en GitHub.
 - Si alguna fuente ha fallado o se ha cortado, también lo dice.
 
+**Los avisos al entrar.** Después del resumen, si hay algo que contar, sale una ventana
+que se quita con **OK**:
+
+- **Adjudicaciones** de lo que sigues o en lo que te has presentado: quién lo ha ganado y
+  por cuánto. Se avisa una vez por expediente, y otra vez si cambia el adjudicatario (una
+  corrección, una adjudicación anulada). Lo que ya estaba adjudicado al instalar esta
+  versión, o al marcarlo como «Seguir», no se avisa: eso ya lo estás viendo.
+- **Relicitaciones que se acercan**: contratos de Vencimientos cuya relicitación esperada,
+  con confianza alta o media, empieza en menos de dos meses (ver
+  [Vencimientos](#vencimientos)). Una vez por ventana: si la estimación cambia, vuelve a
+  avisar.
+
 **Si la búsqueda tarda.** A veces la Plataforma de Contratación del Estado responde muy
 despacio —se han visto 0,05 MB/s, con páginas de unos 13 MB—, y entonces una búsqueda
 normal puede pasar de una hora sin estar colgada. A partir de dos minutos la pantalla
@@ -387,7 +409,7 @@ todas» quita los filtros, y entonces sí sale también lo vencido.
 **«Ocultar sin plazo»** quita de la lista lo que no publica fecha límite. Se suma a
 cualquier contador y se recuerda la próxima vez.
 
-**«Más filtros»** despliega una segunda fila con siete más, para cuando la pregunta no es
+**«Más filtros»** despliega una segunda fila con ocho más, para cuando la pregunta no es
 «qué hay» sino «qué hay de…»:
 
 - **Organismo** y **empresa adjudicataria**, con sugerencias mientras escribes. Buscan el
@@ -400,6 +422,8 @@ cualquier contador y se recuerda la próxima vez.
   exactamente lo que sale al elegirla.
 - **Publicada desde / hasta**: la fecha de la *primera* publicación del expediente, la de
   la píldora «publicada». Un pliego de 2024 adjudicado este año sigue siendo de 2024.
+- **SDA**: «Solo SDA vigentes» deja los sistemas dinámicos de adquisición que todavía
+  admiten empresas; «Sin SDA», todo lo demás (ver [Bandeja](#bandeja)).
 
 El botón dice cuántos hay puestos («Más filtros · 2») y la fila se queda abierta mientras
 haya alguno. Entran en «Filtrando por», en el CSV y en «‹». Las cifras de «Qué tengo de
@@ -499,9 +523,34 @@ reciente**, **publicación más antigua** y **mayor importe**. Los dos de fecha 
 la primera publicación del expediente, así que ordenar por «más reciente» deja justo
 arriba las que llevan la etiqueta Nueva.
 
+**SDA (sistemas dinámicos de adquisición).** Un SDA no es una licitación que cierra:
+es una lista abierta a la que las empresas se adhieren durante años —la Comunidad de
+Madrid, la Generalitat o Mutua Navarra los tienen de dos a cuatro años—, y de la que
+luego salen los contratos específicos. Su «plazo» es hasta cuándo admite empresas, así que
+la tarjeta dice **«admite adhesiones hasta …»** en vez de «cierra» y la cifra grande no
+cuenta días: un SDA de tres años no debe parecer la licitación con más margen de la
+lista. Se reconoce por el campo `ContractingSystemCode` de PLACSP cuando lo trae y, si
+no, por el título, que tiene que *presentarse* como SDA —los contratos basados en un SDA
+también lo citan, y esos sí son licitaciones normales— y dar al menos 90 días para
+presentarse. El filtro está en «Más filtros».
+
+**Lotes que encajan.** En una licitación de muchos lotes en la que solo uno o dos son lo
+tuyo, la tarjeta sigue siendo la licitación entera, pero lleva una línea destacada:
+**«Encaja el lote 3 · Concienciación… · 85.000 € (de 2,1 M€ en total)»**. El orden por
+importe y el filtro de importe máximo usan lo de esos lotes, no el total: un contrato de
+2 M€ del que te toca un lote de 85.000 € no debe salir como el más grande. Una licitación
+que tus perfiles excluían por su título general entra si uno de sus lotes encaja, y «Por
+qué ha entrado» dice cuál. Solo con PLACSP, que es la fuente que publica los lotes uno
+a uno.
+
 Al pulsar una licitación se abre el panel de detalle, donde está lo importante:
 **«Por qué ha entrado»**, que dice exactamente qué palabra o qué CPV la ha hecho
 aparecer. Si algo no debería estar ahí, eso te dice qué afinar.
+
+Debajo va **cuánto rebaja ese organismo** en lo que es esa licitación: su baja mediana en
+toda la IT y en cada temática de la licitación, con la del mercado en esa temática al
+lado. Es la referencia para el precio. Con menos de tres contratos comparables no se da
+la suya, solo la del mercado (ver [bajas por tipo de servicio](#las-fichas-de-organismo-y-de-competidor)).
 
 Cada licitación se marca como **Seguir**, **Presentada** o **Descartar**, y se le
 pueden poner notas. Al descartar te pregunta el motivo (fuera de nicho, importe
@@ -601,8 +650,10 @@ hay esas fechas —el feed de plataformas autonómicas de PLACSP no publica nunc
 adjudicación—, se estima, y la tarjeta lo dice con una etiqueta y, al pasar el ratón,
 cómo se ha calculado:
 
-- **estimada**: formalización del contrato, o publicación del anuncio de adjudicación, más
-  la duración. El error es de días.
+- **estimada**: adjudicación, formalización del contrato o publicación del anuncio de
+  adjudicación, más la duración. Si el anuncio que trae el adjudicatario no publica la
+  duración pero otro del mismo expediente sí (pasa mucho: la licitación la dice y la
+  adjudicación no), se toma de ese. El error es de días.
 - **aproximada**: publicación de la licitación más la duración, solo si ya hay
   adjudicatario. Se adelanta a la real lo que tardó la adjudicación (suelen ser 2-6
   meses), que para prospectar es el lado bueno del error.
@@ -621,12 +672,31 @@ salir —la cabecera dice cuántos hay ocultos y «Ver descartados» los enseña
 perfiles, la tarjeta lo dice («después publicó: …»): puede ser la renovación, y entonces
 ya no toca llamar sino presentarse.
 
+**Relicitación esperada.** Para llamar, lo que importa no es cuándo acaba el contrato
+sino cuándo saldrá el pliego que lo renueva, así que cada tarjeta lo estima:
+**«relicitación esperada mar–may 2027 · confianza alta»**, y al pasar el ratón, por qué
+(«licitó en mar 2021, abr 2023 y mar 2025»).
+
+- **Alta**: tres o más publicaciones de la misma cadena de renovaciones (ver [cómo se sabe
+  qué contrato renueva a cuál](#las-fichas-de-organismo-y-de-competidor)) a un ritmo
+  regular; la siguiente se espera a ese mismo intervalo de la última.
+- **Media**: dos publicaciones, o más a un ritmo irregular.
+- **Baja**: sin historia, entre seis y dos meses antes del fin del contrato, que es lo que
+  tarda un pliego en prepararse.
+
+Si la ventana ya pasó y no ha salido nada, lo dice («aún no ha salido»: puede estar al
+caer, haberse prorrogado o haber salido con otro título); pasado un año se deja de
+esperar. Las de confianza alta y media salen también en la ficha del organismo y en el
+aviso al abrir cuando falta poco. Sobre la base real salen 3 de confianza alta, 28 de
+media y 153 de baja.
+
 **Exportar Excel** pregunta dónde guardarlo (la próxima vez propone la misma carpeta) y
 baja un `.xlsx` con tres hojas: los que vencen en la ventana elegida
 (con 3 meses, menos filas que con 6), los vencidos hace poco y los que no tienen fecha.
 Van enteros, sin el recorte de la pantalla, con lo necesario para entender cada contrato
 —objeto, descripción, órgano, incumbente, importe, duración, fechas, si la de fin es
-estimada y cómo, CPV, el seguimiento, la nota y el enlace a la ficha oficial— y respetan
+estimada y cómo, CPV, la relicitación esperada con su confianza y su porqué, el
+seguimiento, la nota y el enlace a la ficha oficial— y respetan
 el perfil y «Ver descartados». El órgano y el incumbente de cada tarjeta llevan
 a su ficha.
 
@@ -660,9 +730,11 @@ sola empresa**, con las mismas reglas —por expediente, sin lo descartado, la b
 solo anuncio y el plazo del primero— y con el mismo selector de ámbito.
 
 - **Organismo**: sus cifras (expedientes, importe mediano, baja y plazo cuando hay al
-  menos tres casos, adjudicados), en qué meses publica, a quién adjudica, **si cambia de
+  menos tres casos, adjudicados), en qué meses publica y **cuándo se espera lo próximo**
+  de lo que licita con un ritmo conocido, a quién adjudica, **si cambia de
   proveedor** al renovar, **cómo compra** (procedimiento, duración de sus contratos, días
-  hasta adjudicar, si divide en lotes y sus consultas previas abiertas), qué contratos
+  hasta adjudicar, si divide en lotes y sus consultas previas abiertas), **cuánto rebaja
+  por tipo de servicio** frente al mercado, qué contratos
   suyos vencen en los próximos 24 meses y con quién, lo que tiene abierto hoy y sus
   expedientes anteriores con la tarjeta de siempre.
 - **Competidor**: lo que ha ganado y por cuánto, año a año, en qué comunidades, a qué
@@ -673,6 +745,16 @@ solo anuncio y el plazo del primero— y con el mismo selector de ámbito.
   **dónde te ha ganado** (lo que marcaste como «Presentada» y se llevó, y lo que
   descartaste por «incumbente atado» en organismos donde ya tenía contrato). Y sus
   adjudicaciones, juntando sus razones sociales como el ranking de Adjudicatarios.
+
+**Bajas por tipo de servicio.** Una sola baja mediana lo mezcla todo: un organismo que
+compra licencias a precio de catálogo y adjudica consultoría con un 25 % de baja salía con
+un 12 % que no sirve para ninguna de las dos ofertas. Este bloque la separa por temática
+(desarrollo, licencias, consultoría, ciberseguridad…), con la del mercado al lado, que es
+la pregunta al preparar el precio: «¿este organismo aprieta más o menos que el resto en
+lo mío?». Las mismas reglas que la Analítica —mediana, por expediente, fuera lo que no es
+una baja— y una más: fuera los anuncios de PLACSP con varios lotes, que comparan el
+importe del primer lote con el presupuesto de todos (medido: el 62 % de esos pares daba
+más de un 50 % de baja).
 
 **Cómo se sabe qué contrato renueva a cuál.** La fuente no lo dice, así que se deduce: el
 mismo órgano, publicado al menos tres meses después y con un objeto parecido (palabras en
@@ -1067,12 +1149,19 @@ editar:
    publicados; sin esa variante se pierde negocio real.
 3. **Los textos de Cataluña están en catalán.** Incluye las dos formas
    (*ciberseguridad* y *ciberseguretat*). Los acentos son indiferentes.
-4. **El espacio final cuenta.** `ens ` con espacio final exige la sigla suelta: casa
-   en «del ens incluido» y en «els seus ens dependents», pero no en «ensayo» ni
-   «enseñanza». Sin ese espacio sería una raíz y sí entraría en «ensayo» (aunque ya
-   no en «defensa» ni «bienes», porque ahí la sigla va en medio de la palabra). La
-   pantalla no recorta los espacios, y avisa cuando un término de tres letras o menos
-   va sin él.
+4. **El espacio final cuenta.** `spf ` con espacio final exige la sigla suelta: casa
+   en «registros SPF y DKIM», pero no en «spfx». Sin ese espacio sería una raíz y
+   crecería hacia la derecha (aunque nunca casa en medio de una palabra). La pantalla
+   no recorta los espacios, y avisa cuando un término de tres letras o menos va sin él.
+
+   **El ENS no se escribe como término.** En catalán «ens» es «ente» («l'Ens
+   d'Abastament d'Aigua Ter-Llobregat», «els ens locals») y también «nos», y como los
+   términos se comparan en minúsculas, `ens ` metía en la bandeja formación general de
+   entes catalanes: 37 fichas de una base real. Ahora el programa mira la sigla en el
+   texto original, **en mayúsculas**, y cuando aparece añade al texto «esquema nacional
+   de seguridad», que es lo que tiene que estar en tus términos. «Codi ENS» —el código
+   de centro educativo de la Generalitat— y los entes con nombre en mayúsculas
+   («L'ENS D'ABASTAMENT») no cuentan.
 5. **Cuidado con las siglas cortas.** `spf` parecía inofensivo y colaba diez
    licitaciones absurdas: protección solar en socorrismo de playas, ratones SPF de
    laboratorio y «Entidades SPF» (Sector Público Foral). Está como término ambiguo,
@@ -1115,15 +1204,16 @@ la mayoría cae de todas formas por `importe_minimo`.
   campo de región utilizable en su API (se probaron todos los `place-performance-*`),
   así que sus licitaciones aparecen sin comunidad. Para el resto de fuentes sí
   funciona.
-- **Los datos post-adjudicación de los portales autonómicos.** Andalucía,
+- **Los registros de contratos de los portales autonómicos.** Andalucía,
   C. Valenciana, Castilla y León, Asturias, Canarias y Aragón publican sus propios
   CSV/API, pero **no son licitaciones nuevas**: son registros de contratos ya
-  formalizados. El de Castilla y León trae en cada fila un
-  `enlace_de_publicacion` que apunta a `contrataciondelestado.es`, y la propia
-  Generalitat Valenciana dice que publica sus licitaciones en PLACSP. Lo que sí
-  aportarían es `adjudicatario`, `fecha_formalizacion` y `plazo_de_ejecucion_meses`,
-  que es justo lo que le falta a la vista de Vencimientos. Pendiente como mejora de
-  esa vista, no como fuente de licitaciones.
+  formalizados (el de Castilla y León enlaza cada fila a `contrataciondelestado.es`). Se
+  pensó usarlos para completar Vencimientos con su `adjudicatario`,
+  `fecha_formalizacion` y `plazo_de_ejecucion_meses`, y antes se midió: en esas seis
+  comunidades no queda **ningún** expediente adjudicado de tus perfiles sin fecha de fin.
+  Lo que faltaba estaba en otro sitio —anuncios de adjudicación sin duración cuyo
+  expediente sí la publicaba en otro anuncio— y se ha resuelto estimando por expediente
+  (ver [Vencimientos](#vencimientos)), que da fecha de fin a unas 1.600 filas de la base.
 - **Avisos fuera de la aplicación.** Los avisos son el número del icono del Dock y la
   notificación de macOS, y solo mientras la aplicación está en marcha (con la ventana
   cerrada sí; con ⌘Q no). No hay correo ni Slack.
@@ -1327,6 +1417,7 @@ radar/
   diagnostico.py      las comprobaciones de `radar.py doctor`
   sources/            un conector por fuente, independientes entre sí
 config/perfiles.json  tus búsquedas guardadas — esto es lo que se edita (no se versiona)
+config/perfiles.equipo.json  los términos del equipo: viajan en la app (`radar.py compartir-perfiles`)
 config/perfiles.ejemplo.json  la plantilla genérica de la que se crea el anterior
 web/                  la interfaz
 macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
