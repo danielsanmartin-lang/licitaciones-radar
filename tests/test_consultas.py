@@ -447,7 +447,7 @@ class TestCoherenciaContadores(unittest.TestCase):
         self.dir.cleanup()
 
     # El filtro que aplica cada contador de la cabecera. Debe coincidir con KPIS
-    # en web/app.js.
+    # en web/js/comun.js.
     FILTROS = {
         # Todo: el denominador de «15 de 412 coincidencias» de la lista.
         "coincidencias": dict(solo_vivas=False),

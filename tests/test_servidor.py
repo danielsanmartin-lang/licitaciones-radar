@@ -11,6 +11,7 @@
 
 import http.client
 import json
+import re
 import sqlite3
 import tempfile
 import threading
@@ -84,6 +85,22 @@ class TestServidor(unittest.TestCase):
     def test_no_sirve_carpetas_hermanas_de_web(self):
         codigo, _ = self.pedir("GET", "/../web.anterior/app.js")
         self.assertEqual(codigo, 404)
+
+    def test_sirve_cada_script_de_la_interfaz_como_javascript(self):
+        """Los scripts viven en `web/js/`: una subcarpeta, con su tipo y sin caché."""
+        html = (server.WEB / "index.html").read_text(encoding="utf-8")
+        rutas = re.findall(r'<script src="(/js/[\w-]+\.js)"></script>', html)
+        self.assertTrue(rutas)
+        for ruta in rutas:
+            with self.subTest(ruta):
+                c = http.client.HTTPConnection("127.0.0.1", self.puerto, timeout=10)
+                self.addCleanup(c.close)
+                c.request("GET", ruta)
+                r = c.getresponse()
+                r.read()
+                self.assertEqual(r.status, 200)
+                self.assertTrue(r.getheader("Content-Type").startswith("application/javascript"))
+                self.assertEqual(r.getheader("Cache-Control"), "no-store")
 
     def test_la_revision_devuelve_los_anuncios_tocados(self):
         """Los dos anuncios son del mismo expediente: la bandeja actualiza los dos."""

@@ -1,0 +1,128 @@
+'use strict';
+
+const POR_PAGINA = 100;
+let offset = 0;
+let ultimoTotal = 0;
+let ultimoTotalSinFiltros = 0;
+
+const $ = (id) => document.getElementById(id);
+
+const eur = new Intl.NumberFormat('es-ES', {
+  style: 'currency', currency: 'EUR', maximumFractionDigits: 0,
+});
+
+function fmtImporte(v) {
+  return (v === null || v === undefined) ? 'sin importe' : eur.format(v);
+}
+
+function fmtFecha(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d)) return iso.slice(0, 10);
+  return d.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+// --- Aviso de carga --------------------------------------------------------
+
+// Con histórico en la base, algunas consultas recorren cientos de miles de filas y
+// la pestaña tarda en pintarse. Antes no se avisaba de nada y, peor, el contenedor
+// se vaciaba DESPUÉS de recibir los datos: durante esos segundos seguía en pantalla
+// el contenido de la pestaña anterior y la aplicación parecía congelada.
+//
+// Tres detalles son los que hacen que el aviso ayude en vez de estorbar:
+//   - el contenedor se vacía ANTES de pedir los datos, no después;
+//   - el aviso no se pinta hasta pasados 150 ms, para que una consulta rápida no
+//     provoque un parpadeo;
+//   - cada contenedor lleva número de pasada, y la respuesta que llega tarde
+//     —porque ya se ha cambiado de pestaña o de ventana— se descarta en lugar de
+//     pintarse encima de lo que se está mirando.
+const RETARDO_CARGANDO = 150;
+const pasadas = new Map();
+
+function empezarCarga(idContenedor, texto = 'Cargando…') {
+  const cont = $(idContenedor);
+  const pasada = (pasadas.get(idContenedor) || 0) + 1;
+  pasadas.set(idContenedor, pasada);
+
+  cont.innerHTML = '';
+  cont.setAttribute('aria-busy', 'true');
+  const temporizador = setTimeout(() => {
+    if (pasadas.get(idContenedor) === pasada) {
+      cont.innerHTML = `<p class="cargando">${texto}</p>`;
+    }
+  }, RETARDO_CARGANDO);
+
+  // `terminar()` devuelve false si esta carga ya está pisada por otra posterior:
+  // quien llama tiene que abandonar sin pintar.
+  return {
+    terminar() {
+      clearTimeout(temporizador);
+      if (pasadas.get(idContenedor) !== pasada) return false;
+      cont.removeAttribute('aria-busy');
+      cont.innerHTML = '';
+      return true;
+    },
+  };
+}
+
+let soloNovedades = false;
+let cierranEnDias = '';
+// El otro filtro que solo pone un contador: «sin vencer» deja fuera lo vencido.
+let sinVencidas = '';
+let kpiActivo = 'en_plazo';
+// El filtro que pone una cifra de «Qué tengo de verdad hoy» (Analítica): `{ etiqueta,
+// params }`. No tiene control propio en la barra de filtros, así que se dice en «Filtrando
+// por» con su botón para quitarlo.
+let filtroAnalitica = null;
+
+// Cada contador de la cabecera y el filtro que aplica. Tiene que coincidir con lo
+// que calcula consultas.resumen() o el número volvería a no cuadrar con la lista.
+// «sin vencer» no cuenta lo de plazo vencido: con ello decía 412 donde quedaban 101 que
+// todavía se podían mirar. Se llamaba «coincidencias», y la lista de debajo decía «15 de
+// 412 coincidencias»: la misma palabra para dos cifras. «Coincidencias» es ahora solo el
+// total, el de «ver todas». Lo que sigues ya no tiene contador aquí: tiene su vista.
+const KPIS = [
+  { clave: 'en_plazo', etiqueta: 'abiertas', filtro: { vivas: '1' } },
+  { clave: 'cierran_7_dias', etiqueta: 'cierran ≤7d', clase: 'urgente',
+    filtro: { vivas: '1', cierran_en_dias: '7' } },
+  { clave: 'sin_vencer', etiqueta: 'sin vencer',
+    filtro: { vivas: '0', sin_vencidas: '1' } },
+  { clave: 'sin_revisar', etiqueta: 'sin revisar', filtro: { vivas: '0', estado: 'nuevo' } },
+];
+
+function fmtFechaHora(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d)) return iso.slice(0, 16).replace('T', ' ');
+  return d.toLocaleString('es-ES', {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+// "57 de 668 coincidencias" en lugar de "57 licitaciones": responde solo a la pregunta
+// de por qué no salen todas. Aparte de `cargarLista` porque el triaje en su sitio
+// (`aplicarTriajeEnListas`) lo rehace sin volver a pedir la lista.
+function pintarContador() {
+  const totalTxt = ultimoTotal.toLocaleString('es-ES');
+  $('contador').textContent = ultimoTotal === ultimoTotalSinFiltros
+    ? `${totalTxt} ${ultimoTotal === 1 ? 'coincidencia' : 'coincidencias'}`
+    : `${totalTxt} de ${ultimoTotalSinFiltros.toLocaleString('es-ES')} coincidencias`;
+}
+
+function filtros() {
+  return {
+    q: $('q').value.trim(),
+    perfil: $('perfil').value,
+    estado: $('estado').value,
+    ccaa: $('ccaa').value,
+    importe_min: $('importe_min').value,
+    orden: $('orden').value,
+    vivas: $('vivas').checked ? '1' : '0',
+    novedades: soloNovedades ? '1' : '',
+    cierran_en_dias: cierranEnDias,
+    sin_vencidas: sinVencidas,
+    con_plazo: $('con-plazo').checked ? '1' : '',
+    ...valoresMasFiltros(),
+    ...(filtroAnalitica ? filtroAnalitica.params : {}),
+  };
+}

@@ -1,0 +1,583 @@
+'use strict';
+
+// --- Analítica -------------------------------------------------------------
+//
+// Una fila de cifras clave arriba y, debajo, una tarjeta por pregunta, cada una con la
+// gráfica que pide su dato: columnas para lo que tiene orden (meses, tramos), barras para
+// los rankings de nombres largos y una barra partida para el reparto de la cartera. Las
+// piezas están en «Piezas de gráfica», más abajo.
+//
+// Regla de pintado, la misma que en `tarjeta()`: el `innerHTML` solo lleva el andamio con
+// huecos numéricos o de clase CSS; los nombres de órgano y los objetos de los pliegos van
+// por `textContent`, porque vienen de fuentes que no controlamos.
+
+const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun',
+                      'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const MESES_LARGOS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
+                      'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+// 'AAAA-MM' → «marzo de 2027».
+function nombreMes(mes) {
+  return `${MESES_LARGOS[Number(mes.slice(5, 7)) - 1]} de ${mes.slice(0, 4)}`;
+}
+
+let rangoAnalitica = 'todo';
+// '' (todos los perfiles), 'perfil:…' o 'categoria:…'. Ver `ponerAmbito`.
+let ambitoAnalitica = '';
+
+// Los tres rangos. No hay selector libre de fechas a propósito: un comercial quiere «lo de
+// este año», y pedir 2019 devolvería una serie de un expediente al mes que se lee como si
+// el mercado se hubiera hundido. El corte en 2024 es donde el histórico deja de ser
+// residual (2023 son 203 expedientes contra 931 de 2024).
+function rangosAnalitica() {
+  const hoy = new Date();
+  const anio = hoy.getFullYear();
+  const hace24 = new Date(hoy.getFullYear(), hoy.getMonth() - 23, 1);
+  const mes = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  return [
+    { clave: 'anio', etiqueta: String(anio), desde: `${anio}-01` },
+    { clave: '24m', etiqueta: 'últimos 24 meses', desde: mes(hace24) },
+    { clave: 'todo', etiqueta: 'todo desde 2024', desde: '2024-01' },
+  ];
+}
+
+// `String(42.5)` da «42.5». El resto del fichero resuelve esto con
+// `.toFixed(1).replace('.', ',')`; aquí se hace una vez y se reutiliza.
+function fmtDecimal(v, decimales = 1) {
+  if (v === null || v === undefined) return '—';
+  return Number(v).toFixed(decimales).replace('.', ',');
+}
+
+function fmtImporteCorto(v) {
+  if (v === null || v === undefined) return 'sin dato';
+  // Con separador de millar: el reparto por comunidades llega a «3.402,0 M€», y sin él
+  // ese número se lee como 340 o como 34.020 según a quién se le pregunte.
+  if (Math.abs(v) >= 1e6) {
+    return (v / 1e6).toLocaleString('es-ES', { minimumFractionDigits: 1,
+                                               maximumFractionDigits: 1 }) + ' M€';
+  }
+  if (Math.abs(v) >= 1000) return Math.round(v / 1000).toLocaleString('es-ES') + 'k €';
+  return eur.format(v);
+}
+
+// --- Piezas de gráfica --------------------------------------------------------
+//
+// Cuatro piezas para toda la pestaña, con las reglas de la guía de visualización que usa
+// también Zepo Desk: marcas finas (columnas de 24 px como mucho, barras de 10), esquinas
+// de 4 px solo en el extremo del dato, rejilla en hilo de 1 px, el color de la serie solo
+// en la marca —las cifras y las etiquetas van siempre en color de texto— y un tooltip que
+// amplía pero nunca es la única forma de leer un dato: lo que dice también está escrito
+// en la gráfica o en «Ver los datos».
+//
+// Siguen siendo `div` y no SVG, salvo la línea del año en curso: así el texto no se escala
+// con la tarjeta y los dos temas salen de las variables CSS sin hacer nada.
+
+function crear(etiqueta, clase, texto) {
+  const el = document.createElement(etiqueta);
+  if (clase) el.className = clase;
+  if (texto !== undefined) el.textContent = texto;
+  return el;
+}
+
+const fmtEntero = (v) => Math.round(v || 0).toLocaleString('es-ES');
+
+// Las marcas del eje: números redondos (0, 25, 50…) y no el máximo de los datos partido en
+// tres, que daría rayas en 36,7 y 73,3 que nadie sabe leer.
+function escalaBonita(maximo, marcas = 3) {
+  if (!(maximo > 0)) return { tope: 1, paso: 1 };
+  const bruto = maximo / marcas;
+  const potencia = 10 ** Math.floor(Math.log10(bruto));
+  const paso = [1, 2, 2.5, 5, 10].map((m) => m * potencia).find((p) => p >= bruto);
+  return { tope: paso * Math.ceil(maximo / paso), paso };
+}
+
+// Un solo tooltip para toda la pestaña. Va el valor primero y en grande: quien pasa el
+// ratón ya sabe de qué serie es y lo que busca es el número.
+let tooltipGrafica = null;
+
+function tooltip() {
+  if (!tooltipGrafica) {
+    tooltipGrafica = crear('div', 'tt');
+    tooltipGrafica.setAttribute('role', 'tooltip');
+    tooltipGrafica.hidden = true;
+    document.body.appendChild(tooltipGrafica);
+    // Va fijo sobre la ventana: si la página se mueve debajo, se quedaría flotando
+    // encima de otra gráfica diciendo la cifra de la de antes.
+    $('cuerpo').addEventListener('scroll', () => { tooltipGrafica.hidden = true; },
+                                 { passive: true });
+  }
+  return tooltipGrafica;
+}
+
+// `filas` es [{ valor, nombre, clase }]: la clase pinta el trazo que identifica la serie.
+// Todo por `textContent`: los nombres de órgano y de empresa vienen de las fuentes.
+// `pista` es la última línea, en pequeño: «Pulsa para ver los 12», en lo que lleva a algún
+// sitio. Es lo único que dice que una columna se puede pulsar, porque aquí no hay mano.
+function conTooltip(marca, titulo, filas, pista = '') {
+  const mostrar = () => {
+    const tt = tooltip();
+    tt.textContent = '';
+    tt.appendChild(crear('div', 'tt-titulo', titulo));
+    for (const f of filas) {
+      const fila = crear('div', 'tt-fila');
+      if (f.clase) fila.appendChild(crear('span', `tt-clave ${f.clase}`));
+      fila.appendChild(crear('strong', '', f.valor));
+      if (f.nombre) fila.appendChild(crear('span', 'tt-nombre', f.nombre));
+      tt.appendChild(fila);
+    }
+    if (pista) tt.appendChild(crear('div', 'tt-pista', pista));
+    colocarTooltip(marca);
+  };
+  escucharTooltip(marca, mostrar);
+  // El mismo contenido para quien no ve el tooltip.
+  marca.setAttribute('aria-label',
+    [titulo, ...filas.map((f) => [f.nombre, f.valor].filter(Boolean).join(': '))].join('. '));
+}
+
+// Lo enseña encima de `marca` (o debajo, si arriba no cabe), sin salirse de la ventana.
+function colocarTooltip(marca) {
+  const tt = tooltip();
+  tt.hidden = false;
+  const caja = marca.getBoundingClientRect();
+  const ancho = tt.offsetWidth;
+  const alto = tt.offsetHeight;
+  const x = Math.min(Math.max(8, caja.left + caja.width / 2 - ancho / 2),
+                     window.innerWidth - ancho - 8);
+  const arriba = caja.top - alto - 8;
+  tt.style.left = `${x}px`;
+  tt.style.top = `${arriba > 8 ? arriba : caja.bottom + 8}px`;
+}
+
+function escucharTooltip(marca, mostrar) {
+  const ocultar = () => { tooltip().hidden = true; };
+  marca.addEventListener('pointerenter', mostrar);
+  marca.addEventListener('pointerleave', ocultar);
+  marca.addEventListener('focus', mostrar);
+  marca.addEventListener('blur', ocultar);
+}
+
+// Lo que lleva a otra pantalla al pulsarlo: con el ratón, y con Enter o la barra
+// espaciadora para quien va con el teclado. El cursor no cambia, como en el resto de la
+// aplicación: lo que avisa es el relleno al pasar por encima y la pista del tooltip.
+function hacerPulsable(el, alPulsar) {
+  el.classList.add('pulsable');
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.addEventListener('click', alPulsar);
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      alPulsar();
+    }
+  });
+}
+
+// «Pulsa para ver los 12», o «Pulsa para verlo» cuando es uno.
+function pistaVer(n) {
+  if (n === 1) return 'Pulsa para verlo';
+  return n ? `Pulsa para ver los ${fmtEntero(n)}` : 'Pulsa para ver la lista';
+}
+
+// El mismo tooltip, para una explicación en texto corrido en lugar de cifras: sale al
+// instante, no al segundo largo del `title` nativo, y también con el teclado.
+function conExplicacion(marca, titulo, texto) {
+  escucharTooltip(marca, () => {
+    const tt = tooltip();
+    tt.textContent = '';
+    tt.appendChild(crear('div', 'tt-titulo', titulo));
+    tt.appendChild(crear('div', 'tt-texto', texto));
+    colocarTooltip(marca);
+  });
+  marca.tabIndex = 0;
+  marca.setAttribute('aria-label', `${titulo}. ${texto}`);
+}
+
+// Columnas sobre una rejilla, para lo que tiene orden: los meses y los tramos. `serie2`
+// es una segunda serie de la MISMA unidad que va encima como línea con puntos; nunca un
+// segundo eje.
+//
+// `puntos`: [{ etiqueta, valor, valor2?, parcial?, titulo?, alPulsar?, pista? }]. Con
+// `alPulsar`, la columna lleva a sus expedientes (ver `irADesglose`).
+function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
+                            etiquetarTodo = false } = {}) {
+  const maximo = Math.max(0, ...puntos.map((p) => p.valor || 0),
+                          ...puntos.map((p) => p.valor2 ?? 0));
+  const { tope, paso } = escalaBonita(maximo);
+  const pct = (v) => (100 * (v || 0) / tope).toFixed(2);
+
+  const fig = crear('div', 'columnas');
+  const area = crear('div', 'col-area');
+  for (let v = 0; v <= tope + paso / 1000; v += paso) {
+    const guia = crear('div', v === 0 ? 'col-guia base' : 'col-guia');
+    guia.style.bottom = `${pct(v)}%`;
+    guia.appendChild(crear('span', 'col-marca', formato(v)));
+    area.appendChild(guia);
+  }
+
+  const n = puntos.length;
+  const plot = crear('div', 'col-plot');
+  plot.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  const capaPuntos = crear('div', 'col-plot col-puntos');
+  capaPuntos.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  const linea = [];
+
+  puntos.forEach((p, i) => {
+    const col = crear('div', 'col');
+    col.tabIndex = 0;
+    const barra = crear('div', p.parcial ? 'col-barra parcial' : 'col-barra');
+    barra.style.height = `${pct(p.valor)}%`;
+    col.appendChild(barra);
+    if (etiquetarTodo) {
+      const cifra = crear('span', 'col-valor', formato(p.valor));
+      cifra.style.bottom = `calc(${pct(p.valor)}% + 4px)`;
+      col.appendChild(cifra);
+    }
+    plot.appendChild(col);
+
+    const hueco = crear('div', 'col-hueco');
+    if (p.valor2 !== undefined && p.valor2 !== null) {
+      // El del mes en curso, hueco: su dato está a medias y no se lee como los demás.
+      const punto = crear('span', p.parcial2 ? 'col-punto parcial' : 'col-punto');
+      punto.style.bottom = `${pct(p.valor2)}%`;
+      hueco.appendChild(punto);
+      linea.push(`${i + 0.5},${(100 - pct(p.valor2)).toFixed(2)}`);
+    }
+    capaPuntos.appendChild(hueco);
+
+    const filas = [{ valor: formato(p.valor), nombre: serie, clase: 'serie-1' }];
+    if (p.valor2 !== undefined && p.valor2 !== null) {
+      filas.push({ valor: formato(p.valor2), nombre: serie2, clase: 'serie-2' });
+    }
+    if (p.detalle) filas.push({ valor: '', nombre: p.detalle });
+    // Una columna es una sola marca para las dos series: el punto de la línea no recibe
+    // el ratón, así que pulsar en cualquier sitio de la columna lleva a la misma lista.
+    if (p.alPulsar) hacerPulsable(col, p.alPulsar);
+    conTooltip(col, p.titulo || p.etiqueta, filas, p.alPulsar ? p.pista || pistaVer() : '');
+  });
+
+  area.appendChild(plot);
+  if (linea.length > 1) {
+    // La única pieza en SVG: una línea que une columnas no se puede hacer con cajas. Se
+    // estira con la tarjeta (`preserveAspectRatio="none"`) y el trazo no, porque
+    // `vector-effect` lo deja en 2 px pase lo que pase con la escala.
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'col-linea');
+    svg.setAttribute('viewBox', `0 0 ${n} 100`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    const poli = document.createElementNS(ns, 'polyline');
+    poli.setAttribute('points', linea.join(' '));
+    poli.setAttribute('vector-effect', 'non-scaling-stroke');
+    svg.appendChild(poli);
+    area.appendChild(svg);
+  }
+  if (linea.length) area.appendChild(capaPuntos);
+  fig.appendChild(area);
+
+  const ejes = crear('div', 'col-ejes');
+  ejes.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  for (const p of puntos) ejes.appendChild(crear('span', '', p.etiqueta));
+  fig.appendChild(ejes);
+  return fig;
+}
+
+// La leyenda imita a la marca: un cuadrado para las columnas, un trazo para la línea.
+function leyenda(series) {
+  const caja = crear('div', 'leyenda');
+  for (const s of series) {
+    const item = crear('span', 'leyenda-item');
+    item.appendChild(crear('span', `muestra ${s.forma || 'rect'} ${s.clase}`));
+    item.appendChild(crear('span', '', s.nombre));
+    caja.appendChild(item);
+  }
+  return caja;
+}
+
+// Una barra horizontal por fila, para los rankings: nombres largos que no caben debajo de
+// una columna. `pct` es sobre el mayor de la lista y la cifra va escrita al final.
+function filaBarra(etiqueta, pct, texto, opciones = {}) {
+  const fila = crear('div', opciones.apilada ? 'fila-barra apilada' : 'fila-barra');
+  fila.appendChild(crear('span', 'etiqueta', etiqueta));
+  const carril = crear('div', 'barra');
+  const relleno = crear('div', opciones.parcial ? 'barra-relleno barra-parcial' : 'barra-relleno');
+  relleno.style.width = `${Math.max(0, Number(pct)).toFixed(1)}%`;
+  carril.appendChild(relleno);
+  fila.appendChild(carril);
+  fila.appendChild(crear('span', 'valor', texto));
+  conTooltip(fila, etiqueta, [{ valor: texto }], opciones.pista || '');
+  // Las de órganos y empresas llevan a su ficha; las demás, a sus expedientes.
+  if (opciones.alPulsar) hacerPulsable(fila, opciones.alPulsar);
+  return fila;
+}
+
+// Un todo partido en sus partes, con 2 px de fondo entre segmento y segmento en lugar de
+// un borde. Debajo, la leyenda con la cifra y el porcentaje: el aqua sobre blanco no llega
+// a 3:1 de contraste, y el número escrito es lo que lo hace legible igual.
+//
+// `partes`: [{ nombre, valor, clase }]
+function barraApilada(partes) {
+  const total = partes.reduce((s, p) => s + p.valor, 0) || 1;
+  const caja = crear('div', 'apilada');
+  const barra = crear('div', 'apilada-barra');
+  const lista = crear('ul', 'apilada-leyenda');
+  for (const p of partes) {
+    if (!p.valor) continue;
+    const porcentaje = `${Math.round(100 * p.valor / total)} %`;
+    const seg = crear('span', `apilada-seg ${p.clase}`);
+    seg.style.flexGrow = String(p.valor);
+    seg.tabIndex = 0;
+    conTooltip(seg, p.nombre, [{ valor: fmtEntero(p.valor), nombre: porcentaje }],
+               p.alPulsar ? p.pista || '' : '');
+    barra.appendChild(seg);
+
+    const li = crear('li');
+    li.appendChild(crear('span', `muestra rect ${p.clase}`));
+    li.appendChild(crear('span', 'apilada-nombre', p.nombre));
+    li.appendChild(crear('strong', '', fmtEntero(p.valor)));
+    li.appendChild(crear('span', 'apilada-pct', porcentaje));
+    lista.appendChild(li);
+    // Con `alPulsar`, el tramo y su fila de la leyenda llevan a esas fichas.
+    if (p.alPulsar) {
+      for (const el of [seg, li]) {
+        el.classList.add('pulsable');
+        el.setAttribute('role', 'button');
+        el.addEventListener('click', p.alPulsar);
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.alPulsar(); }
+        });
+      }
+      li.tabIndex = 0;
+    }
+  }
+  caja.appendChild(barra);
+  caja.appendChild(lista);
+  return caja;
+}
+
+// La cabecera de cada tarjeta: título, la pregunta que responde y, si la hay, la cifra que
+// la responde en grande.
+function bloqueAnalitica(titulo, pregunta, ancla) {
+  const el = crear('section', 'bloque');
+  if (ancla) el.id = `bloque-${ancla}`;
+  const cab = crear('header', 'bloque-cab');
+  cab.appendChild(crear('h3', '', titulo));
+  cab.appendChild(crear('p', 'pregunta', pregunta));
+  el.appendChild(cab);
+  return el;
+}
+
+function titular(el, valor, pie) {
+  const t = crear('div', 'titular');
+  t.appendChild(crear('span', 'titular-valor', valor));
+  if (pie) t.appendChild(crear('span', 'titular-pie', pie));
+  el.appendChild(t);
+  return t;
+}
+
+// Lo que se ve siempre: avisos que cambian cómo leer la gráfica.
+function nota(el, texto) {
+  const p = crear('p', 'nota', texto);
+  el.appendChild(p);
+  return p;
+}
+
+// Y lo que explica cómo se ha calculado, plegado. Antes iba todo a la vista y cada tarjeta
+// eran tres párrafos de letra pequeña debajo de la gráfica: lo que quedaba era un muro de
+// texto. La explicación sigue ahí para quien la busque, a un clic.
+function metodo(el, titulo = 'Cómo se calcula') {
+  const caja = crear('details', 'metodo');
+  caja.appendChild(crear('summary', '', titulo));
+  el.appendChild(caja);
+  return caja;
+}
+
+function tablaEscueta(el, filas) {
+  // `filas` es [[texto, cifra, apagado, alPulsar], …]. Las dos celdas por textContent: la
+  // primera trae nombres de órgano y objetos de pliegos. Con `alPulsar`, la fila abre lo
+  // que cuenta: la licitación, o sus expedientes.
+  const tabla = crear('table', 'tabla-escueta');
+  for (const [texto, cifra, apagado, alPulsar] of filas) {
+    const tr = crear('tr');
+    tr.appendChild(crear('td', apagado ? 'apagado' : '', texto));
+    tr.appendChild(crear('td', 'num', cifra));
+    if (alPulsar) hacerPulsable(tr, alPulsar);
+    tabla.appendChild(tr);
+  }
+  el.appendChild(tabla);
+  return tabla;
+}
+
+function insuficiente(el, minimo, que) {
+  const vacio = crear('div', 'bloque-vacio');
+  vacio.appendChild(crear('strong', '', `Todavía no hay ${que} suficiente`));
+  vacio.appendChild(crear('span', '',
+    `Hacen falta al menos ${minimo}. Para tener histórico: ` +
+    'python3 radar.py ingest --primera-carga'));
+  el.appendChild(vacio);
+  return el;
+}
+
+// Los tramos (de importe, de baja, de días) son ordinales: columnas, y con la cifra en
+// cada una, que son cinco y caben.
+function etiquetaTramo(t, unidad) {
+  if (t.hasta === null) return `+${unidad(t.desde)}`;
+  if (t.desde === 0) return `<${unidad(t.hasta)}`;
+  return `${unidad(t.desde)}–${unidad(t.hasta)}`;
+}
+
+function tituloTramo(t, unidad, prefijo = '') {
+  if (t.hasta === null) return `${prefijo}más de ${unidad(t.desde)}`;
+  if (t.desde === 0) return `${prefijo}hasta ${unidad(t.hasta)}`;
+  return `${prefijo}entre ${unidad(t.desde)} y ${unidad(t.hasta)}`;
+}
+
+// Con `alPulsar(i, t)`, cada tramo con algo dentro lleva a sus expedientes.
+function columnasDeTramos(tramos, unidad, serie, alPulsar = null) {
+  return columnas(tramos.map((t, i) => ({
+    etiqueta: etiquetaTramo(t, unidad),
+    titulo: tituloTramo(t, unidad),
+    valor: t.expedientes,
+    alPulsar: alPulsar && t.expedientes ? () => alPulsar(i, t) : null,
+    pista: pistaVer(t.expedientes),
+  })), { serie, etiquetarTodo: true });
+}
+
+// La rampa secuencial: de 0 a `maximo` en a lo sumo cinco tramos de números redondos.
+// El cero es «sin dato» y va en el relleno neutro, no en el primer paso: así un hueco no
+// se confunde con «poco».
+// `cortes` son los límites superiores de cada paso menos el último; `pasoDe` devuelve la
+// clase (`paso-0`…`paso-5` en styles.css), que lleva el relleno y su tinta.
+function escala(cortes, minimo, maximo) {
+  const pasoDe = (v) => {
+    if (!(v > 0)) return 'paso-0';
+    const i = cortes.findIndex((c) => v <= c);
+    return 'paso-' + (i === -1 ? cortes.length + 1 : i + 1);
+  };
+  return { cortes, minimo, maximo, tramos: cortes.length + 1, pasoDe };
+}
+
+// Tramos iguales de números redondos: para recuentos pequeños, como el mapa de calor.
+function escalaLineal(maximo) {
+  const { paso } = escalaBonita(maximo, 5);
+  const tramos = Math.max(1, Math.min(5, Math.ceil(maximo / paso)));
+  return escala(Array.from({ length: tramos - 1 }, (_, i) => (i + 1) * paso), 0, tramos * paso);
+}
+
+// Tramos con el mismo número de comunidades en cada uno, para el dinero: un tramo lineal
+// pintaba de un color Madrid y del mismo todas las demás, de 28 k€ a 570 k€. Con menos de
+// cinco valores no hay quintiles que valgan y se vuelve a la lineal.
+function escalaCuantiles(valores) {
+  const v = valores.filter((x) => x > 0).sort((a, b) => a - b);
+  if (v.length < 5) return escalaLineal(Math.max(0, ...v));
+  const cortes = [0.2, 0.4, 0.6, 0.8].map((q) => v[Math.floor(q * v.length) - 1]);
+  return escala([...new Set(cortes)], v[0], v[v.length - 1]);
+}
+
+function leyendaEscala(esc, formato) {
+  const caja = crear('div', 'escala');
+  caja.appendChild(crear('span', '', formato(esc.minimo)));
+  const limites = [esc.minimo, ...esc.cortes, esc.maximo];
+  for (let i = 1; i <= esc.tramos; i++) {
+    const t = crear('span', 'tramo ' + 'paso-' + i);
+    t.title = `de ${formato(limites[i - 1])} a ${formato(limites[i])}`;
+    caja.appendChild(t);
+  }
+  caja.appendChild(crear('span', '', formato(esc.maximo)));
+  return caja;
+}
+
+// Las comunidades en una rejilla, cada una más o menos donde está: [nombre, abreviatura,
+// columna, fila]. Un mapa de verdad haría enorme a Castilla y León y diminuta a La Rioja;
+// aquí todas pesan lo mismo y lo que cuenta es el color.
+const BALDOSAS = [
+  ['Galicia', 'GAL', 0, 0], ['Asturias', 'AST', 1, 0], ['Cantabria', 'CNT', 2, 0],
+  ['País Vasco', 'PVA', 3, 0], ['Navarra', 'NAV', 4, 0],
+  ['Castilla y León', 'CYL', 2, 1], ['La Rioja', 'RIO', 3, 1], ['Aragón', 'ARA', 4, 1],
+  ['Cataluña', 'CAT', 5, 1],
+  ['Extremadura', 'EXT', 1, 2], ['Madrid', 'MAD', 2, 2], ['Castilla-La Mancha', 'CLM', 3, 2],
+  ['Comunidad Valenciana', 'VAL', 4, 2], ['Islas Baleares', 'BAL', 5, 2],
+  ['Andalucía', 'AND', 2, 3], ['Murcia', 'MUR', 3, 3],
+];
+const BALDOSAS_APARTE = [['Canarias', 'CAN', 0], ['Ceuta', 'CEU', 2], ['Melilla', 'MEL', 3]];
+
+// `valores`: { comunidad: { valor, detalle, n? } }. La cifra va dentro de cada baldosa, con
+// la tinta que le toca a su relleno, y el detalle en el tooltip. Con `alPulsar(comunidad)`,
+// cada baldosa con algo lleva a sus expedientes; `n` es cuántos, para la pista.
+function mapaBaldosas(valores, { formato = fmtEntero, alPulsar = null } = {}) {
+  const esc = escalaCuantiles(Object.values(valores).map((v) => v.valor || 0));
+  const caja = crear('div', 'mapa');
+  const pintar = (destino, [nombre, abrev, col, fila]) => {
+    const v = valores[nombre] || {};
+    const b = crear('div', `baldosa ${esc.pasoDe(v.valor)}`);
+    b.style.gridColumn = String(col + 1);
+    b.style.gridRow = String(fila + 1);
+    b.tabIndex = 0;
+    b.appendChild(crear('b', '', abrev));
+    b.appendChild(crear('span', '', v.valor ? formato(v.valor) : '—'));
+    const pulsable = alPulsar && v.valor;
+    if (pulsable) hacerPulsable(b, () => alPulsar(nombre));
+    conTooltip(b, nombre, [{ valor: v.valor ? formato(v.valor) : 'nada', nombre: v.detalle || '' }],
+               pulsable ? pistaVer(v.n) : '');
+    destino.appendChild(b);
+  };
+  const rejilla = crear('div', 'baldosas');
+  BALDOSAS.forEach((b) => pintar(rejilla, b));
+  caja.appendChild(rejilla);
+  const aparte = crear('div', 'baldosas baldosas-aparte');
+  BALDOSAS_APARTE.forEach(([n, a, c]) => pintar(aparte, [n, a, c, 0]));
+  caja.appendChild(aparte);
+  caja.appendChild(leyendaEscala(esc, formato));
+  if (esc.tramos === 5 && esc.cortes.length === 4) {
+    caja.appendChild(crear('p', 'nota', 'Cada tono reúne a una quinta parte de las ' +
+      'comunidades con algo, de menos a más; pasa el ratón por la escala para ver sus límites.'));
+  }
+  return caja;
+}
+
+// Un órgano por fila y los doce meses, con la cifra dentro de cada celda que no es cero.
+// Con `alPulsar(organo, mes)` (mes de 0 a 11), cada celda con algo lleva a sus expedientes.
+function mapaCalor(filas, maximo, ambito = '', alPulsar = null) {
+  const esc = escalaLineal(maximo);
+  const rejilla = crear('div', 'calor');
+  rejilla.appendChild(crear('span', ''));
+  for (const m of MESES_CORTOS) rejilla.appendChild(crear('span', 'calor-mes', m));
+  for (const f of filas) {
+    const nombre = crear('span', 'calor-organo');
+    nombre.appendChild(enlaceFicha(f.organo, 'organismo', f.organo, ambito));
+    nombre.title = f.organo;
+    rejilla.appendChild(nombre);
+    f.meses.forEach((n, i) => {
+      const celda = crear('span', `calor-celda ${esc.pasoDe(n)}`, n ? String(n) : '');
+      celda.tabIndex = 0;
+      if (alPulsar && n) hacerPulsable(celda, () => alPulsar(f.organo, i));
+      conTooltip(celda, `${f.organo} · ${MESES_CORTOS[i]}`,
+                 [{ valor: fmtEntero(n), nombre: n === 1 ? 'expediente' : 'expedientes' }],
+                 alPulsar && n ? pistaVer(n) : '');
+      rejilla.appendChild(celda);
+    });
+  }
+  const caja = crear('div', 'mapa');
+  caja.appendChild(rejilla);
+  caja.appendChild(leyendaEscala(esc, fmtEntero));
+  return caja;
+}
+
+// Los doce meses que vienen, con cuántos contratos acaban en cada uno y de quién son. Con
+// `alPulsar(mes)` ('AAAA-MM'), cada mes con algo lleva a esos contratos.
+function calendarioRenovaciones(porMes, alPulsar = null) {
+  return columnas(porMes.map((m) => {
+    const mes = Number(m.mes.slice(5, 7));
+    const etiqueta = MESES_CORTOS[mes - 1] + (mes === 1 ? ` ${m.mes.slice(2, 4)}` : '');
+    return {
+      etiqueta,
+      titulo: `${MESES_CORTOS[mes - 1]} ${m.mes.slice(0, 4)}`,
+      valor: m.contratos,
+      detalle: m.incumbentes.length
+        ? 'incumbentes: ' + m.incumbentes.map((i) => `${i.empresa} (${i.contratos})`).join(', ')
+        : '',
+      alPulsar: alPulsar && m.contratos ? () => alPulsar(m.mes) : null,
+      pista: pistaVer(m.contratos),
+    };
+  }), { serie: 'contratos que vencen', etiquetarTodo: true });
+}

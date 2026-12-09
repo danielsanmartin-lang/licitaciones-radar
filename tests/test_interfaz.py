@@ -3,13 +3,15 @@
 No hay navegador en las pruebas, así que esto no mira cómo se ve nada. Protege lo que se
 rompe en silencio al mover marcado o renombrar una clase:
 
-- `app.js` busca los elementos por id. Si un id desaparece de `index.html`, la llamada
+- Los scripts de `web/js/` buscan los elementos por id. Si un id desaparece de `index.html`, la llamada
   devuelve `null` y la vista entera deja de pintarse, sin error en ninguna prueba.
-- Las clases son una API entre `app.js` y `styles.css` (lo dice la cabecera de la hoja):
+- Las clases son una API entre `web/js/` y `styles.css` (lo dice la cabecera de la hoja):
   una clase que se genera y no tiene regla sale sin estilo.
 - Hay valores que viven en dos sitios a propósito y tienen que coincidir: la franja de
   la barra de título integrada (CSS y Swift) y el ancho a partir del cual la ficha deja
   de caber al lado de la lista (CSS y JavaScript).
+- Los scripts son clásicos y comparten el ámbito global, así que el orden de carga
+  importa: lo que se ejecuta al cargar va en `inicio.js`, el último (ver `TestScripts`).
 """
 
 import re
@@ -18,14 +20,17 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 HTML = (RAIZ / "web" / "index.html").read_text(encoding="utf-8")
-JS = (RAIZ / "web" / "app.js").read_text(encoding="utf-8")
+# Los scripts, en el orden en que los carga `index.html`.
+SCRIPTS = re.findall(r'<script src="/js/([\w-]+\.js)"></script>', HTML)
+JS_POR_FICHERO = {n: (RAIZ / "web" / "js" / n).read_text(encoding="utf-8") for n in SCRIPTS}
+JS = "\n".join(JS_POR_FICHERO.values())
 CSS = (RAIZ / "web" / "styles.css").read_text(encoding="utf-8")
 SWIFT = (RAIZ / "macos" / "Radar.swift").read_text(encoding="utf-8")
 
 CSS_SIN_COMENTARIOS = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
 HTML_SIN_COMENTARIOS = re.sub(r"<!--.*?-->", "", HTML, flags=re.S)
 
-# Clases que `app.js` pone como enganche y no como aspecto: no necesitan regla.
+# Clases que la interfaz pone como enganche y no como aspecto: no necesitan regla.
 CLASES_SIN_ESTILO = {"principal", "titulo"}
 
 
@@ -53,10 +58,10 @@ def _clases_del_js() -> set[str]:
 
 
 class TestIds(unittest.TestCase):
-    def test_todo_id_que_busca_app_js_existe(self):
+    def test_todo_id_que_busca_la_interfaz_existe(self):
         pedidos = set(re.findall(r"\$\('([\w-]+)'\)", JS))
         pedidos |= set(re.findall(r"getElementById\('([\w-]+)'\)", JS))
-        # Los que crea el propio `app.js` al pintar (la ficha, sobre todo) también valen.
+        # Los que crea la propia interfaz al pintar (la ficha, sobre todo) también valen.
         definidos = set(re.findall(r'\bid="([\w-]+)"', HTML_SIN_COMENTARIOS))
         definidos |= set(re.findall(r'\bid="([\w-]+)"', JS))
         self.assertEqual(sorted(pedidos - definidos), [])
@@ -97,7 +102,7 @@ class TestVistas(unittest.TestCase):
 
 
 class TestEstilos(unittest.TestCase):
-    def test_las_clases_que_genera_app_js_tienen_regla(self):
+    def test_las_clases_que_genera_la_interfaz_tienen_regla(self):
         sin_regla = _clases_del_js() - _clases_del_css() - CLASES_SIN_ESTILO
         self.assertEqual(sorted(sin_regla), [])
 
@@ -108,7 +113,7 @@ class TestEstilos(unittest.TestCase):
         self.assertEqual(sorted(clases - _clases_del_css() - CLASES_SIN_ESTILO), [])
 
     def test_los_tokens_usados_fuera_de_la_hoja_existen(self):
-        """`app.js` escribe alguno en línea; renombrar el token los dejaría sin color."""
+        """La interfaz escribe alguno en línea; renombrar el token los dejaría sin color."""
         definidos = set(re.findall(r"(--[\w-]+)\s*:", CSS_SIN_COMENTARIOS))
         usados = set(re.findall(r"var\((--[\w-]+)\)", JS + HTML))
         self.assertEqual(sorted(usados - definidos), [])
@@ -147,6 +152,82 @@ class TestValoresCompartidos(unittest.TestCase):
         self.assertIsNotNone(js)
         self.assertRegex(CSS_SIN_COMENTARIOS,
                          rf"@media \(max-width:\s*{js.group(1)}px\)\s*\{{\s*\.panel\b")
+
+
+# Lo único que se ejecuta al cargar fuera de `inicio.js`: enganchar eventos a elementos
+# que ya están en el marcado, colgar funciones de `window` para la ventana nativa, leer
+# preferencias de `localStorage` y el sondeo del estado. Nada de eso llama a un fichero
+# posterior. Si una prueba falla aquí, lo nuevo va en `inicio.js`, o se añade a la lista
+# después de comprobar que solo usa lo que ya está cargado.
+SENTENCIAS_AL_CARGAR = {
+    "arranque.js": ["setInterval(async () => {",
+                    "window.verNovedades = async () => {",
+                    "window.reiniciarServidorYRecargar = reiniciarServidorYRecargar;"],
+    "fichas.js": ["$('analitica-pdf').addEventListener('click', () => {",
+                  "for (const tipo of ['organismo', 'competidor']) {",
+                  "$('desglose-mas').addEventListener('click', () => cargarDesglose(true));"],
+    "otras.js": ["try {"],
+    "panel.js": ["FICHA_FLOTANTE.addEventListener('change', () => {",
+                 "window.volverAtras = volver;"],
+    "vencimientos.js": ["$('vencimientos-perfil').addEventListener('change', () => {",
+                        "$('vencimientos-descartados').addEventListener('change', "
+                        "() => cargarVencimientos());",
+                        "$('vencimientos-q').addEventListener('input', () => {"],
+}
+DECLARACION = re.compile(r"(?:async function|function|const|let|class)\b")
+
+
+def _nivel_superior(texto: str) -> list:
+    """Las líneas que abren algo a nivel superior: las que empiezan en la columna 0 y no
+    son comentario ni el cierre o la continuación de una expresión de varias líneas."""
+    return [linea for linea in texto.splitlines()
+            if linea and not linea[0].isspace() and linea[0] not in "/}])'`*"]
+
+
+class TestScripts(unittest.TestCase):
+    def test_index_carga_todos_los_scripts_y_ninguno_mas(self):
+        en_disco = sorted(p.name for p in (RAIZ / "web" / "js").glob("*.js"))
+        self.assertEqual(sorted(SCRIPTS), en_disco)
+        self.assertEqual(len(SCRIPTS), len(set(SCRIPTS)))
+        self.assertFalse((RAIZ / "web" / "app.js").exists())
+        self.assertNotIn("app.js", HTML_SIN_COMENTARIOS)
+
+    def test_el_que_arranca_va_el_ultimo(self):
+        self.assertEqual(SCRIPTS[-1], "inicio.js")
+        self.assertIn("\narrancar();", JS_POR_FICHERO["inicio.js"])
+
+    def test_se_cargan_en_orden_y_sin_defer_ni_modulos(self):
+        # El `<script>` en línea de la cabecera (el tema, antes de pintar) no cuenta.
+        etiquetas = re.findall(r"<script\s[^>]*src=[^>]*>", HTML_SIN_COMENTARIOS)
+        self.assertEqual(len(etiquetas), len(SCRIPTS))
+        for etiqueta in etiquetas:
+            self.assertNotRegex(etiqueta, r"\b(defer|async|type=)")
+
+    def test_todos_en_modo_estricto(self):
+        for nombre, texto in JS_POR_FICHERO.items():
+            self.assertTrue(texto.startswith("'use strict';\n"), nombre)
+
+    def test_ningun_nombre_de_nivel_superior_se_declara_dos_veces(self):
+        """En el ámbito global compartido, un `const` repetido rompe la carga del segundo
+        fichero entero, y una `function` repetida tapa a la primera sin avisar."""
+        dueno: dict = {}
+        repetidos = []
+        for nombre, texto in JS_POR_FICHERO.items():
+            for m in re.finditer(r"^(?:async function|function|const|let|class)\s+([\w$]+)",
+                                 texto, flags=re.M):
+                if m.group(1) in dueno:
+                    repetidos.append(f"{m.group(1)}: {dueno[m.group(1)]} y {nombre}")
+                dueno.setdefault(m.group(1), nombre)
+        self.assertEqual(repetidos, [])
+
+    def test_fuera_de_inicio_solo_se_declara(self):
+        for nombre, texto in JS_POR_FICHERO.items():
+            if nombre == "inicio.js":
+                continue
+            with self.subTest(nombre):
+                sueltas = [linea for linea in _nivel_superior(texto)
+                           if not DECLARACION.match(linea)]
+                self.assertEqual(sueltas, SENTENCIAS_AL_CARGAR.get(nombre, []))
 
 
 if __name__ == "__main__":

@@ -1453,7 +1453,8 @@ radar/
 config/perfiles.json  tus búsquedas guardadas — esto es lo que se edita (no se versiona)
 config/perfiles.equipo.json  los términos del equipo: viajan en la app (`radar.py compartir-perfiles`)
 config/perfiles.ejemplo.json  la plantilla genérica de la que se crea el anterior
-web/                  la interfaz
+web/                  la interfaz: index.html, styles.css y js/
+web/js/               trece scripts clásicos, sin compilar; inicio.js, el que arranca, va el último
 macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas

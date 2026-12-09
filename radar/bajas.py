@@ -30,7 +30,7 @@ from . import categorias
 from .consultas import _RAW_SI_LOTES, _clasificar_bajas, _mediana_redondeada, _par_de_baja
 
 # Con menos expedientes que esto no se da mediana: con dos, la «mediana» es la media de
-# dos contratos. El mismo umbral que la ficha (MINIMO_MEDIANA_FICHA en app.js).
+# dos contratos. El mismo umbral que la ficha (MINIMO_MEDIANA_FICHA en web/js/fichas.js).
 MINIMO_COMPARABLES = 3
 TODA_LA_IT = categorias.TODA_LA_IT
 
