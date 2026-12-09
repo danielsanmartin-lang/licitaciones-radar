@@ -167,8 +167,9 @@ class Manejador(BaseHTTPRequestHandler):
     def _estatico(self, ruta: str) -> None:
         nombre = "index.html" if ruta in ("/", "") else ruta.lstrip("/")
         destino = (WEB / nombre).resolve()
-        # Nada de servir fuera de web/.
-        if not str(destino).startswith(str(WEB.resolve())) or not destino.is_file():
+        # Nada de servir fuera de web/. Comparando rutas y no texto: con `startswith`,
+        # `/../web.anterior/app.js` —la copia que deja el actualizador— pasaba el filtro.
+        if not destino.is_relative_to(WEB.resolve()) or not destino.is_file():
             self.send_error(404, "No encontrado")
             return
         cuerpo = destino.read_bytes()
@@ -188,9 +189,58 @@ class Manejador(BaseHTTPRequestHandler):
     def log_message(self, formato, *args):  # silencia el log por petición
         log.debug(formato, *args)
 
+    # --- guardas ------------------------------------------------------------
+
+    def _peticion_ajena(self) -> bool:
+        """¿Viene de fuera de la propia aplicación?
+
+        El servidor solo escucha en 127.0.0.1, pero eso no basta: cualquier web abierta en
+        el navegador puede mandarle un POST (un formulario o un `fetch` en `text/plain` no
+        necesitan permiso previo) y reescribir los términos, lanzar la actualización o
+        marcarlo todo como visto. Y con «DNS rebinding», un dominio que pasa a apuntar a
+        127.0.0.1 podría hasta leer las respuestas.
+
+        - `Host` tiene que ser el nuestro: eso para el rebinding, que llega con el nombre
+          del dominio ajeno.
+        - `Origin`, si viene, también: los navegadores lo mandan en todo POST entre
+          sitios. Sin `Origin` (el lanzador de macOS, curl) se acepta.
+
+        No se exige `Content-Type`: el lanzador de macOS ya instalado manda su POST de
+        reinicio sin cabeceras, y lo que protege es `Origin`.
+        """
+        puerto = self.server.server_address[1]
+        propios = {f"127.0.0.1:{puerto}", f"localhost:{puerto}", f"[::1]:{puerto}"}
+        if (self.headers.get("Host") or "").strip().lower() not in propios:
+            return True
+        origen = (self.headers.get("Origin") or "").strip().lower().rstrip("/")
+        return bool(origen) and origen not in {f"http://{h}" for h in propios}
+
+    def _atender(self, metodo) -> None:
+        if self._peticion_ajena():
+            self.send_error(403, "Solo desde la propia aplicación")
+            return
+        try:
+            metodo()
+        except sqlite3.OperationalError as exc:
+            # «database is locked»: una búsqueda tiene tomada la escritura más de los 30 s
+            # que espera la conexión. Antes el hilo moría sin responder y la pantalla daba
+            # el cambio por guardado; ahora lo dice y se puede reintentar.
+            log.warning("Base ocupada en %s: %s", self.path, exc)
+            try:
+                self._error("La base de datos está ocupada con una búsqueda. "
+                            "Vuelve a intentarlo en unos segundos.", 503)
+            except OSError:
+                pass
+
     # --- rutas --------------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
+        self._atender(self._get)
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._atender(self._post)
+
+    def _get(self) -> None:
         partes = urlparse(self.path)
         params = {k: v[0] for k, v in parse_qs(partes.query).items()}
 
@@ -555,12 +605,14 @@ class Manejador(BaseHTTPRequestHandler):
         else:
             self._estatico(partes.path)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def _post(self) -> None:
         partes = urlparse(self.path)
-        longitud = int(self.headers.get("Content-Length") or 0)
         try:
+            longitud = int(self.headers.get("Content-Length") or 0)
             cuerpo = json.loads(self.rfile.read(longitud) or b"{}")
-        except json.JSONDecodeError:
+        except (ValueError, json.JSONDecodeError):
+            return self._error("JSON no válido")
+        if not isinstance(cuerpo, dict):
             return self._error("JSON no válido")
 
         if partes.path == "/api/actualizacion":
@@ -605,7 +657,7 @@ class Manejador(BaseHTTPRequestHandler):
                     f"estado no válido: {estado}. Válidos: {', '.join(ESTADOS_REVISION)}"
                 )
             try:
-                db.fijar_revision(
+                ids = db.fijar_revision(
                     self.con, lic_id,
                     estado=estado,
                     asignado_a=cuerpo.get("asignado_a"),
@@ -618,7 +670,9 @@ class Manejador(BaseHTTPRequestHandler):
                 # Si ya estaba adjudicada, lo estás viendo ahora: no se avisa luego.
                 avisos_adjudicacion.reconocer(self.con, lic_id)
             self.con.commit()
-            self._json({"ok": True})
+            # Los anuncios del expediente que han cambiado: la bandeja los actualiza en
+            # su sitio en lugar de recargarse entera.
+            self._json({"ok": True, "ids": list(ids or [lic_id])})
 
         elif partes.path == "/api/avisos-al-abrir/vistos":
             # «OK» en el diálogo: lo enseñado deja de avisarse.
@@ -700,6 +754,9 @@ class Manejador(BaseHTTPRequestHandler):
                 sinc.aplicar()
             except OSError as exc:
                 return self._error(f"No se pudo escribir perfiles.json: {exc}", 500)
+            if busqueda.en_marcha() is not None:
+                # Ver el comentario de `/api/perfiles`.
+                return self._json({"ok": True, "pendiente": True})
             stats = reevaluar(self.con, cargar_perfiles())
             self._json({"ok": True, "coincidencias": stats["matches"],
                         "por_perfil": stats["por_perfil"]})
@@ -722,6 +779,15 @@ class Manejador(BaseHTTPRequestHandler):
                 guardar_perfiles(perfiles_json)
             except OSError as exc:
                 return self._error(f"No se pudo escribir perfiles.json: {exc}", 500)
+
+            if busqueda.en_marcha() is not None:
+                # Con una búsqueda en marcha no se reevalúa aquí. Si se hacía, la búsqueda
+                # —que había cargado los términos al empezar— reevaluaba al terminar con los
+                # VIEJOS y deshacía el cambio en la bandeja; y la pasada completa de aquí
+                # retenía la escritura ~40 s, más de lo que la búsqueda espera, así que esa
+                # fuente acababa en error. La búsqueda relee el fichero antes de evaluar
+                # (`radar._evaluar_perfiles`), así que los nuevos se aplican al terminar.
+                return self._json({"ok": True, "pendiente": True})
 
             stats = reevaluar(self.con, validados)
             self._json({

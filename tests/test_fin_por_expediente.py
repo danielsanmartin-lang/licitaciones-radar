@@ -44,6 +44,22 @@ class TestFinPorExpediente(unittest.TestCase):
         self.assertEqual(e["adjudicatario"], "Ciber S.L.")
         self.assertEqual(db.estimar_fin_por_expediente(self.con), 0, "no repite")
 
+    def test_volver_a_ver_el_mismo_anuncio_no_lo_borra(self):
+        """La rama «igual» de `guardar` reescribía el fin con el NULL del anuncio, y había
+        que recalcularlo sobre toda la tabla en cada búsqueda aunque no entrara nada."""
+        self.alta("cn", estado="publicada", fecha_publicacion="2025-01-10", duracion_meses=24)
+        kw = dict(estado="adjudicada", fecha_publicacion="2025-04-01",
+                  adjudicatario="Ciber S.L.", fecha_adjudicacion="2025-03-20")
+        adj = self.alta("can", **kw)
+        db.estimar_fin_por_expediente(self.con)
+        resultado = db.guardar(self.con, Licitacion(
+            fuente="ted", id_externo="can", objeto="Concienciación", organo="Ayto",
+            clave_grupo="g", **kw))
+        self.assertEqual(resultado, "igual")
+        fila = self.con.execute("SELECT fecha_fin_estimada, fin_origen FROM licitaciones"
+                                " WHERE id = ?", (adj,)).fetchone()
+        self.assertEqual(tuple(fila), ("2027-03-20", "estimada"))
+
     def test_sin_duracion_en_el_expediente_no_se_inventa(self):
         self.alta("can", estado="adjudicada", adjudicatario="X", fecha_adjudicacion="2025-03-20")
         self.assertEqual(db.estimar_fin_por_expediente(self.con), 0)

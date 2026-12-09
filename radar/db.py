@@ -1178,12 +1178,25 @@ def guardar(con: sqlite3.Connection, lic) -> str:
         return "anterior"
 
     if prev["huella"] == fila["huella"]:
-        # `sda` también está fuera de la huella, pero con COALESCE: un «no lo sé» de esta
-        # ficha no borra la marca que le ha extendido otro anuncio del expediente.
+        # Todo con COALESCE: un «no lo sé» de esta ficha no borra lo que ya se sabía.
+        # `sda`, la marca que le ha extendido otro anuncio del expediente. El fin
+        # estimado, el que `estimar_fin_por_expediente` calculó con la duración de otro
+        # anuncio: antes se borraba cada vez que volvía a llegar el mismo anuncio, y por
+        # eso había que recalcularlo sobre toda la tabla en cada búsqueda. Los tres campos
+        # del fin van juntos para que no se mezclen la fecha de una estimación y el origen
+        # de otra.
+        e = fila["fecha_fin_estimada"]
         con.execute(
-            f"UPDATE licitaciones SET {', '.join(f'{c} = ?' for c in CAMPOS_FIN)},"
-            " sda = COALESCE(?, sda), visto_ultima_vez = ? WHERE id = ?",
-            [fila[c] for c in CAMPOS_FIN] + [fila["sda"], momento, lic_id])
+            """UPDATE licitaciones SET
+                   fecha_formalizacion = COALESCE(?, fecha_formalizacion),
+                   fecha_anuncio_adjudicacion = COALESCE(?, fecha_anuncio_adjudicacion),
+                   fecha_fin_estimada = COALESCE(?, fecha_fin_estimada),
+                   fin_origen = CASE WHEN ? IS NULL THEN fin_origen ELSE ? END,
+                   fin_base = CASE WHEN ? IS NULL THEN fin_base ELSE ? END,
+                   sda = COALESCE(?, sda), visto_ultima_vez = ?
+             WHERE id = ?""",
+            [fila["fecha_formalizacion"], fila["fecha_anuncio_adjudicacion"], e,
+             e, fila["fin_origen"], e, fila["fin_base"], fila["sda"], momento, lic_id])
         return "igual"
 
     asignaciones = ", ".join(f"{c} = ?" for c in CAMPOS)
@@ -1459,9 +1472,10 @@ def estimar_fin_por_expediente(con) -> int:
 
     Se escribe en `fecha_fin_estimada` de la adjudicación, con el origen «estimada» y la
     duración en la base («adjudicacion:2025-03-01:24»), porque la fila no tiene
-    `duracion_meses` propio y la tarjeta tiene que poder explicarlo. La rama «igual» de
-    `guardar` lo borra cuando vuelve a llegar el mismo anuncio; por eso se repite
-    después de cada búsqueda (ver `pipeline`), como `propagar_sda`.
+    `duracion_meses` propio y la tarjeta tiene que poder explicarlo. Se repite después de
+    cada búsqueda que trae algo nuevo o cambiado (ver `pipeline`), como `propagar_sda`.
+    Hasta la 2.8.0 la rama «igual» de `guardar` lo borraba al volver a llegar el mismo
+    anuncio, y había que recalcularlo siempre, aunque no hubiera entrado nada.
     """
     from .model import ORIGEN_FIN_ESTIMADA, _sumar_meses
 

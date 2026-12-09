@@ -188,6 +188,31 @@ def _dias_desde(publicacion: str | None) -> int | None:
     return None if fecha is None else (date.today() - fecha).days
 
 
+_RE_PALABRA = re.compile(r"\w+", re.UNICODE)
+
+
+def consulta_fts(texto: str | None) -> str | None:
+    """Lo escrito en la caja de búsqueda, convertido en una consulta FTS5 que no falla.
+
+    Antes iba tal cual a `MATCH`, y FTS5 lo leía como su propio lenguaje: «S.L.»,
+    «Ayto. de Madrid» o un expediente como «EXP-2024/001» —justo lo que sugiere la caja—
+    daban «Búsqueda no válida: fts5: syntax error», y «ciber-seguridad», «no such column».
+
+    Cada trozo separado por espacios es una frase con sus palabras (así «EXP-2024/001»
+    busca «exp 2024 001» seguidas, como las parte el índice), todas obligatorias, y la
+    última palabra de cada trozo vale como prefijo: «ciber» encuentra «ciberseguridad»
+    mientras se escribe. None si no queda ninguna palabra.
+    """
+    if not texto:
+        return None
+    frases = []
+    for trozo in texto.split():
+        palabras = _RE_PALABRA.findall(trozo)
+        if palabras:
+            frases.append('"' + " ".join(palabras) + '"*')
+    return " ".join(frases) or None
+
+
 def _condiciones(
     con: sqlite3.Connection,
     *,
@@ -278,11 +303,12 @@ def _condiciones(
     if importe_min:
         where.append(f"{importe} >= ?")
         params.append(importe_min)
-    if busqueda:
+    consulta = consulta_fts(busqueda)
+    if consulta:
         where.append(
             "l.id IN (SELECT rowid FROM licitaciones_fts WHERE licitaciones_fts MATCH ?)"
         )
-        params.append(busqueda)
+        params.append(consulta)
     if solo_novedades:
         marca = _marca_visita(con)
         if marca is not None:

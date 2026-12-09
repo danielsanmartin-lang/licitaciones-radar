@@ -121,6 +121,30 @@ class TestBackfillPorAnios(unittest.TestCase):
         self.assertEqual(resumen["buena"]["vistos"], 4)
 
 
+class TestPostProceso(unittest.TestCase):
+    """Fusión de TED, SDA, fin por expediente y triaje heredado recorren la tabla entera:
+    sin fichas nuevas ni cambiadas no pueden cambiar nada, y costaban un minuto."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.con = db.conectar(Path(self.dir.name) / "t.db")
+        self.addCleanup(self.con.close)
+
+    def _ingerir(self, fuente):
+        from unittest import mock
+        with mock.patch.object(db, "fusionar_grupos_ted",
+                               return_value={"anuncios_fusionados": 0}) as fusion:
+            pipeline.ingerir(self.con, [fuente], anios=[2026])
+        return fusion.call_count
+
+    def test_sin_novedades_no_se_reagrupa(self):
+        self.assertEqual(self._ingerir(FuenteFalsa(guion={2026: 2})), 1)
+        self.assertEqual(self._ingerir(FuenteFalsa(guion={2026: 2})), 0,
+                         "las mismas dos fichas otra vez")
+        self.assertFalse(self.con.in_transaction)
+
+
 class TestConstruirFuentes(unittest.TestCase):
     PERFILES = [Perfil(nombre="p", terminos_fuertes=["conscienci"])]
 
