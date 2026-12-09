@@ -74,6 +74,26 @@ CREATE TABLE IF NOT EXISTS licitaciones (
     fecha_fin_estimada        TEXT,
     fin_origen                TEXT,
     fin_base                  TEXT,
+    sda                       INTEGER,
+    peso_precio               REAL,
+    peso_tecnico              REAL,
+    peso_subjetivo            REAL,
+    num_ofertas               INTEGER,
+    oferta_mas_baja           REAL,
+    oferta_mas_alta           REAL,
+    ofertas_pyme              INTEGER,
+    adjudicatario_pyme        INTEGER,
+    nif_adjudicatario         TEXT,
+    organo_telefono           TEXT,
+    organo_email              TEXT,
+    organo_web                TEXT,
+    organo_perfil_url         TEXT,
+    prorroga_texto            TEXT,
+    prorroga_meses            REAL,
+    nivel_admin               TEXT,
+    organo_padre              TEXT,
+    dir3                      TEXT,
+    documentos                TEXT,
     raw                       TEXT,
     huella                    TEXT NOT NULL,
     -- Huella con la que se evaluaron los perfiles la última vez. Ver COLUMNAS_NUEVAS.
@@ -286,12 +306,15 @@ CREATE TABLE IF NOT EXISTS avisos_adjudicacion (
 -- La última foto enseñada de lo que sigues: plazo, documentos, rectificaciones y si está
 -- anulada (ver `avisos_cambios`). Si cambia, se avisa al abrir.
 CREATE TABLE IF NOT EXISTS avisos_cambios (
-    clave           TEXT PRIMARY KEY,
-    plazo           TEXT,
-    pliegos         TEXT NOT NULL DEFAULT '[]',
-    rectificaciones TEXT NOT NULL DEFAULT '[]',
-    anulada         INTEGER NOT NULL DEFAULT 0,
-    visto_en        TEXT NOT NULL
+    clave            TEXT PRIMARY KEY,
+    plazo            TEXT,
+    pliegos          TEXT NOT NULL DEFAULT '[]',
+    rectificaciones  TEXT NOT NULL DEFAULT '[]',
+    anulada          INTEGER NOT NULL DEFAULT 0,
+    estado           TEXT,
+    importe          REAL,
+    cierre_inminente TEXT,
+    visto_en         TEXT NOT NULL
 );
 """
 
@@ -370,6 +393,32 @@ COLUMNAS_NUEVAS = {
         # 1 si es un sistema dinámico de adquisición: su «fin de plazo» es hasta cuándo
         # admite adhesiones, no un plazo de concurso. Ver `model.parece_sda`.
         ("sda", "INTEGER"),
+        # Datos enriquecidos de PLACSP (criterios, competencia, NIF ganador, contacto,
+        # prórrogas, jerarquía administrativa y documentos con nombre real).
+        ("peso_precio", "REAL"),
+        ("peso_tecnico", "REAL"),
+        ("peso_subjetivo", "REAL"),
+        ("num_ofertas", "INTEGER"),
+        ("oferta_mas_baja", "REAL"),
+        ("oferta_mas_alta", "REAL"),
+        ("ofertas_pyme", "INTEGER"),
+        ("adjudicatario_pyme", "INTEGER"),
+        ("nif_adjudicatario", "TEXT"),
+        ("organo_telefono", "TEXT"),
+        ("organo_email", "TEXT"),
+        ("organo_web", "TEXT"),
+        ("organo_perfil_url", "TEXT"),
+        ("prorroga_texto", "TEXT"),
+        ("prorroga_meses", "REAL"),
+        ("nivel_admin", "TEXT"),
+        ("organo_padre", "TEXT"),
+        ("dir3", "TEXT"),
+        ("documentos", "TEXT"),
+    ],
+    "avisos_cambios": [
+        ("estado", "TEXT"),
+        ("importe", "REAL"),
+        ("cierre_inminente", "TEXT"),
     ],
     "revisiones": [
         ("motivo_descarte", "TEXT"),
@@ -478,11 +527,25 @@ VERSION_SDA = "1"
 # Igual, para `estimar_fin_por_expediente`.
 VERSION_FIN_POR_EXPEDIENTE = "1"
 
+# Se sube cuando cambia la herencia de CCAA para anuncios de TED (`heredar_ccaa_ted`).
+VERSION_CCAA_TED = "1"
+
 # Los campos que se reescriben aunque la huella no cambie: están fuera de ella (ver
 # `model.CAMPOS_FUERA_DE_HUELLA`), y es lo que permite rellenarlos en lo ya guardado
 # volviendo a leer los ficheros descargados, sin reevaluar ni versionar nada.
 CAMPOS_FIN = ("fecha_formalizacion", "fecha_anuncio_adjudicacion",
               "fecha_fin_estimada", "fin_origen", "fin_base")
+
+CAMPOS_ENRIQUECIDOS = (
+    "peso_precio", "peso_tecnico", "peso_subjetivo",
+    "num_ofertas", "oferta_mas_baja", "oferta_mas_alta",
+    "ofertas_pyme", "adjudicatario_pyme",
+    "nif_adjudicatario",
+    "organo_telefono", "organo_email", "organo_web", "organo_perfil_url",
+    "prorroga_texto", "prorroga_meses",
+    "nivel_admin", "organo_padre", "dir3",
+    "documentos",
+)
 
 
 def rellenar_fin_estimado_si_toca(con: sqlite3.Connection) -> int | None:
@@ -1073,6 +1136,13 @@ def migrar(con: sqlite3.Connection) -> list[str]:
             if n:
                 aplicadas.append(f"fin estimado con la duración de su expediente ({n})")
 
+        if leer_preferencia(con, "version_ccaa_ted") != VERSION_CCAA_TED:
+            n = heredar_ccaa_ted(con)
+            escribir_preferencia(con, "version_ccaa_ted", VERSION_CCAA_TED)
+            con.commit()
+            if n:
+                aplicadas.append(f"comunidad heredada para anuncios de TED ({n})")
+
         if leer_preferencia(con, "version_snapshot") != VERSION_SNAPSHOT:
             n = recortar_snapshots(con)
             escribir_preferencia(con, "version_snapshot", VERSION_SNAPSHOT)
@@ -1095,7 +1165,7 @@ CAMPOS = (
     "importe_adjudicacion", "fecha_adjudicacion", "duracion_meses",
     "fecha_inicio_ejecucion", "fecha_fin_prevista", "clave_grupo",
     "raw", "huella", "texto_busqueda", "texto_norm", "texto_reglas_norm", "sda",
-) + CAMPOS_FIN
+) + CAMPOS_FIN + CAMPOS_ENRIQUECIDOS
 
 # Lo que hace que un cambio merezca una entrada en el historial. Antes se guardaba
 # versión con cualquier cambio de huella, y eso incluye retoques de metadatos: al
@@ -1197,17 +1267,22 @@ def guardar(con: sqlite3.Connection, lic) -> str:
         # del fin van juntos para que no se mezclen la fecha de una estimación y el origen
         # de otra.
         e = fila["fecha_fin_estimada"]
+        extra_sets = ", ".join(f"{c} = COALESCE(?, {c})" for c in CAMPOS_ENRIQUECIDOS)
+        extra_vals = [fila[c] for c in CAMPOS_ENRIQUECIDOS]
         con.execute(
-            """UPDATE licitaciones SET
+            f"""UPDATE licitaciones SET
                    fecha_formalizacion = COALESCE(?, fecha_formalizacion),
                    fecha_anuncio_adjudicacion = COALESCE(?, fecha_anuncio_adjudicacion),
                    fecha_fin_estimada = COALESCE(?, fecha_fin_estimada),
                    fin_origen = CASE WHEN ? IS NULL THEN fin_origen ELSE ? END,
                    fin_base = CASE WHEN ? IS NULL THEN fin_base ELSE ? END,
-                   sda = COALESCE(?, sda), visto_ultima_vez = ?
+                   sda = COALESCE(?, sda),
+                   {extra_sets},
+                   visto_ultima_vez = ?
              WHERE id = ?""",
             [fila["fecha_formalizacion"], fila["fecha_anuncio_adjudicacion"], e,
-             e, fila["fin_origen"], e, fila["fin_base"], fila["sda"], momento, lic_id])
+             e, fila["fin_origen"], e, fila["fin_base"], fila["sda"],
+             *extra_vals, momento, lic_id])
         return "igual"
 
     asignaciones = ", ".join(f"{c} = ?" for c in CAMPOS)
@@ -1564,6 +1639,81 @@ def propagar_sda(con) -> int:
             WHERE sda IS NULL AND clave_grupo IN (
                   SELECT clave_grupo FROM licitaciones
                    WHERE sda = 1 AND clave_grupo IS NOT NULL)""").rowcount
+
+
+def heredar_ccaa_ted(con: sqlite3.Connection) -> int:
+    """Asigna comunidad autónoma a anuncios de TED sin región usando PLACSP/Cataluña.
+
+    TED no expone un campo NUTS utilizable en su API v3, así que sus anuncios entran con
+    `ccaa = NULL`. Se resuelven en dos pasos conservadores (sin inventar nada en casos
+    ambiguos):
+
+    1. **Por expediente (`clave_grupo`):** si el anuncio de TED comparte grupo con otro de
+       PLACSP o Cataluña que sí tiene `ccaa`, hereda esa comunidad (y su `nuts`).
+    2. **Por órgano conocido:** para los que siguen sin comunidad, se busca su nombre de
+       órgano normalizado (`_organo_comparable`) entre los órganos ya vistos con `ccaa` en
+       otras fuentes. Solo se hereda cuando ese órgano aparece con una única comunidad
+       inequívoca (evitando órganos estatales multisede ambiguos).
+    """
+    # Paso 1: por expediente compartido.
+    pendientes_grupo = con.execute(
+        """SELECT t.id, t.clave_grupo
+             FROM licitaciones t
+            WHERE t.fuente = 'ted' AND t.ccaa IS NULL AND t.clave_grupo IS NOT NULL"""
+    ).fetchall()
+    cambios_grupo: list[tuple[str, str | None, int]] = []
+    cache_grupo: dict[str, tuple[str | None, str | None]] = {}
+    for f in pendientes_grupo:
+        g = f["clave_grupo"]
+        if g not in cache_grupo:
+            h = con.execute(
+                """SELECT ccaa, nuts FROM licitaciones
+                    WHERE clave_grupo = ? AND ccaa IS NOT NULL
+                    ORDER BY CASE WHEN fuente LIKE 'placsp%' THEN 0 ELSE 1 END, id DESC
+                    LIMIT 1""",
+                (g,),
+            ).fetchone()
+            cache_grupo[g] = (h["ccaa"], h["nuts"]) if h else (None, None)
+        ccaa, nuts = cache_grupo[g]
+        if ccaa:
+            cambios_grupo.append((ccaa, nuts, f["id"]))
+    if cambios_grupo:
+        con.executemany(
+            "UPDATE licitaciones SET ccaa = ?, nuts = COALESCE(nuts, ?) WHERE id = ?",
+            cambios_grupo,
+        )
+
+    # Paso 2: por órgano conocido en otras fuentes con comunidad inequívoca.
+    pendientes_organo = con.execute(
+        """SELECT id, organo FROM licitaciones
+            WHERE fuente = 'ted' AND ccaa IS NULL AND organo IS NOT NULL"""
+    ).fetchall()
+    if not pendientes_organo:
+        return len(cambios_grupo)
+
+    necesarios = {_organo_comparable(f["organo"]) for f in pendientes_organo}
+    necesarios.discard("")
+    if not necesarios:
+        return len(cambios_grupo)
+
+    por_organo: dict[str, set[str]] = {}
+    for row in con.execute(
+        """SELECT DISTINCT organo, ccaa FROM licitaciones
+            WHERE fuente != 'ted' AND ccaa IS NOT NULL AND organo IS NOT NULL"""
+    ):
+        clave = _organo_comparable(row["organo"])
+        if clave in necesarios:
+            por_organo.setdefault(clave, set()).add(row["ccaa"])
+
+    cambios_organo: list[tuple[str, int]] = []
+    for f in pendientes_organo:
+        comunidades = por_organo.get(_organo_comparable(f["organo"]))
+        if comunidades and len(comunidades) == 1:
+            cambios_organo.append((next(iter(comunidades)), f["id"]))
+
+    if cambios_organo:
+        con.executemany("UPDATE licitaciones SET ccaa = ? WHERE id = ?", cambios_organo)
+    return len(cambios_grupo) + len(cambios_organo)
 
 
 def ids_del_grupo(con, lic_id: int) -> list[int]:
