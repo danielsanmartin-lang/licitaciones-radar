@@ -152,6 +152,8 @@ class TestRecienActualizada(unittest.TestCase):
         for parche in (
             mock.patch.object(novedades, "__version__", "1.8.0"),
             mock.patch.object(novedades.actualizacion, "RAIZ", Path(self.dir.name)),
+            mock.patch.object(novedades.actualizacion, "RESPALDO",
+                              Path(self.dir.name) / "data" / "actualizacion" / "anterior"),
             mock.patch.object(novedades.actualizacion, "_resultado", return_value=None),
         ):
             parche.start()
@@ -212,6 +214,16 @@ class TestRecienActualizada(unittest.TestCase):
         anterior = Path(self.dir.name) / "radar.anterior"
         anterior.mkdir()
         (anterior / "__init__.py").write_text('"""x"""\n\n__version__ = "1.6.0"\n')
+        resultado = {"ok": True, "version_nueva": "1.8.0"}
+        with mock.patch.object(novedades.actualizacion, "_resultado",
+                               return_value=resultado):
+            self.assertEqual(novedades.recien_actualizada(self.con)["desde"], "1.6.0")
+
+    def test_aunque_el_respaldo_ya_se_haya_borrado(self):
+        """El respaldo se borra en cuanto la versión nueva arranca, antes de que la
+        pantalla pregunte: lo que queda es lo que se apuntó al borrarlo."""
+        db.escribir_preferencia(self.con, novedades.actualizacion.CLAVE_VERSION_ANTERIOR,
+                                "1.6.0")
         resultado = {"ok": True, "version_nueva": "1.8.0"}
         with mock.patch.object(novedades.actualizacion, "_resultado",
                                return_value=resultado):

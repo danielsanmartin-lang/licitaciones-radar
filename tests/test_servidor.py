@@ -100,6 +100,54 @@ class TestServidor(unittest.TestCase):
         self.assertEqual(codigo, 503)
         self.assertIn("ocupada", d["error"])
 
+    def test_base_ocupada_en_la_bandeja_no_culpa_a_la_busqueda(self):
+        """Antes salía 400 «Búsqueda no válida: database is locked»."""
+        with mock.patch.object(consultas, "bandeja",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            codigo, d = self.pedir("GET", "/api/bandeja?q=ciber")
+        self.assertEqual(codigo, 503)
+        self.assertIn("ocupada", d["error"])
+
+    def test_la_sintaxis_fts_invalida_sigue_siendo_400(self):
+        with mock.patch.object(consultas, "bandeja",
+                               side_effect=sqlite3.OperationalError('fts5: syntax error near "("')):
+            codigo, d = self.pedir("GET", "/api/bandeja?q=(")
+        self.assertEqual(codigo, 400)
+        self.assertIn("Búsqueda no válida", d["error"])
+
+    def test_un_cuerpo_demasiado_grande_se_rechaza_sin_leerlo(self):
+        codigo, d = self.pedir("POST", "/api/revision",
+                               cabeceras={"Content-Length": str(server.MAXIMO_CUERPO + 1)})
+        self.assertEqual(codigo, 413)
+        self.assertIn("demasiado grande", d["error"])
+
+    def test_un_content_length_negativo_se_rechaza(self):
+        codigo, d = self.pedir("POST", "/api/revision", cabeceras={"Content-Length": "-1"})
+        self.assertEqual(codigo, 400)
+
+    def test_los_terminos_caben_de_sobra_en_el_tope(self):
+        perfiles = [{"nombre": f"P{i}", "terminos_fuertes": [f"término {j}" for j in range(200)]}
+                    for i in range(10)]
+        self.assertLess(len(json.dumps({"perfiles": perfiles}).encode()) * 10,
+                        server.MAXIMO_CUERPO)
+        with mock.patch.object(busqueda, "en_marcha", return_value={"pid": 1}), \
+                mock.patch.object(matching, "validar_perfiles", return_value=[]), \
+                mock.patch.object(matching, "guardar_perfiles"):
+            codigo, _ = self.pedir("POST", "/api/perfiles", {"perfiles": perfiles})
+        self.assertEqual(codigo, 200)
+
+    def test_solo_limpia_el_respaldo_con_la_base_de_la_instalacion(self):
+        """Las pruebas —y quien abre otra base con `--bd`— no pueden borrar lo que el
+        actualizador apartó en la instalación de verdad."""
+        from radar import actualizacion
+        otra = Path(self.dir.name) / "otra.db"
+        with mock.patch.object(actualizacion, "limpiar_respaldo") as limpiar:
+            server.arrancar(0, otra).server_close()
+            limpiar.assert_not_called()
+            with mock.patch.object(db, "BD_POR_DEFECTO", otra):
+                server.arrancar(0, otra).server_close()
+            limpiar.assert_called_once()
+
     def test_busqueda_con_puntos_y_guiones(self):
         for q in ("S.L.", "EXP-2024/001", "ciber-seguridad", "Ayto.%20de%20X"):
             with self.subTest(q=q):

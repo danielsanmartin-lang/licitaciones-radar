@@ -601,6 +601,30 @@ _SELECT_EVAL = """SELECT id, COALESCE(texto_reglas_norm, '') AS texto, cpv,
 # de la consulta coincide con la suya. Hay un test que lo fija con EXPLAIN QUERY PLAN.
 _PENDIENTES = " WHERE huella_evaluada IS NOT huella"
 
+# La página que lee `reevaluar`: por id y con tope, para poder confirmar entre una y otra.
+_PAGINA_COMPLETA = _SELECT_EVAL + " WHERE id > ? ORDER BY id LIMIT ?"
+_PAGINA_PENDIENTES = _SELECT_EVAL + _PENDIENTES + " AND id > ? ORDER BY id LIMIT ?"
+
+
+def _paginas(con: sqlite3.Connection, completa: bool):
+    """Las fichas a evaluar, de `LOTE` en `LOTE` y en orden de id.
+
+    Por páginas y no con un único cursor abierto toda la pasada, porque se confirma tras
+    cada lote (ver `reevaluar`). Un cursor a medio leer mantiene abierta la lectura y con
+    ella la foto de la base del momento en que empezó; si mientras tanto otra conexión
+    guarda una nota, la siguiente escritura de la pasada ya no puede hacerse sobre esa foto
+    vieja y SQLite la rechaza en el acto con «database is locked», sin esperar. Leyendo
+    cada página entera antes de escribir no queda ninguna lectura abierta.
+    """
+    sql = _PAGINA_COMPLETA if completa else _PAGINA_PENDIENTES
+    ultimo = -1
+    while True:
+        filas = con.execute(sql, (ultimo, LOTE)).fetchall()
+        if not filas:
+            return
+        yield filas
+        ultimo = filas[-1]["id"]
+
 
 def huella_perfiles(perfiles: list[Perfil]) -> str:
     """Retrato de los perfiles: si cambia, lo evaluado antes ya no vale.
@@ -833,11 +857,16 @@ def reevaluar(con: sqlite3.Connection, perfiles: list[Perfil], *,
     # han cambiado de verdad, y leer la tabla dos veces costaría el doble para lo mismo.
     # Una pasada completa reescribe todas, así que de paso las deja con las reglas de
     # esta versión (ver `categorias.VERSION_CATEGORIAS`).
+    #
+    # Se reescriben lote a lote —borrar las de esas fichas y volver a escribirlas— y se
+    # confirma tras cada lote, también en la pasada completa. Antes la completa empezaba
+    # con un `DELETE FROM categorias` y no confirmaba hasta el final: ~40 s con la
+    # escritura tomada, más que los 30 s que espera cualquier otra conexión, así que
+    # guardar una nota o un triaje mientras tanto acababa en «database is locked». Así
+    # cada ficha tiene en todo momento sus temáticas viejas o las nuevas, nunca ninguna.
     from . import categorias
     temas: list[tuple[int, str]] = []
     reclasificar: list[int] = []
-    if stats["completa"]:
-        con.execute("DELETE FROM categorias")
     # Si TODO está pendiente —una base recién creada—, la pasada incremental también lo
     # clasifica todo, y hay que apuntarlo: si no, la primera carga acabaría con otra
     # pasada completa de temáticas que no cambiaría nada. En una base con historia la
@@ -848,45 +877,43 @@ def reevaluar(con: sqlite3.Connection, perfiles: list[Perfil], *,
 
     progreso.fuente("evaluando perfiles")
     progreso.fase("aplicando reglas")
-    for fila in con.execute(_SELECT_EVAL + ("" if stats["completa"] else _PENDIENTES)):
-        stats["evaluadas"] += 1
-        progreso.fichas(stats["evaluadas"])
-        cpvs = (fila["cpv"] or "").split()
-        if not stats["completa"]:
+    for pagina in _paginas(con, stats["completa"]):
+        for fila in pagina:
+            stats["evaluadas"] += 1
+            progreso.fichas(stats["evaluadas"])
+            cpvs = (fila["cpv"] or "").split()
             reclasificar.append(fila["id"])
-        temas.extend((fila["id"], c) for c in categorias.clasificar_ficha(fila["texto"], cpvs))
-        for perfil in perfiles:
-            res = evaluar(
-                perfil, fila["texto"], cpvs,
-                fila["importe_referencia"], fila["ccaa"], fila["fuente"],
-                ya_normalizado=True,
-            )
-            par = (fila["id"], perfil.nombre)
-            # Los lotes solo los publica PLACSP en una sola fila (Cataluña da una fila por
-            # lote). Lo excluido entra también: la exclusión puede venir de otro lote.
-            if ((res.casa or res.motivo.startswith("excluido"))
-                    and (fila["fuente"] or "").startswith("placsp")):
-                por_lotes.setdefault(fila["id"], []).append((perfil, res.casa))
-            if res.casa:
-                altas.append((*par, res.puntuacion, res.motivo, momento))
-                if par in existentes:
-                    stats["actualizados"] += 1
-                else:
-                    stats["creados"] += 1
-            elif par in existentes:
-                bajas.append(par)
-                stats["retirados"] += 1
-        if len(altas) >= LOTE or len(bajas) >= LOTE:
-            _volcar(con, altas, bajas)
-        if len(temas) >= LOTE:
-            categorias.borrar(con, reclasificar)
-            categorias.escribir(con, temas)
-            reclasificar.clear()
-            temas.clear()
-    _volcar(con, altas, bajas)
+            temas.extend((fila["id"], c)
+                         for c in categorias.clasificar_ficha(fila["texto"], cpvs))
+            for perfil in perfiles:
+                res = evaluar(
+                    perfil, fila["texto"], cpvs,
+                    fila["importe_referencia"], fila["ccaa"], fila["fuente"],
+                    ya_normalizado=True,
+                )
+                par = (fila["id"], perfil.nombre)
+                # Los lotes solo los publica PLACSP en una sola fila (Cataluña da una fila
+                # por lote). Lo excluido entra también: la exclusión puede venir de otro
+                # lote.
+                if ((res.casa or res.motivo.startswith("excluido"))
+                        and (fila["fuente"] or "").startswith("placsp")):
+                    por_lotes.setdefault(fila["id"], []).append((perfil, res.casa))
+                if res.casa:
+                    altas.append((*par, res.puntuacion, res.motivo, momento))
+                    if par in existentes:
+                        stats["actualizados"] += 1
+                    else:
+                        stats["creados"] += 1
+                elif par in existentes:
+                    bajas.append(par)
+                    stats["retirados"] += 1
+        _volcar(con, altas, bajas)
+        categorias.borrar(con, reclasificar)
+        categorias.escribir(con, temas)
+        reclasificar.clear()
+        temas.clear()
+        con.commit()
     _lotes_que_encajan(con, por_lotes, existentes, stats, momento)
-    categorias.borrar(con, reclasificar)
-    categorias.escribir(con, temas)
     if todo_pendiente:
         escribir_preferencia(con, categorias.CLAVE_VERSION, categorias.VERSION_CATEGORIAS)
 

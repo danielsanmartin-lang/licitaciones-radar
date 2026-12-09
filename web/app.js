@@ -4382,16 +4382,22 @@ async function cargarAjustes() {
         <label class="check"><input type="checkbox" data-campo="activo" ${p.activo ? 'checked' : ''}> activo</label>
         <span class="campo-num">importe mínimo
           <input type="number" data-campo="importe_minimo" min="0" step="1000"
-                 value="${p.importe_minimo ?? ''}" placeholder="sin mínimo"> €</span>
+                 placeholder="sin mínimo"> €</span>
       </header>
       <div class="campos">
         ${CAMPOS_TERMINOS.map(([clave, titulo, ayuda]) => `
           <div class="campo-term">
             <label><b>${titulo}</b><br>${ayuda}</label>
-            <textarea data-campo="${clave}" spellcheck="false">${(p[clave] || []).join('\n')}</textarea>
+            <textarea data-campo="${clave}" spellcheck="false"></textarea>
           </div>`).join('')}
       </div>`;
+    // Lo que escribe cada uno —y lo que llega en los términos del equipo— va por el DOM y
+    // no dentro de la plantilla: un término con «</textarea>» o «<» rompería el HTML.
     caja.querySelector('h3').textContent = p.nombre;
+    caja.querySelector('[data-campo="importe_minimo"]').value = p.importe_minimo ?? '';
+    for (const [clave] of CAMPOS_TERMINOS) {
+      caja.querySelector(`textarea[data-campo="${clave}"]`).value = (p[clave] || []).join('\n');
+    }
     cont.appendChild(caja);
   });
   $('previsualizacion').hidden = true;
@@ -5209,8 +5215,8 @@ async function abrirPanel(id) {
   // en que la vio el radar, en gris, en vez de hacerla pasar por fecha oficial.
   $('p-hist').innerHTML = (d.historial || []).map((h) =>
     `<li>${h.fecha_cambio
-        ? fmtFecha(h.fecha_cambio)
-        : `<span style="color:var(--texto-sec)">visto el ${fmtFecha(h.detectado_en)}</span>`
+        ? escaparHTML(fmtFecha(h.fecha_cambio))
+        : `<span style="color:var(--texto-sec)">visto el ${escaparHTML(fmtFecha(h.detectado_en))}</span>`
       } — ${h.estado_anterior ? `${escaparHTML(h.estado_anterior)} → ` : ''}${escaparHTML(h.estado)}` +
     `${h.adjudicatario ? ` · adjudicada a ${escaparHTML(h.adjudicatario)}` : ''}</li>`
   ).join('') || '<li>Solo se ha visto una versión.</li>';
@@ -5230,7 +5236,7 @@ const LARGO_DESCRIPCION_COPIADA = 400;
 
 function escaparHTML(texto) {
   return String(texto).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function fichaParaCopiar(d, campos, finFicha) {

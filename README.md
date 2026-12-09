@@ -807,9 +807,14 @@ buys licences at list price and awards consultancy at a 25 % discount came out a
 which helps with neither bid. This block splits it by topic (development, licences,
 consultancy, cybersecurity…), with the market's alongside, which is the question when
 pricing: «does this body squeeze harder than the rest in my line?». The same rules as
-Analítica —median, per procurement file, out with whatever is not a discount— plus one:
-out with PLACSP notices with several lots, which compare the first lot's value with the
-budget of all of them (measured: 62 % of those pairs gave over a 50 % discount).
+Analítica and the profiles —median, per procurement file, out with whatever is not a
+discount—, including the one on lots: a PLACSP notice with several lots only counts if it
+carries each lot's amount. Before 2.9.0 only the first lot's was stored, and comparing it
+with the budget of all of them invented discounts (measured: 62 % of those pairs gave
+over 50 %). With per-lot detail, if every lot was awarded the totals are compared; if
+some were left void, only the awarded ones against their own budget. What was downloaded
+before 2.9.0 lacks that detail, so its multi-lot notices stay out until that history is
+processed again.
 
 **How a contract is matched to its renewal.** The source does not say, so it is inferred:
 the same body, published at least three months later and with a similar subject (words in
@@ -980,8 +985,9 @@ And there are three things this tab does **not** do, all for the same reason:
   and you can see that three of them are the same framework agreement repeated.
 - **It does not hide what it discards.** For the award discount (how far below budget a
   contract is awarded), half the sample is unusable — the source repeated the budget
-  instead of the price, or compares one lot against the total of the whole framework —
-  and that is shown on screen with its count, not tucked away in an asterisk.
+  instead of the price, compares one lot against the total of the whole framework, or
+  has several lots without each one's amount — and that is shown on screen with its
+  count, not tucked away in an asterisk.
 
 Each block also has a minimum below which it is not drawn: a median of twelve cases
 presented as a median is worse than a gap.
@@ -1019,6 +1025,7 @@ python3 radar.py export salida.csv            # exporta a CSV
 python3 radar.py programar                    # descarga automática cada mañana
 python3 radar.py estado                       # cifras y salud de las fuentes
 python3 radar.py doctor                       # ¿está todo en su sitio?
+python3 radar.py compactar                    # devuelve al disco lo que la base ocupa sin usar
 python3 radar.py actualizar --solo-comprobar  # ¿hay una versión nueva del programa?
 python3 radar.py actualizar                   # la instala
 ```
@@ -1027,7 +1034,18 @@ python3 radar.py actualizar                   # la instala
 makes the morning download finish in seconds instead of going through all 673,755
 records in the database. If you change the search terms, it detects this and goes
 through everything anyway; and `match` always looks at everything — that is what it is
-for.
+for. That full pass commits batch by batch, so while it runs you can keep triaging and
+writing notes: it used to hold the database the whole time and whatever you saved ended
+in «la base de datos está ocupada».
+
+`compactar` is for every now and then. SQLite does not shrink the file when a record is
+rewritten, and with PLACSP's republications the unused space piles up; it also moves the
+database to 16 KB pages, which waste much less than 4 KB ones with records of more than
+a KB. Measured on a 4.18 GB database: it ends at 3.54 GB, in a couple of minutes. It needs
+twice the database's size free on disk and, while it runs, the application cannot save
+anything, so better with it closed (open, it still compacts, but without changing the
+page size). `doctor` warns when a large database has gone more than three months without
+compacting.
 
 ### Historial de versiones (Version history)
 
@@ -1075,8 +1093,12 @@ How it installs depends on which copy it is:
 
 - **Working copy** (this folder, cloned from the repository): it downloads the zip that
   GitHub generates from the tag and replaces the code — `radar/`, `web/`, `radar.py`,
-  `start.command`, `macos/` and the certificates — keeping the old version alongside as
-  `.anterior` so you can roll back. Then the server restarts and, if you are in
+  `start.command`, `macos/` and the certificates — moving the old version to
+  `data/actualizacion/anterior/` so you can roll back. That backup is deleted on its own
+  as soon as the new version starts properly (it opens the database and brings it up to
+  date); if it never started, the backup is still there to put back by hand. Up to 2.9.0
+  it was kept next to the code as `radar.anterior/`, `web.anterior/`…: 2.10.0 deletes
+  them on startup. Then the server restarts and, if you are in
   `Radar de Licitaciones.app`, the window is rebuilt with
   `herramientas/construir_app.py --forzar` and reopened. In the browser
   (`start.command`) the page reloads.

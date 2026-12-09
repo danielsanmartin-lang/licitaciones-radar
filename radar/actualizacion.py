@@ -40,6 +40,7 @@ notas de la release lo publican.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -107,6 +108,15 @@ PROGRESO = rutas.DIR_DATOS / "actualizacion-progreso.json"
 # Donde se deja preparada la app nueva de la copia empaquetada. Fuera del bundle, por
 # supuesto: es la carpeta de datos, en `~/Library/Application Support`.
 DIR_APP = rutas.DIR_DATOS / "actualizacion"
+# Lo que la copia de trabajo aparta al instalar una versión, por si hay que volver atrás.
+# Antes quedaba junto al código como `radar.anterior/`, `web.anterior/`… —una docena de
+# entradas en la raíz del proyecto, y hasta la siguiente actualización—; aquí está en
+# `data/`, que nadie versiona, y se borra en cuanto la versión nueva arranca bien
+# (`limpiar_respaldo`).
+RESPALDO = DIR_APP / "anterior"
+# Desde qué versión se actualizó, apuntado antes de borrar el respaldo: es lo que
+# «Novedades» enseña como «desde» (ver `novedades.recien_actualizada`).
+CLAVE_VERSION_ANTERIOR = "version_anterior"
 # Lo escribe el script que cambia un bundle por otro si no lo consigue (típicamente, la
 # app está en /Applications y el usuario no es administrador). Sin él, la app vieja se
 # reabriría, volvería a ver la versión nueva, volvería a intentarlo y así en bucle.
@@ -262,6 +272,74 @@ def _borrar(ruta: Path) -> None:
         ruta.unlink(missing_ok=True)
 
 
+def _apartar(origen: Path, destino: Path) -> None:
+    """Mueve `origen` a `destino` de golpe si se puede.
+
+    `rename` es atómico: o se ha movido entero o no se ha movido. Solo cuando el respaldo
+    está en otro disco —`RADAR_DATOS` apuntando a uno externo— se copia y se borra.
+    """
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        origen.rename(destino)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.move(str(origen), str(destino))
+
+
+def _version_de_init(init: Path) -> str | None:
+    try:
+        texto = init.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for linea in texto.splitlines():
+        if linea.startswith("__version__"):
+            return linea.split("=", 1)[1].strip().strip("\"'") or None
+    return None
+
+
+def version_del_respaldo() -> str | None:
+    """La versión que había antes de la última actualización, si su copia sigue en disco.
+
+    Primero el respaldo de `data/` y después el `radar.anterior/` que dejaban las versiones
+    hasta la 2.9.0.
+    """
+    return (_version_de_init(RESPALDO / "radar" / "__init__.py")
+            or _version_de_init(RAIZ / "radar.anterior" / "__init__.py"))
+
+
+def limpiar_respaldo(con) -> bool:
+    """La versión nueva ha arrancado: lo apartado al instalarla ya no hace falta.
+
+    Lo llama `server.arrancar` después de abrir la base y migrarla, que es lo que prueba
+    que el código nuevo importa y funciona contra los datos de cada uno. Si la versión
+    nueva no llegara a arrancar, el respaldo seguiría ahí para volver atrás a mano.
+
+    Antes de borrar se apunta desde qué versión se venía. Si eso no se puede escribir
+    —la base ocupada por una descarga—, no se borra nada y se intenta en el siguiente
+    arranque. También se llevan los `*.anterior` que las versiones de antes dejaban en
+    la raíz del proyecto (solo en la copia de trabajo: dentro de un `.app` no hay).
+    Devuelve si ha borrado algo.
+    """
+    from .db import escribir_preferencia
+
+    heredados = [] if rutas.empaquetada() else [
+        (RAIZ / rel).with_name((RAIZ / rel).name + ".anterior") for rel in REEMPLAZABLES]
+    heredados = [r for r in heredados if r.exists() or r.is_symlink()]
+    if not RESPALDO.exists() and not heredados:
+        return False
+    anterior = version_del_respaldo()
+    if anterior and _tupla(anterior) < _tupla(__version__):
+        escribir_preferencia(con, CLAVE_VERSION_ANTERIOR, anterior)
+        con.commit()
+    _borrar(RESPALDO)
+    for ruta in heredados:
+        _borrar(ruta)
+    log.info("Respaldo de la versión %s borrado: la %s ha arrancado bien.",
+             anterior or "anterior", __version__)
+    return True
+
+
 def _fallo_reciente(version: str) -> str | None:
     """El motivo por el que no se pudo cambiar la app por la `version`, si fue hace poco.
 
@@ -399,7 +477,7 @@ def aplicar(timeout: int = 600) -> dict:
     El orden importa: se descarga y se verifica TODO en un temporal, y solo cuando está
     comprobado se mueve a su sitio. Descomprimir encima de la carpeta viva dejaría, si
     algo falla a mitad, una instalación mezclada, que es bastante peor que una versión
-    vieja. Y lo que se sustituye se guarda como «.anterior» para poder volver atrás.
+    vieja. Y lo que se sustituye se guarda en `RESPALDO` para poder volver atrás.
 
     Va contando por dónde va con `progreso`, que es lo que pinta la pantalla de arranque
     mientras tanto: la descarga la narra `net` sola, y aquí se marcan las fases que no
@@ -468,6 +546,9 @@ def aplicar(timeout: int = 600) -> dict:
             )}
 
         progreso.fase("sustituyendo")
+        # El respaldo de una actualización anterior que no llegó a arrancar se descarta:
+        # lo que se aparta ahora es lo que está instalado, que es lo que funciona.
+        _borrar(RESPALDO)
         cambiados, hechos = [], []
         try:
             for rel in REEMPLAZABLES:
@@ -475,10 +556,9 @@ def aplicar(timeout: int = 600) -> dict:
                 if not nuevo.exists():
                     continue
                 actual = RAIZ / rel
-                anterior = actual.with_name(actual.name + ".anterior")
-                _borrar(anterior)
+                anterior = RESPALDO / rel
                 if actual.exists():
-                    actual.rename(anterior)
+                    _apartar(actual, anterior)
                 # Se anota ANTES de mover, no después: si el movimiento falla, este es
                 # precisamente el que hay que devolver a su sitio, y anotándolo después
                 # se quedaba fuera del deshacer con la carpeta ya renombrada. Resultado:
@@ -495,7 +575,7 @@ def aplicar(timeout: int = 600) -> dict:
             for actual, anterior in reversed(hechos):
                 _borrar(actual)
                 if anterior.exists():
-                    anterior.rename(actual)
+                    _apartar(anterior, actual)
             return {"ok": False, "mensaje":
                     f"Falló al sustituir «{rel}»: {exc}. Se ha dejado como estaba."}
 

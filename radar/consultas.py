@@ -3401,9 +3401,10 @@ def _bloque_baja(con, ambito, desde, hasta) -> dict:
 
     Y casi la mitad de la muestra no sirve, así que se dice: 346 expedientes repiten el
     presupuesto como precio de adjudicación —la fuente no publicó la cifra— y 262 comparan
-    escalas distintas (un lote contra el total, una anualidad contra tres años).
+    escalas distintas (un lote contra el total, una anualidad contra tres años). Los de
+    varios lotes sin el detalle de cada uno se apartan antes (ver `_par_de_baja`).
     """
-    filas = _filas_baja(con, ambito, desde, hasta)
+    filas, por_lotes = _filas_baja_y_descartes(con, ambito, desde, hasta)
     bajas, repetido, escalas, sobrecoste = _clasificar_bajas(
         (f["pres"], f["adj"]) for f in filas)
 
@@ -3412,7 +3413,7 @@ def _bloque_baja(con, ambito, desde, hasta) -> dict:
         return round(v, 1) if v is not None else None
 
     return {
-        "con_ambos_importes": len(filas),
+        "con_ambos_importes": len(filas) + por_lotes,
         "comparables": len(bajas),
         "mediana": pct(_mediana(bajas)),
         "p25": pct(_percentil(bajas, 25)),
@@ -3423,6 +3424,7 @@ def _bloque_baja(con, ambito, desde, hasta) -> dict:
              "expedientes": repetido},
             {"motivo": f"escalas no comparables (baja mayor del "
                        f"{BAJA_MAXIMA_CREIBLE:.0f}%)", "expedientes": escalas},
+            {"motivo": "varios lotes sin el importe de cada uno", "expedientes": por_lotes},
             {"motivo": "adjudicado por encima del presupuesto", "expedientes": sobrecoste},
         ],
         "suficiente": len(bajas) >= MINIMO_COMPARABLES_BAJA,
@@ -3431,19 +3433,94 @@ def _bloque_baja(con, ambito, desde, hasta) -> dict:
 
 
 def _filas_baja(con, ambito, desde, hasta) -> list:
-    """Cada expediente con presupuesto y adjudicación, los dos del MISMO anuncio: el de la
-    adjudicación más reciente (ver `_bloque_baja`)."""
+    """Cada expediente con un par (presupuesto, adjudicación) comparable, los dos del MISMO
+    anuncio: el de la adjudicación más reciente (ver `_bloque_baja`). Los de varios lotes
+    sin el detalle de cada uno no están (ver `_par_de_baja`)."""
+    return _filas_baja_y_descartes(con, ambito, desde, hasta)[0]
+
+
+def _filas_baja_y_descartes(con, ambito, desde, hasta) -> tuple[list, int]:
+    """`_filas_baja` y cuántos expedientes con los dos importes se han apartado por los
+    lotes, que la Analítica enseña junto a los demás motivos."""
     entrada, params = _entrada_expedientes(ambito)
     filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
-    return con.execute(
-        "SELECT g, pres, adj FROM ("
+    filas, por_lotes = [], 0
+    for f in con.execute(
+        "SELECT g, pres, adj, raw_lotes FROM ("
         f"  SELECT {_GRUPO} AS g, l.importe_sin_iva AS pres, l.importe_adjudicacion AS adj,"
+        f"         {_RAW_SI_LOTES} AS raw_lotes,"
         f"         ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
         "                             ORDER BY l.fecha_adjudicacion DESC, l.id DESC) AS rn"
         f"  {entrada}{filtro}"
         "    AND l.importe_sin_iva > 0 AND l.importe_adjudicacion > 0"
         ") WHERE rn = 1", params + p_rango
-    ).fetchall()
+    ):
+        par = _par_de_baja(f["pres"], f["adj"], f["raw_lotes"])
+        if par is None:
+            por_lotes += 1
+        else:
+            filas.append({"g": f["g"], "pres": par[0], "adj": par[1]})
+    return filas, por_lotes
+
+
+# `raw` solo de los anuncios con varios lotes, que son los únicos que lo necesitan para la
+# baja (ver `_par_de_baja`): en los demás sería leer y devolver un JSON para nada.
+_RAW_SI_LOTES = ("CASE WHEN COALESCE(json_array_length(l.raw, '$.lotes'), 0) > 1"
+                 " THEN l.raw END")
+
+
+def _importe_lote(valor) -> float | None:
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def _par_de_baja(pres, adj, raw_lotes) -> tuple | None:
+    """El par (presupuesto, adjudicación) con el que se mide la baja, o None si no lo hay.
+
+    Con un solo lote —y en TED y Cataluña, que publican una fila por lote— es el de la
+    fila. Con varios lotes de PLACSP, antes de la 2.9.0 la fila guardaba el ganador y el
+    importe del PRIMER lote, que se comparaba con el presupuesto de todos: medido sobre
+    la base, el 62 % de esos pares daba más de un 50 % de baja, y los que no, una baja
+    inflada que sí pasaba el filtro. Desde la 2.9.0 se guarda el resultado de cada lote
+    (`raw.adjudicaciones`) y se usa:
+
+    - todos los lotes adjudicados: lo adjudicado en total contra el presupuesto total;
+    - alguno desierto: solo los adjudicados, contra la suma de SUS presupuestos, si todos
+      lo publican;
+    - sin ese detalle (lo descargado antes) o sin el presupuesto de algún lote adjudicado:
+      no se cuenta.
+
+    Del importe de cada lote, el mayor publicado, como `placsp.resumir_adjudicaciones`:
+    un acuerdo marco con varias empresas en el mismo lote repite su importe en cada una.
+
+    Es la regla de la Analítica, de las fichas y de `bajas.py`: si un día cambia, cambia
+    en los tres sitios a la vez.
+    """
+    if not raw_lotes:
+        return pres, adj
+    try:
+        raw = json.loads(raw_lotes)
+    except (TypeError, ValueError):
+        return None
+    lotes = raw.get("lotes") or []
+    resultados = raw.get("adjudicaciones") or []
+    adjudicado: dict = {}
+    for r in resultados:
+        importe = _importe_lote(r.get("importe"))
+        if (r.get("lote") is not None and importe is not None
+                and (r.get("adjudicatario") or "").strip()):
+            adjudicado[r["lote"]] = max(adjudicado.get(r["lote"], 0.0), importe)
+    if not lotes or not adjudicado:
+        return None
+    presupuestos = {lote.get("lote"): _importe_lote(lote.get("importe")) for lote in lotes}
+    if set(presupuestos) <= set(adjudicado):
+        return pres, sum(adjudicado.values())
+    if all(presupuestos.get(lote) for lote in adjudicado):
+        return sum(presupuestos[lote] for lote in adjudicado), sum(adjudicado.values())
+    return None
 
 
 def _baja_de(pres, adj) -> tuple:
@@ -4573,6 +4650,7 @@ def _anuncios_del_ambito(con, ambito: Ambito | None, condicion: str = "",
         " l.organo_telefono, l.organo_email, l.organo_web, l.organo_perfil_url,"
         " l.prorroga_texto, l.prorroga_meses,"
         " l.nivel_admin, l.organo_padre, l.dir3,"
+        f" {_RAW_SI_LOTES} AS raw_lotes,"
         f" CASE WHEN {viva} THEN 1 ELSE 0 END AS viva"
         f"{entrada}{condicion}",
         [*p_viva, *p_entrada, *params],
@@ -4613,7 +4691,8 @@ def _por_expediente(filas) -> list[dict]:
             "plazo": (primero["fecha_publicacion"], primero["fecha_limite_presentacion"])
                      if primero["fecha_publicacion"] and primero["fecha_limite_presentacion"]
                      else None,
-            "baja": (par["importe_sin_iva"], par["importe_adjudicacion"]) if par else None,
+            "baja": _par_de_baja(par["importe_sin_iva"], par["importe_adjudicacion"],
+                                 par["raw_lotes"]) if par else None,
             "adjudicados": [f for f in anuncios if f["adjudicatario"]],
             "anuncios_filas": anuncios,
         })

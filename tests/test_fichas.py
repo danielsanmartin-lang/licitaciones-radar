@@ -82,6 +82,15 @@ class TestOrganismo(Base):
         self.assertEqual(f["nifs"], ["P0501900E"])
         self.assertEqual(sum(m["expedientes"] for m in f["meses"]), 4)
 
+    def test_varios_lotes_sin_el_importe_de_cada_uno_no_cuentan_en_la_baja(self):
+        """La misma regla que la Analítica: el primer lote contra el total no es una baja."""
+        self.alta("multilote", publicada=-80, importe_sin_iva=1_000_000.0,
+                  importe_adjudicacion=700_000.0, adjudicatario="Lote Uno SL",
+                  fecha_adjudicacion=dia(-70), raw={"lotes": [{"lote": "1"}, {"lote": "2"}]})
+        consultas._MEMO_FICHAS.clear()
+        c = consultas.ficha_organismo(self.con, ORGANO)["cifras"]
+        self.assertEqual((c["baja_mediana"], c["baja_comparables"]), (15.0, 2))
+
     def test_lo_abierto_aparte_y_con_formato_de_tarjeta(self):
         f = consultas.ficha_organismo(self.con, ORGANO)
         self.assertEqual([it["id"] for it in f["abiertos"]], [self.abierto])

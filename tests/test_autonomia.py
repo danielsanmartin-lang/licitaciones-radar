@@ -24,7 +24,7 @@ STDLIB_PERMITIDA = {
     "ssl", "sys", "tempfile", "threading", "time", "typing", "unicodedata",
     "unittest", "urllib", "webbrowser", "xml", "zipfile", "collections",
     "functools", "itertools", "shutil", "textwrap", "plistlib", "subprocess",
-    "getpass", "signal", "importlib", "math", "contextlib",
+    "getpass", "signal", "importlib", "math", "contextlib", "errno",
     # Solo en las pruebas: la base variada de `test_desglose`, con semilla fija.
     "random",
 }

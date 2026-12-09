@@ -325,10 +325,45 @@ class TestBajaDeAdjudicacion(Base):
         self.assertEqual(d["con_ambos_importes"], 0)
         self.assertIsNone(d["mediana"])
 
+    def test_varios_lotes_sin_el_importe_de_cada_uno_se_apartan_y_se_dice(self):
+        """El primer lote contra el presupuesto de todos: 400.000 de 1.000.000 parece una
+        baja del 60 % y se iría a «escalas», pero con 700.000 de un millón sería un 30 %
+        que sí entraría en la mediana, inventado."""
+        self._adjudicada("viejo", 1_000_000, 700_000,
+                         raw={"lotes": [{"lote": "1"}, {"lote": "2"}]})
+        self._adjudicada("bueno", 100_000, 90_000)
+        d = consultas.analitica(self.con)["baja"]
+        self.assertEqual((d["comparables"], d["mediana"]), (1, 10.0))
+        lotes = next(e for e in d["excluidos"] if "lotes" in e["motivo"])
+        self.assertEqual(lotes["expedientes"], 1)
+        self.assertEqual(d["con_ambos_importes"], 2)
+
+    def test_varios_lotes_con_el_importe_de_cada_uno_si_cuentan(self):
+        self._adjudicada("nuevo", 1_000_000, 800_000, raw={
+            "lotes": [{"lote": "1"}, {"lote": "2"}],
+            "adjudicaciones": [{"lote": "1", "adjudicatario": "A", "importe": "500000"},
+                               {"lote": "2", "adjudicatario": "B", "importe": "300000"}]})
+        d = consultas.analitica(self.con)["baja"]
+        self.assertEqual((d["comparables"], d["mediana"]), (1, 20.0))
+
+    def test_el_desglose_reparte_la_misma_baja(self):
+        """La barra de la Analítica y su desglose leen `_filas_baja`: la baja del desglose
+        es la del par ya corregido por lotes, no la de la fila."""
+        self._adjudicada("viejo", 1_000_000, 700_000,
+                         raw={"lotes": [{"lote": "1"}, {"lote": "2"}]})
+        self._adjudicada("desierto", 1_000_000, 300_000, raw={
+            "lotes": [{"lote": "1", "importe": 400_000}, {"lote": "2", "importe": 600_000}],
+            "adjudicaciones": [{"lote": "1", "adjudicatario": "A", "importe": "300000"},
+                               {"lote": "2", "adjudicatario": None, "importe": None}]})
+        filas = consultas._filas_baja(self.con, consultas.Ambito(), None, None)
+        self.assertEqual([(f["pres"], f["adj"]) for f in filas], [(400_000, 300_000)])
+
     def test_los_excluidos_cuadran_con_los_que_tienen_ambos_importes(self):
         self._adjudicada("repetido", 100_000, 100_000)
         self._adjudicada("escalas", 1_000_000, 10_000)
         self._adjudicada("sobrecoste", 100_000, 110_000)
+        self._adjudicada("lotes", 1_000_000, 700_000,
+                         raw={"lotes": [{"lote": "1"}, {"lote": "2"}]})
         self._adjudicada("bueno", 100_000, 90_000)
         d = consultas.analitica(self.con)["baja"]
         self.assertEqual(

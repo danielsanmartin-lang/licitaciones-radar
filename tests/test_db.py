@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from radar import db
 from radar.model import Licitacion
@@ -779,6 +780,54 @@ class TestFusionTedSinPlazo(unittest.TestCase):
                     FROM licitaciones l WHERE l.id_externo IN ('P9', 'PIN9')) WHERE rn = 1"""
         ).fetchone()["id_externo"]
         self.assertEqual(cara, "P9", "el previo es más reciente, pero no da la cara")
+
+
+
+class TestCompactar(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.ruta = Path(self.dir.name) / "t.db"
+        self.con = db.conectar(self.ruta)
+        self.addCleanup(self.con.close)
+        for i in range(300):
+            db.guardar(self.con, lic(id_externo=f"X{i}", objeto="Servicio " + "x" * 2000))
+        self.con.commit()
+        self.con.execute("DELETE FROM licitaciones WHERE id % 3 <> 0")
+        self.con.commit()
+
+    def test_devuelve_al_disco_lo_que_no_se_usa_y_lo_apunta(self):
+        r = db.compactar(self.con, self.ruta)
+        self.assertLess(r["despues"], r["antes"])
+        self.assertEqual(r["despues"], db.tamano_en_disco(self.con))
+        self.assertIsNotNone(db.leer_preferencia(self.con, db.CLAVE_ULTIMA_COMPACTACION))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM licitaciones").fetchone()[0], 100)
+        wal = self.ruta.with_name(self.ruta.name + "-wal")
+        self.assertEqual(wal.stat().st_size if wal.exists() else 0, 0,
+                         "el -wal se vacía al terminar")
+        self.assertEqual(r["pagina"], db.PAGINA_COMPACTADA)
+        self.assertEqual(self.con.execute("PRAGMA page_size").fetchone()[0],
+                         db.PAGINA_COMPACTADA)
+        self.assertEqual(self.con.execute("PRAGMA journal_mode").fetchone()[0], "wal",
+                         "sale de WAL para cambiar la página y vuelve")
+
+    def test_con_la_aplicacion_abierta_compacta_sin_cambiar_la_pagina(self):
+        otra = db.abrir(self.ruta)
+        self.addCleanup(otra.close)
+        otra.execute("SELECT COUNT(*) FROM licitaciones").fetchone()
+        r = db.compactar(self.con, self.ruta)
+        self.assertLess(r["despues"], r["antes"])
+        self.assertEqual(r["pagina"], 4096)
+        self.assertEqual(self.con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_sin_espacio_no_empieza(self):
+        antes = db.tamano_en_disco(self.con)
+        uso = mock.Mock(free=antes)  # la mitad de lo que necesita
+        with mock.patch.object(db.shutil, "disk_usage", return_value=uso):
+            with self.assertRaises(db.SinEspacioParaCompactar):
+                db.compactar(self.con, self.ruta)
+        self.assertEqual(db.tamano_en_disco(self.con), antes)
+        self.assertIsNone(db.leer_preferencia(self.con, db.CLAVE_ULTIMA_COMPACTACION))
 
 
 if __name__ == "__main__":
