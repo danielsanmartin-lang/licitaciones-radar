@@ -309,10 +309,21 @@ a que pulses **Continuar**.
   licitaciones» (Ciberseguridad, Cloud…). Cuenta expedientes, no anuncios: el anuncio de
   TED que se suma a un expediente que ya tenías no es una licitación nueva.
 - **La versión**, y si es la última publicada en GitHub.
-- Si alguna fuente ha fallado o se ha cortado, también lo dice.
+- Si alguna fuente ha fallado o se ha cortado, también lo dice, con el motivo en
+  palabras («la plataforma no responde», «sin conexión»…). Un fin de semana o un festivo
+  sin nada publicado no es un fallo y no se avisa.
+- Si una fuente **lleva días sin publicar nada** (el feed de PLACSP o los datos de
+  Cataluña), lo dice como «fuente parada»: es la fuente la que no publica, no la
+  aplicación, y lo que publique se traerá en cuanto vuelva.
 
 **Los avisos al entrar.** Después del resumen, si hay algo que contar, sale una ventana
-que se quita con **OK**:
+que se quita con **OK** (pulsar un aviso hace lo mismo y abre su ficha):
+
+- **Cambios en lo que sigues** o en lo que te has presentado: **plazo ampliado o
+  adelantado**, **documentos nuevos** en los pliegos, **rectificación** publicada en TED
+  o **anulación**. Se compara con lo que había la última vez que se enseñó (o cuando lo
+  empezaste a seguir), así que cada cambio se avisa una vez. Un cambio que solo mueve la
+  hora del fin de plazo no se avisa.
 
 - **Adjudicaciones** de lo que sigues o en lo que te has presentado: quién lo ha ganado y
   por cuánto. Se avisa una vez por expediente, y otra vez si cambia el adjudicatario (una
