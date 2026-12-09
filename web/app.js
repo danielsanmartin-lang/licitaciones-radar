@@ -136,7 +136,8 @@ function filtros() {
 const MAS_FILTROS = [
   ['organo', 'f-organo'], ['empresa', 'f-empresa'], ['cpv', 'f-cpv'],
   ['procedimiento', 'f-procedimiento'], ['importe_max', 'f-importe-max'],
-  ['fuente', 'f-fuente'], ['publicada_desde', 'f-desde'], ['publicada_hasta', 'f-hasta'],
+  ['fuente', 'f-fuente'], ['nivel_admin', 'f-nivel-admin'],
+  ['publicada_desde', 'f-desde'], ['publicada_hasta', 'f-hasta'],
   ['sda', 'f-sda'],
 ];
 
@@ -154,7 +155,8 @@ function ponerMasFiltros(valores = {}) {
 // Cuántos hay puestos. Las dos fechas son un solo filtro.
 function cuantosMasFiltros() {
   const v = valoresMasFiltros();
-  const sueltos = ['organo', 'empresa', 'cpv', 'procedimiento', 'importe_max', 'fuente', 'sda']
+  const sueltos = ['organo', 'empresa', 'cpv', 'procedimiento', 'importe_max', 'fuente',
+                   'nivel_admin', 'sda']
     .filter((k) => v[k]).length;
   return sueltos + (v.publicada_desde || v.publicada_hasta ? 1 : 0);
 }
@@ -192,6 +194,7 @@ async function cargarOpcionesBandeja() {
   llenarSelect($('f-cpv'), conCifra(d.cpv));
   llenarSelect($('f-procedimiento'), conCifra(d.procedimientos));
   llenarSelect($('f-fuente'), conCifra(d.fuentes));
+  llenarSelect($('f-nivel-admin'), conCifra(d.niveles_admin || []));
   // Las sugerencias van sin cifra: el filtro busca dentro del nombre y puede traer más
   // (los lotes que una empresa ganó junto a otras), así que un número aquí no cuadraría.
   for (const [id, lista] of [['f-organos', d.organos], ['f-empresas', d.empresas]]) {
@@ -217,6 +220,7 @@ function describirMasFiltros() {
   if (v.procedimiento) partes.push(`procedimiento ${v.procedimiento.toLowerCase()}`);
   if (v.importe_max) partes.push(`hasta ${eur.format(Number(v.importe_max))}`);
   if (v.fuente) partes.push(`fuente ${textoOpcion('f-fuente')}`);
+  if (v.nivel_admin) partes.push(textoOpcion('f-nivel-admin'));
   if (v.sda) partes.push(v.sda === 'vigentes' ? 'solo SDA vigentes' : 'sin SDA');
   if (v.publicada_desde && v.publicada_hasta) {
     partes.push(`publicadas del ${fmtFecha(v.publicada_desde)} al ${fmtFecha(v.publicada_hasta)}`);
@@ -683,6 +687,107 @@ function explicacionLlegoCerrada(it) {
   return { etiqueta, corto, largo: `${largo} ${cierre}` };
 }
 
+// --- Resaltado de coincidencias --------------------------------------------
+//
+// Subraya en el texto los términos que dispararon el perfil (del campo `motivo`) y los
+// de la búsqueda libre activa, sin distinguir tildes ni mayúsculas. Construye nodos DOM
+// (`Text` + `<mark class="resaltado">`), nunca HTML interpolado.
+
+function _sinTildes(s) {
+  return (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function terminosParaResaltar(motivo, consulta = '') {
+  const terminos = new Set();
+  if (motivo) {
+    const m = String(motivo).matchAll(/"([^"]{2,})"/g);
+    for (const [, t] of m) {
+      const limpio = t.trim();
+      if (limpio.length >= 2) terminos.add(limpio);
+    }
+  }
+  if (consulta) {
+    const tokens = String(consulta).match(/-?"[^"]*"|\S+/g) || [];
+    for (const tok of tokens) {
+      if (tok === 'OR' || tok === 'AND' || tok === 'NOT' || tok.startsWith('-')) continue;
+      const limpio = tok.replace(/^"+|"+$/g, '').trim();
+      if (limpio.length >= 2) terminos.add(limpio);
+    }
+  }
+  return [...terminos].sort((a, b) => b.length - a.length);
+}
+
+function pintarTextoResaltado(el, texto, terminos) {
+  el.textContent = '';
+  if (!texto) return;
+  if (!terminos || !terminos.length) {
+    el.textContent = texto;
+    return;
+  }
+  // Mapeo posición en texto normalizado -> índice en texto original, para respetar tildes.
+  const chars = [...texto];
+  let norm = '';
+  const mapa = [];
+  for (let i = 0; i < chars.length; i++) {
+    const n = chars[i].normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (let k = 0; k < n.length; k++) mapa.push(i);
+    norm += n;
+  }
+  const rangos = [];
+  for (const raw of terminos) {
+    const aguja = _sinTildes(raw);
+    if (!aguja) continue;
+    let desde = 0;
+    while (desde < norm.length) {
+      const idx = norm.indexOf(aguja, desde);
+      if (idx === -1) break;
+      // Ancla a inicio de palabra (como `matching.patron`) para no resaltar dentro de otra.
+      if (idx === 0 || !/[a-z0-9]/.test(norm[idx - 1])) {
+        const ini = mapa[idx];
+        const fin = mapa[idx + aguja.length - 1] + 1;
+        rangos.push([ini, fin]);
+      }
+      desde = idx + aguja.length;
+    }
+  }
+  if (!rangos.length) {
+    el.textContent = texto;
+    return;
+  }
+  rangos.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const unidos = [];
+  for (const [ini, fin] of rangos) {
+    if (!unidos.length || ini > unidos[unidos.length - 1][1]) unidos.push([ini, fin]);
+    else if (fin > unidos[unidos.length - 1][1]) unidos[unidos.length - 1][1] = fin;
+  }
+  let pos = 0;
+  for (const [ini, fin] of unidos) {
+    if (ini > pos) el.appendChild(document.createTextNode(chars.slice(pos, ini).join('')));
+    const mark = document.createElement('mark');
+    mark.className = 'resaltado';
+    mark.textContent = chars.slice(ini, fin).join('');
+    el.appendChild(mark);
+    pos = fin;
+  }
+  if (pos < chars.length) el.appendChild(document.createTextNode(chars.slice(pos).join('')));
+}
+
+function resumenCriterios(it) {
+  if (it.peso_precio === null || it.peso_precio === undefined) return null;
+  const pp = Math.round(it.peso_precio);
+  const pt = it.peso_tecnico !== null && it.peso_tecnico !== undefined
+    ? Math.round(it.peso_tecnico) : Math.max(0, 100 - pp);
+  if (pp >= 95) return { texto: '100 % precio', clase: 'criterios-precio', soloPrecio: true };
+  if (pp <= 5 && pt > 0) return { texto: `${pt} % técnico`, clase: 'criterios', soloPrecio: false };
+  return { texto: `Precio ${pp} % · Técnico ${pt} %`, clase: 'criterios', soloPrecio: false };
+}
+
+function consultaActivaVista() {
+  if (vistaActual === 'bandeja') return $('q').value.trim();
+  if (vistaActual === 'otras') return $('otras-q').value.trim();
+  return '';
+}
+
 function tarjeta(it) {
   const d = it.dias_restantes;
   const cerrada = explicacionLlegoCerrada(it);
@@ -701,7 +806,8 @@ function tarjeta(it) {
     <div class="derecha"></div>
     <div class="meta"></div>`;
 
-  el.querySelector('h3').textContent = it.objeto || '(sin objeto)';
+  const terminos = terminosParaResaltar(it.motivo, consultaActivaVista());
+  pintarTextoResaltado(el.querySelector('h3'), it.objeto || '(sin objeto)', terminos);
   const organo = el.querySelector('.organo');
   if (it.organo) {
     organo.appendChild(icono('ico-organo'));
@@ -821,6 +927,29 @@ function tarjeta(it) {
   if (it.adjudicatario) {
     meta.appendChild(pildora(`ganó ${it.adjudicatario.slice(0, 38)}`, { clase: 'incumbente' }));
   }
+  const crit = resumenCriterios(it);
+  if (crit) {
+    const sub = it.peso_subjetivo > 0 ? ` (${Math.round(it.peso_subjetivo)} % juicio de valor)` : '';
+    meta.appendChild(pildora(crit.texto, {
+      clase: crit.clase,
+      titulo: `Criterios de adjudicación: ${crit.texto}${sub}`,
+    }));
+  }
+  if (it.num_ofertas !== null && it.num_ofertas !== undefined && it.num_ofertas > 0) {
+    meta.appendChild(pildora(
+      it.num_ofertas === 1 ? '1 oferta' : `${it.num_ofertas} ofertas`,
+      { clase: it.num_ofertas === 1 ? 'ofertas-baja' : 'ofertas',
+        titulo: it.num_ofertas === 1
+          ? 'Adjudicada con una sola oferta presentada'
+          : `${it.num_ofertas} ofertas presentadas` },
+    ));
+  }
+  if (it.prorroga_texto) {
+    const pTxt = it.prorroga_meses
+      ? `prórroga hasta ${Math.round(it.prorroga_meses)} m`
+      : 'con prórroga';
+    meta.appendChild(pildora(pTxt, { clase: 'prorroga', titulo: `Prórroga: ${it.prorroga_texto}` }));
+  }
   // El enlace entre una consulta previa y el pliego que sale de ella (ver
   // `radar/enlaces.py`). En la consulta, si ya se ha licitado; en el pliego, que hubo
   // consulta antes: el órgano habló con el mercado, y alguien pudo influir en lo que pide.
@@ -838,6 +967,7 @@ function tarjeta(it) {
     meta.appendChild(pildora(`${it.anuncios} anuncios`, { clase: 'anuncios' }));
   }
   if (it.ccaa) meta.appendChild(pildora(it.ccaa));
+  if (it.nivel_admin) meta.appendChild(pildora(it.nivel_admin));
   if (it.procedimiento) meta.appendChild(pildora(it.procedimiento));
   meta.appendChild(pildora(it.fuente));
   if (it.estado_revision !== 'nuevo') meta.appendChild(pildora(it.estado_revision));
@@ -929,7 +1059,9 @@ async function cargarLista(reset = true) {
   }
   offset += d.items.length;
   $('mas').hidden = offset >= d.total;
-  $('exportar').href = '/api/export.csv?' + query();
+  const qs = query();
+  $('exportar').href = '/api/export.csv?' + qs;
+  $('exportar-excel').href = '/api/bandeja.xlsx?' + qs;
 }
 
 // --- Otras licitaciones ----------------------------------------------------
@@ -1466,6 +1598,12 @@ function itemAviso(que, quien, linea, clase = 'gano', id = null) {
 function textoCambios(cambios) {
   return cambios.map((c) => {
     if (c.tipo === 'anulada') return 'Anulada o desistida';
+    if (c.tipo === 'resuelta') return 'Declarada desierta o resuelta';
+    if (c.tipo === 'cierre_inminente') {
+      if (c.dias === 0) return 'Cierra hoy';
+      if (c.dias === 1) return 'Cierra mañana';
+      return `Cierra en ${c.dias} días (${fmtFecha(c.ahora)})`;
+    }
     if (c.tipo === 'plazo_ampliado') {
       return `Plazo ampliado: del ${fmtFecha(c.antes)} al ${fmtFecha(c.ahora)}`;
     }
@@ -1473,6 +1611,10 @@ function textoCambios(cambios) {
       return `Plazo adelantado: del ${fmtFecha(c.antes)} al ${fmtFecha(c.ahora)}`;
     }
     if (c.tipo === 'plazo_publicado') return `Ya tiene fin de plazo: ${fmtFecha(c.ahora)}`;
+    if (c.tipo === 'evaluacion') return 'Ha pasado a fase de evaluación';
+    if (c.tipo === 'importe_cambiado') {
+      return `Importe modificado: de ${fmtImporte(c.antes)} a ${fmtImporte(c.ahora)}`;
+    }
     if (c.tipo === 'documentos') {
       return c.n === 1 ? 'Un documento nuevo en los pliegos'
         : `${c.n} documentos nuevos en los pliegos`;
@@ -2801,6 +2943,21 @@ function tarjetaProspecto(it, tipo) {
   if (it.duracion_meses && !explicacionFin(it)) {
     meta.appendChild(pildora(`contrato de ${Math.round(it.duracion_meses)} meses`));
   }
+  if (it.prorroga_texto) {
+    const pTxt = it.prorroga_meses
+      ? `prórroga hasta ${Math.round(it.prorroga_meses)} m`
+      : 'prórroga prevista';
+    meta.appendChild(pildora(pTxt, { clase: 'prorroga', titulo: `Prórroga: ${it.prorroga_texto}` }));
+  }
+  if (it.num_ofertas !== null && it.num_ofertas !== undefined && it.num_ofertas > 0) {
+    meta.appendChild(pildora(
+      it.num_ofertas === 1 ? '1 oferta · baja competencia' : `${it.num_ofertas} ofertas`,
+      { clase: it.num_ofertas === 1 ? 'ofertas-baja' : 'ofertas',
+        titulo: it.num_ofertas === 1
+          ? 'Se adjudicó con una sola oferta presentada'
+          : `Se presentaron ${it.num_ofertas} ofertas` },
+    ));
+  }
   for (const perfil of (it.perfil || '').split(',').filter(Boolean)) {
     meta.appendChild(pildora(perfil, { clase: 'perfil' }));
   }
@@ -2976,6 +3133,9 @@ async function cargarAdjudicatarios() {
   const cont = $('lista-adjudicatarios');
   $('adjudicatarios-contador').textContent = '';
   const q = $('adjudicatarios-q').value.trim();
+  const pExp = ponerAmbito(new URLSearchParams(), ambitoAdjudicatarios);
+  if (q) pExp.set('q', q);
+  $('adjudicatarios-exportar').href = '/api/adjudicatarios.xlsx?' + pExp;
   let d;
   try {
     const p = ponerAmbito(new URLSearchParams({ limite: 30 }), ambitoAdjudicatarios);
@@ -3200,6 +3360,7 @@ async function cargarOrganismos() {
     const p = ponerAmbito(new URLSearchParams(), ambitoOrganismos);
     const q = $('organismos-q').value.trim();
     if (q) p.set('q', q);
+    $('organismos-exportar').href = '/api/organismos.xlsx?' + p;
     d = await pedirJSON('/api/organismos?' + p);
   } catch {
     if (carga.terminar()) cont.appendChild(crear('p', 'vacio', 'No se pudieron cargar.'));
@@ -3222,8 +3383,12 @@ async function cargarOrganismos() {
     el.appendChild(botonEstrella('organismo', o.organo, o.favorito));
     const izq = crear('div');
     izq.appendChild(crear('h3', '', o.organo));
-    izq.appendChild(crear('div', 'organo', o.ultimo
-      ? `último expediente: ${fmtFecha(o.ultimo)}` : ''));
+    const subOrg = [
+      o.nivel_admin,
+      o.organo_padre && o.organo_padre !== o.organo ? o.organo_padre : '',
+      o.ultimo ? `último expediente: ${fmtFecha(o.ultimo)}` : '',
+    ].filter(Boolean).join(' · ');
+    izq.appendChild(crear('div', 'organo', subOrg));
     el.appendChild(izq);
     const cifras = crear('div', 'cifras');
     for (const [n, t] of [[o.expedientes, 'expedientes'], [o.abiertos, 'abiertos'],
@@ -3691,8 +3856,77 @@ function bloqueComoCompra(d, ambito) {
   return el;
 }
 
+function bloqueContactoOrganismo(d) {
+  const c = d.contacto || {};
+  const tiene = c.telefono || c.email || c.web || c.perfil_url || c.organo_padre || c.nivel_admin || c.dir3;
+  if (!tiene) return null;
+  const el = bloqueAnalitica('Contacto y entidad', 'Datos directos de contacto y ubicación administrativa.');
+  const lista = crear('div', 'contacto-organo');
+  const fila = (etiqueta, nodo) => {
+    const p = crear('div', 'contacto-fila');
+    p.appendChild(crear('span', 'contacto-etiqueta', etiqueta));
+    p.appendChild(nodo);
+    lista.appendChild(p);
+  };
+  if (c.nivel_admin) fila('Administración', crear('span', '', c.nivel_admin));
+  if (c.organo_padre) fila('Entidad matriz', crear('span', '', c.organo_padre));
+  if (c.dir3) fila('DIR3', crear('span', '', c.dir3));
+  if (c.telefono) {
+    const a = document.createElement('a');
+    a.href = `tel:${c.telefono.replace(/\s+/g, '')}`;
+    a.textContent = c.telefono;
+    fila('Teléfono', a);
+  }
+  if (c.email) {
+    const a = document.createElement('a');
+    a.href = `mailto:${c.email}`;
+    a.textContent = c.email;
+    fila('Correo', a);
+  }
+  if (c.web) fila('Web', enlaceExterno(c.web, c.web));
+  if (c.perfil_url) fila('Perfil del contratante', enlaceExterno(c.perfil_url, 'Abrir perfil en PLACSP'));
+  el.appendChild(lista);
+  return el;
+}
+
+function bloqueCriteriosCompetenciaOrganismo(d) {
+  const cr = d.criterios || {};
+  const cp = d.competencia || {};
+  if (!cr.sabidos && !cp.sabidos) return null;
+  const el = bloqueAnalitica('Criterios y competencia',
+    '¿Cuánto pesa el precio en sus pliegos y cuántas empresas suelen presentarse?');
+  const filas = [];
+  if (cr.sabidos) {
+    if (cr.peso_precio_mediano !== null && cr.peso_precio_mediano !== undefined) {
+      filas.push(['Peso mediano del precio',
+        `${fmtDecimal(cr.peso_precio_mediano)} % (técnico ${fmtDecimal(cr.peso_tecnico_mediano ?? (100 - cr.peso_precio_mediano))} %)`, true]);
+    }
+    if (cr.peso_subjetivo_mediano !== null && cr.peso_subjetivo_mediano > 0) {
+      filas.push(['Juicio de valor mediano', `${fmtDecimal(cr.peso_subjetivo_mediano)} %`, true]);
+    }
+    filas.push(['Pliegos a 100 % precio', `${fmtEntero(cr.solo_precio)} de ${fmtEntero(cr.sabidos)}`, true]);
+  }
+  if (cp.sabidos) {
+    if (cp.mediana_ofertas !== null && cp.mediana_ofertas !== undefined) {
+      filas.push(['Mediana de ofertas', `${fmtDecimal(cp.mediana_ofertas)} ofertas (${fmtEntero(cp.sabidos)} adj.)`, true]);
+    }
+    filas.push(['Adjudicados con 1 sola oferta', `${fmtEntero(cp.oferta_unica)} de ${fmtEntero(cp.sabidos)}`, true]);
+    if (cp.comparables_precio > 0) {
+      const pctTec = Math.round(100 * cp.gana_tecnica / cp.comparables_precio);
+      filas.push(['Gana calidad técnica (no el más barato)',
+        `${pctTec} % (${fmtEntero(cp.gana_tecnica)} de ${fmtEntero(cp.comparables_precio)})`, true]);
+    }
+  }
+  if (filas.length) tablaEscueta(el, filas);
+  else nota(el, 'Todavía hay pocos expedientes con criterios u ofertas publicados.');
+  return el;
+}
+
 function pintarFichaOrganismo(cont, d, ambito) {
+  const cto = d.contacto || {};
   $('vista-sub').textContent = [
+    cto.nivel_admin || '',
+    cto.organo_padre && cto.organo_padre !== d.organo ? cto.organo_padre : '',
     d.nifs.length ? `NIF ${d.nifs.join(', ')}` : '',
     d.comunidades.join(', '),
     `ámbito: ${d.ambito}`,
@@ -3753,7 +3987,11 @@ function pintarFichaOrganismo(cont, d, ambito) {
   nota(m, 'El órgano es el que firma, tal como lo publica la fuente: una misma agencia ' +
           'puede tener varias fichas, una por firmante.');
 
+  const bloqueContacto = bloqueContactoOrganismo(d);
+  const bloqueCrit = bloqueCriteriosCompetenciaOrganismo(d);
+  const bloquesExtras = [bloqueContacto, bloqueCrit].filter(Boolean);
   parejas(cont, [
+    ...(bloquesExtras.length ? [bloquesExtras] : []),
     [meses, gana],
     [bloqueProveedor(d, ambito), bloqueComoCompra(d, ambito)],
     [bloqueVencen(d, ambito, '¿Qué contratos suyos se acaban y quién los tiene ahora?'),
@@ -3768,7 +4006,10 @@ function pintarFichaOrganismo(cont, d, ambito) {
 
 function pintarFichaCompetidor(cont, d, ambito) {
   $('vista-titulo').textContent = d.empresa;
-  $('vista-sub').textContent = `ámbito: ${d.ambito}`;
+  $('vista-sub').textContent = [
+    d.nifs && d.nifs.length ? `NIF ${d.nifs.join(', ')}` : '',
+    `ámbito: ${d.ambito}`,
+  ].filter(Boolean).join(' · ');
   const c = d.cifras;
   cont.appendChild(filaCifras([
     ['Expedientes ganados', fmtEntero(c.ganados), `en ${fmtEntero(c.organismos)} organismos`],
@@ -4603,6 +4844,95 @@ function pedirMotivoDescarte() {
 // segunda, se pintaba encima y se veía una ficha que no era la pulsada.
 let pasadaPanel = 0;
 
+function textoCompetenciaPanel(d) {
+  const partes = [];
+  if (d.num_ofertas !== null && d.num_ofertas !== undefined && d.num_ofertas > 0) {
+    let base = d.num_ofertas === 1 ? '1 oferta' : `${d.num_ofertas} ofertas`;
+    if (d.ofertas_pyme !== null && d.ofertas_pyme !== undefined) {
+      base += ` (${d.ofertas_pyme} PYME)`;
+    }
+    partes.push(base);
+  }
+  if (d.oferta_mas_baja > 0 && d.oferta_mas_alta > 0) {
+    partes.push(`rango ${fmtImporte(d.oferta_mas_baja)} – ${fmtImporte(d.oferta_mas_alta)}`);
+  }
+  if (d.num_ofertas >= 2 && d.oferta_mas_baja > 0 && d.importe_adjudicacion > 0) {
+    partes.push(d.importe_adjudicacion <= d.oferta_mas_baja * 1.01
+      ? 'ganó la oferta más baja' : 'ganó por puntuación técnica');
+  }
+  if (d.adjudicatario_pyme === 1 || d.adjudicatario_pyme === true) partes.push('adjudicatario PYME');
+  else if (d.adjudicatario_pyme === 0 || d.adjudicatario_pyme === false) partes.push('gran empresa');
+  return partes.join(' · ');
+}
+
+function pintarLotesPanel(lotes, terminos) {
+  const caja = $('p-lotes');
+  if (!lotes || !lotes.length) {
+    caja.hidden = true;
+    return;
+  }
+  caja.hidden = false;
+  const cont = caja.querySelector('.lotes-lista');
+  cont.textContent = '';
+  for (const l of lotes) {
+    const item = crear('div', `lote-item${l.encaja ? ' encaja' : ''}`);
+    const cab = crear('div', 'lote-cab');
+    const titulo = crear('strong', 'lote-titulo');
+    const prefijo = l.lote ? `Lote ${l.lote}` : 'Lote';
+    pintarTextoResaltado(titulo, l.nombre ? `${prefijo} · ${l.nombre}` : prefijo, terminos);
+    cab.appendChild(titulo);
+    if (l.encaja) cab.appendChild(pildora('Encaja', { clase: 'lote-ok' }));
+    if (l.importe !== null && l.importe !== undefined) {
+      cab.appendChild(crear('span', 'lote-imp', fmtImporte(l.importe)));
+    }
+    item.appendChild(cab);
+    if (l.descripcion && l.descripcion !== l.nombre) {
+      const desc = crear('p', 'lote-desc');
+      pintarTextoResaltado(desc, l.descripcion, terminos);
+      item.appendChild(desc);
+    }
+    const detalles = [];
+    if (l.cpv && l.cpv.length) detalles.push(`CPV ${l.cpv.join(', ')}`);
+    if (l.adjudicatario) {
+      let adj = `Ganó ${l.adjudicatario}`;
+      if (l.nif_adjudicatario) adj += ` (${l.nif_adjudicatario})`;
+      if (l.importe_adjudicacion !== null && l.importe_adjudicacion !== undefined) {
+        adj += ` por ${fmtImporte(l.importe_adjudicacion)}`;
+      }
+      detalles.push(adj);
+    }
+    if (l.num_ofertas !== null && l.num_ofertas !== undefined && l.num_ofertas > 0) {
+      detalles.push(l.num_ofertas === 1 ? '1 oferta' : `${l.num_ofertas} ofertas`);
+    }
+    if (detalles.length) item.appendChild(crear('div', 'lote-meta', detalles.join(' · ')));
+    cont.appendChild(item);
+  }
+}
+
+function pintarCriteriosPanel(criterios) {
+  const caja = $('p-criterios');
+  if (!criterios || !criterios.length) {
+    caja.hidden = true;
+    return;
+  }
+  caja.hidden = false;
+  const lista = caja.querySelector('.criterios-lista');
+  lista.textContent = '';
+  for (const c of criterios) {
+    const li = document.createElement('li');
+    const cab = crear('div', 'criterio-cab');
+    const tipoTxt = c.tipo === 'SUBJ' ? 'Juicio de valor' : c.es_precio ? 'Precio' : 'Automático';
+    cab.appendChild(pildora(tipoTxt, { clase: c.es_precio ? 'criterios-precio' : 'criterios' }));
+    if (c.peso !== null && c.peso !== undefined) {
+      cab.appendChild(crear('strong', 'criterio-peso', `${fmtDecimal(c.peso, 1)} pts`));
+    }
+    cab.appendChild(crear('span', '', c.descripcion || '(sin descripción)'));
+    li.appendChild(cab);
+    if (c.nota) li.appendChild(crear('p', 'pista criterio-nota', c.nota));
+    lista.appendChild(li);
+  }
+}
+
 async function abrirPanel(id) {
   const mia = ++pasadaPanel;
   // Lo escrito en la ficha que se deja, antes de pedir la nueva (si es la misma, para
@@ -4618,8 +4948,19 @@ async function abrirPanel(id) {
   if (mia !== pasadaPanel || d.error) return;
   marcarSeleccionada(id);
 
+  const critRes = resumenCriterios(d);
+  const critTexto = critRes
+    ? critRes.texto + (d.peso_subjetivo > 0 ? ` (${Math.round(d.peso_subjetivo)} % juicio de valor)` : '')
+    : '';
+  const hayContacto = Boolean(d.organo_telefono || d.organo_email || d.organo_web || d.organo_perfil_url);
+  const compTexto = textoCompetenciaPanel(d);
+
   const campos = [
     ['Órgano', d.organo],
+    ['Entidad matriz', d.organo_padre && d.organo_padre !== d.organo ? d.organo_padre : ''],
+    ['Administración', d.nivel_admin],
+    ['DIR3', d.dir3],
+    ['Contacto órgano', hayContacto ? '__contacto__' : ''],
     ['Expediente', d.expediente],
     // «De licitación» y no «Importe» a secas: es el valor estimado o el presupuesto base,
     // lo que se licita, y unas líneas más abajo, al lado de «Importe adjudicado», se leían
@@ -4633,6 +4974,7 @@ async function abrirPanel(id) {
     [d.sda ? 'Admite adhesiones hasta' : 'Fin de plazo',
       d.fecha_limite_presentacion ? fmtFecha(d.fecha_limite_presentacion) : ''],
     ['Sistema', d.sda ? 'Sistema dinámico de adquisición (SDA)' : ''],
+    ['Criterios', critTexto],
     ['Publicada', d.fecha_publicacion ? fmtFecha(d.fecha_publicacion) : ''],
     ['Estado', d.estado],
     ['Procedimiento', d.procedimiento],
@@ -4642,14 +4984,17 @@ async function abrirPanel(id) {
     ['Temática', (d.categorias || []).map(nombreTema).join(' · ')],
     ['Fuente', d.fuente],
     ['Adjudicatario', d.adjudicatario],
+    ['NIF adjudicatario', d.nif_adjudicatario],
     // El adjudicado es el que enseñan las tarjetas de Vencimientos, y sin él las dos
     // cifras no cuadraban.
     ['Importe adjudicado', d.importe_adjudicacion ? fmtImporte(d.importe_adjudicacion) : ''],
+    ['Competencia', compTexto],
     // Cuándo acaba el contrato adjudicado: lo que mira Vencimientos. Si la fuente no lo
     // publica y se ha estimado, la etiqueta lo dice (ver `explicacionFin`).
     ['Fin del contrato', (d.fecha_fin_prevista || d.fecha_fin_estimada)
       ? fmtFecha(d.fecha_fin_prevista || d.fecha_fin_estimada) : ''],
     ['Duración', d.duracion_meses ? `${Math.round(d.duracion_meses)} meses` : ''],
+    ['Prórrogas', d.prorroga_texto],
   ].filter(([, v]) => v);
   const finFicha = { fin_origen: d.fin_origen, fin_base: d.fin_base, duracion_meses: d.duracion_meses };
 
@@ -4669,6 +5014,14 @@ async function abrirPanel(id) {
       <h4>Por qué no tiene plazo</h4>
       <div class="motivo"></div>
     </div>
+    <div id="p-lotes" hidden>
+      <h4>Lotes</h4>
+      <div class="lotes-lista"></div>
+    </div>
+    <details id="p-criterios" class="criterios-detalle" hidden>
+      <summary>Detalle de criterios de adjudicación</summary>
+      <ul class="criterios-lista"></ul>
+    </details>
     <div id="p-consulta" hidden></div>
     <div id="p-bajas" hidden>
       <h4>Bajas de este organismo</h4>
@@ -4678,12 +5031,13 @@ async function abrirPanel(id) {
     <div class="acciones" id="p-acciones"></div>
     <textarea id="p-notas" placeholder="Notas: con quién hablar, qué preguntar, decisión tomada…"></textarea>
     <div><button class="boton-sec" id="p-guardar">Guardar notas</button><span id="p-ok" class="guardado"></span></div>
-    <h4>Enlaces</h4>
+    <h4>Enlaces y documentos</h4>
     <div class="enlaces" id="p-enlaces"></div>
     <h4>Historial</h4>
     <ul class="hist" id="p-hist"></ul>`;
 
-  cont.querySelector('h2').textContent = d.objeto || '(sin objeto)';
+  const terminos = terminosParaResaltar(d.motivo, consultaActivaVista());
+  pintarTextoResaltado(cont.querySelector('h2'), d.objeto || '(sin objeto)', terminos);
   const ambitoFicha = d.perfil || !TEMAS.toda_la_it ? '' : 'categoria:' + TEMAS.toda_la_it.clave;
   for (const [k, v] of campos) {
     const dd = cont.querySelector(`dd[data-c="${k}"]`);
@@ -4692,14 +5046,39 @@ async function abrirPanel(id) {
     // tiene algo que contar. Desde la ficha se puede cambiar.
     if (k === 'Órgano') dd.appendChild(enlaceFicha(v, 'organismo', v, ambitoFicha));
     else if (k === 'Adjudicatario') dd.appendChild(enlaceFicha(v, 'competidor', v, ambitoFicha));
-    else if (k === 'Fin del contrato') {
+    else if (k === 'Contacto órgano') {
+      const piezas = [];
+      if (d.organo_telefono) {
+        const a = document.createElement('a');
+        a.href = `tel:${d.organo_telefono.replace(/\s+/g, '')}`;
+        a.textContent = d.organo_telefono;
+        piezas.push(a);
+      }
+      if (d.organo_email) {
+        const a = document.createElement('a');
+        a.href = `mailto:${d.organo_email}`;
+        a.textContent = d.organo_email;
+        piezas.push(a);
+      }
+      if (d.organo_web) piezas.push(enlaceExterno(d.organo_web, 'Web'));
+      if (d.organo_perfil_url) piezas.push(enlaceExterno(d.organo_perfil_url, 'Perfil contratante'));
+      piezas.forEach((nodo, idx) => {
+        if (idx > 0) dd.appendChild(document.createTextNode(' · '));
+        dd.appendChild(nodo);
+      });
+    } else if (k === 'Fin del contrato') {
       dd.textContent = v + ' ';
       const origen = pildoraOrigenFin(finFicha);
       if (origen) dd.appendChild(origen);
     } else dd.textContent = v;
   }
   $('p-copiar').addEventListener('click', async () => {
-    const ficha = fichaParaCopiar(d, campos, finFicha);
+    const camposCopia = campos.map(([k, v]) => {
+      if (k !== 'Contacto órgano') return [k, v];
+      const txt = [d.organo_telefono, d.organo_email].filter(Boolean).join(' · ');
+      return [k, txt];
+    }).filter(([, v]) => v);
+    const ficha = fichaParaCopiar(d, camposCopia, finFicha);
     const ok = await copiarAlPortapapeles(ficha.html, ficha.texto);
     $('p-copiado').textContent = ok ? 'copiada' : 'no se ha podido copiar';
     setTimeout(() => ($('p-copiado').textContent = ''), 1800);
@@ -4714,7 +5093,7 @@ async function abrirPanel(id) {
   if (d.descripcion) {
     const p = document.createElement('p');
     p.className = 'descripcion';
-    p.textContent = d.descripcion;
+    pintarTextoResaltado(p, d.descripcion, terminos);
     $('p-motivo').after(p);
   }
   const cerrada = explicacionLlegoCerrada(d);
@@ -4724,6 +5103,8 @@ async function abrirPanel(id) {
       `${cerrada.etiqueta}. ${cerrada.largo}`;
   }
 
+  pintarLotesPanel(d.lotes_detalle, terminos);
+  pintarCriteriosPanel(d.criterios);
   pintarBajasPanel(d.bajas);
   const loteEncaja = textoLotesEncajan(d);
   if (loteEncaja) $('p-motivo').before(crear('p', 'lote-encaja', loteEncaja));
@@ -4794,24 +5175,26 @@ async function abrirPanel(id) {
   });
 
   const enlaces = [];
-  if (d.url_detalle) enlaces.push([d.url_detalle, 'Ficha en la plataforma oficial']);
-  (d.urls_pliegos || []).forEach((u, i) => enlaces.push([u, `Pliego / documento ${i + 1}`]));
-  // Los enlaces se construyen por DOM y la URL se asigna TAL CUAL, como ya se hace en
-  // `alternarContratos`. Aquí había un `encodeURI(u)` y rompía todos los enlaces de
-  // PLACSP: sus URLs ya vienen percent-encoded del feed, y `encodeURI` no respeta el
-  // `%`, así que `%3D` se volvía `%253D`. Con el `idEvl` doblemente codificado el portal
-  // no resuelve el deeplink y suelta al usuario en la portada; con el `cifrado` del
-  // servlet de documentos, el pliego no se descarga. La URL correcta ya está en la base:
-  // lo único que hacía falta era no tocarla.
+  if (d.url_detalle) enlaces.push({ url: d.url_detalle, tipo: 'Oficial', nombre: 'Ficha en la plataforma oficial' });
+  const docs = Array.isArray(d.documentos) && d.documentos.length ? d.documentos : null;
+  if (docs) {
+    for (const doc of docs) {
+      if (doc && doc.url) enlaces.push({ url: doc.url, tipo: doc.tipo || 'Documento', nombre: doc.nombre || doc.tipo || 'Documento' });
+    }
+  } else {
+    (d.urls_pliegos || []).forEach((u, i) => enlaces.push({ url: u, tipo: 'Pliego', nombre: `Pliego / documento ${i + 1}` }));
+  }
   const caja = $('p-enlaces');
   caja.textContent = '';
   if (enlaces.length) {
-    for (const [u, t] of enlaces) {
+    for (const { url, tipo, nombre } of enlaces) {
       const a = document.createElement('a');
-      a.href = u;
+      a.className = 'enlace-doc';
+      a.href = url;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      a.textContent = t;
+      a.appendChild(crear('span', 'doc-tipo', tipo));
+      a.appendChild(crear('span', 'doc-nombre', nombre));
       caja.appendChild(a);
     }
   } else {
@@ -4828,8 +5211,8 @@ async function abrirPanel(id) {
     `<li>${h.fecha_cambio
         ? fmtFecha(h.fecha_cambio)
         : `<span style="color:var(--texto-sec)">visto el ${fmtFecha(h.detectado_en)}</span>`
-      } — ${h.estado_anterior ? `${h.estado_anterior} → ` : ''}${h.estado}` +
-    `${h.adjudicatario ? ` · adjudicada a ${h.adjudicatario}` : ''}</li>`
+      } — ${h.estado_anterior ? `${escaparHTML(h.estado_anterior)} → ` : ''}${escaparHTML(h.estado)}` +
+    `${h.adjudicatario ? ` · adjudicada a ${escaparHTML(h.adjudicatario)}` : ''}</li>`
   ).join('') || '<li>Solo se ha visto una versión.</li>';
 
   abrirCajon();
@@ -4867,7 +5250,13 @@ function fichaParaCopiar(d, campos, finFicha) {
   }
   const enlaces = [];
   if (d.url_detalle) enlaces.push(['Ficha en la plataforma oficial', d.url_detalle]);
-  (d.urls_pliegos || []).forEach((u, i) => enlaces.push([`Pliego / documento ${i + 1}`, u]));
+  if (Array.isArray(d.documentos) && d.documentos.length) {
+    for (const doc of d.documentos) {
+      if (doc && doc.url) enlaces.push([`${doc.tipo || 'Documento'}: ${doc.nombre || 'Documento'}`, doc.url]);
+    }
+  } else {
+    (d.urls_pliegos || []).forEach((u, i) => enlaces.push([`Pliego / documento ${i + 1}`, u]));
+  }
 
   const texto = [
     `*${titulo}*`,
@@ -5253,6 +5642,22 @@ $('auto-intervalo').addEventListener('change', (e) =>
 $('auto-avisos').addEventListener('change', (e) => guardarAutomatica({ avisos: e.target.checked }));
 $('auto-sonido').addEventListener('change', (e) => guardarAutomatica({ sonido: e.target.checked }));
 $('guardar-perfiles').addEventListener('click', () => guardarAjustes());
+
+// Tema (Automático / Claro / Oscuro), guardado en localStorage.
+const TEMA_APP = 'tema-app';
+function aplicarTema(valor) {
+  const limpio = valor === 'claro' || valor === 'oscuro' ? valor : 'auto';
+  if (limpio === 'auto') delete document.documentElement.dataset.tema;
+  else document.documentElement.dataset.tema = limpio;
+  $('tema-app').value = limpio;
+  try { localStorage.setItem(TEMA_APP, limpio); } catch { /* sin almacén */ }
+}
+try {
+  aplicarTema(localStorage.getItem(TEMA_APP) || 'auto');
+} catch {
+  aplicarTema('auto');
+}
+$('tema-app').addEventListener('change', (e) => aplicarTema(e.target.value));
 $('tab-novedades').addEventListener('click', async () => {
   soloNovedades = !soloNovedades;
   $('tab-novedades').classList.toggle('activo', soloNovedades);
@@ -6622,6 +7027,60 @@ function pintarCartera(d) {
 
 // Lo que se lee primero: las cifras que responden a cada tarjeta, en una fila. Cada una
 // lleva a su tarjeta, que es donde está el porqué.
+function pintarCompetencia(d) {
+  const el = bloqueAnalitica('¿Cuántos compiten?',
+    '¿Cuántas empresas se presentan a cada licitación, y gana el más barato o la técnica?',
+    'competencia');
+  if (!d || !d.suficiente) return insuficiente(el, (d && d.minimo) || 10, 'adjudicación con nº de ofertas');
+  titular(el, `${fmtDecimal(d.mediana)} ofertas`,
+    `de mediana · la mitad entre ${fmtDecimal(d.p25)} y ${fmtDecimal(d.p75)} · ${d.pct_oferta_unica} % con oferta única`);
+  el.appendChild(columnas(d.tramos.map((t) => ({
+    etiqueta: t.etiqueta, valor: t.expedientes,
+  })), { serie: 'expedientes', etiquetarTodo: true }));
+  const filas = [];
+  if (d.comparables_precio > 0) {
+    const pctTec = Math.round(100 * d.gana_tecnica / d.comparables_precio);
+    filas.push(['Gana calidad técnica (no el más barato)',
+      `${pctTec} % (${fmtEntero(d.gana_tecnica)} de ${fmtEntero(d.comparables_precio)})`, true]);
+  }
+  if (d.pyme_sabidas > 0) {
+    const pctPyme = Math.round(100 * d.pyme_ganadas / d.pyme_sabidas);
+    filas.push(['Adjudicaciones a PYMEs',
+      `${pctPyme} % (${fmtEntero(d.pyme_ganadas)} de ${fmtEntero(d.pyme_sabidas)})`, true]);
+  }
+  if (d.peso_precio_mediano !== null && d.peso_precio_mediano !== undefined) {
+    filas.push(['Peso mediano del precio en pliegos',
+      `${fmtDecimal(d.peso_precio_mediano)} % (${fmtEntero(d.solo_precio)} de ${fmtEntero(d.criterios_sabidos)} son 100 % precio)`, true]);
+  }
+  if (filas.length) tablaEscueta(el, filas);
+  const m = metodo(el);
+  nota(m, `Sobre ${fmtEntero(d.expedientes)} expedientes de PLACSP que publican el número de ofertas ` +
+          'recibidas. Se compara la oferta ganadora contra la oferta más baja recibida cuando hubo ' +
+          'al menos dos licitadores.');
+  return el;
+}
+
+function pintarNivelesAdmin(d) {
+  const el = bloqueAnalitica('¿Qué administración compra?',
+    '¿Son ministerios del Estado, comunidades autónomas, ayuntamientos o universidades?',
+    'niveles-admin');
+  if (!d || !d.con_nivel) {
+    nota(el, 'Todavía no hay expedientes con el nivel de administración identificado.');
+    return el;
+  }
+  const tope = Math.max(1, ...d.niveles.map((x) => x.expedientes));
+  for (const x of d.niveles) {
+    const pct = Math.round(100 * x.expedientes / d.con_nivel);
+    el.appendChild(filaBarra(x.nivel, 100 * x.expedientes / tope,
+      `${fmtEntero(x.expedientes)} (${pct} %)`, { apilada: true }));
+  }
+  const m = metodo(el);
+  nota(m, `${fmtEntero(d.con_nivel)} expedientes clasificados según el tipo de poder adjudicador ` +
+          'y la jerarquía del órgano en PLACSP' +
+          (d.sin_nivel ? ` (${fmtEntero(d.sin_nivel)} sin clasificar).` : '.'));
+  return el;
+}
+
 function pintarCifrasClave(d) {
   const fila = crear('div', 'cifras-clave');
   // El salto es directo y no suave: medido, el desplazamiento suave de `.cuerpo` no avanza
@@ -6803,6 +7262,9 @@ async function cargarAnalitica() {
     [pintarCuota(d.cuota)],
     [pintarCpv(d.cpv), pintarProcedimiento(d.procedimiento)],
     [pintarConsultas(d.consultas), pintarIncumbentes(d.incumbentes)],
+    ...(d.competencia || d.niveles_admin
+      ? [[pintarCompetencia(d.competencia), pintarNivelesAdmin(d.niveles_admin)]]
+      : []),
     // La cartera, con tu triaje y tus puntuaciones, solo existe para tus perfiles: con
     // una temática el servidor la manda vacía y las renovaciones se quedan solas.
     d.cartera ? [pintarRenovaciones(d.renovaciones, g.mercado), pintarCartera(d.cartera)]

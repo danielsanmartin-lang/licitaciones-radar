@@ -272,7 +272,56 @@ CAMPOS_FUERA_DE_HUELLA = frozenset({
     "fecha_fin_estimada", "fin_origen", "fin_base",
     # Si es un sistema dinámico de adquisición: un dato nuevo que no cambia la licitación.
     "sda",
+    # Datos enriquecidos de PLACSP (criterios, competencia, NIF ganador, contacto,
+    # prórrogas, jerarquía administrativa y documentos nombrados). Fuera de la huella
+    # para poder rellenarlos en lo ya guardado sin disparar reevaluaciones ni versiones.
+    "peso_precio", "peso_tecnico", "peso_subjetivo",
+    "num_ofertas", "oferta_mas_baja", "oferta_mas_alta",
+    "ofertas_pyme", "adjudicatario_pyme",
+    "nif_adjudicatario",
+    "organo_telefono", "organo_email", "organo_web", "organo_perfil_url",
+    "prorroga_texto", "prorroga_meses",
+    "nivel_admin", "organo_padre", "dir3",
+    "documentos",
 })
+
+
+_RE_PRORROGA_NO = re.compile(
+    r"^\s*(?:no\b|ningun[ao]?\b|no\s+procede|no\s+se\s+prev|sin\s+pr[oó]rroga|0\s*(?:mes|a[ñn]o))",
+    re.IGNORECASE,
+)
+_RE_PRORROGA_ANIOS = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:a[ñn]os?|anys?)\b", re.IGNORECASE)
+_RE_PRORROGA_MESES = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:mes(?:es|os)?)\b", re.IGNORECASE)
+_RE_PRORROGA_DIAS = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:d[ií]as?|dies)\b", re.IGNORECASE)
+
+
+def parsear_prorroga(texto: str | None) -> tuple[str | None, float | None]:
+    """Limpia el texto de prórroga y extrae los meses máximos si aparecen.
+
+    Descarta respuestas negativas («No», «No procede», «No se prevén prórrogas»).
+    """
+    limpio = _texto(texto)
+    if not limpio or _RE_PRORROGA_NO.search(limpio):
+        return None, None
+    meses: float | None = None
+    anios = [float(x.replace(",", ".")) for x in _RE_PRORROGA_ANIOS.findall(limpio)]
+    ms = [float(x.replace(",", ".")) for x in _RE_PRORROGA_MESES.findall(limpio)]
+    ds = [float(x.replace(",", ".")) for x in _RE_PRORROGA_DIAS.findall(limpio)]
+    if anios or ms:
+        # Ej. «1 año y 6 meses» o «máximo de 24 meses (2 años)» -> si ambos aparecen
+        # con el mismo equivalente, no los sumamos dos veces; si son distintos y razonables
+        # tomamos el mayor o la suma cuando hay «y».
+        a_m = max(anios) * 12 if anios else 0.0
+        m_m = max(ms) if ms else 0.0
+        if anios and ms and re.search(r"a[ñn]os?\s+y\s+\d+\s*mes", limpio, re.IGNORECASE):
+            meses = round(a_m + m_m, 2)
+        else:
+            meses = round(max(a_m, m_m), 2)
+    elif ds:
+        meses = round(max(ds) / 30.44, 2)
+    if meses is not None and (meses <= 0 or meses > 600):
+        meses = None
+    return limpio, meses
 
 
 def fin_estimado(fin_prevista: str | None, duracion_meses: float | None,
@@ -403,6 +452,39 @@ class Licitacion:
     # decide el título, ver `parece_sda`).
     sda: bool | None = None
 
+    # Criterios de adjudicación (pesos porcentuales 0..100).
+    peso_precio: float | None = None
+    peso_tecnico: float | None = None
+    peso_subjetivo: float | None = None
+
+    # Competencia real en la adjudicación (PLACSP TenderResult).
+    num_ofertas: int | None = None
+    oferta_mas_baja: float | None = None
+    oferta_mas_alta: float | None = None
+    ofertas_pyme: int | None = None
+    adjudicatario_pyme: bool | None = None
+
+    # NIF/CIF del adjudicatario (o varios unidos con ' · ').
+    nif_adjudicatario: str | None = None
+
+    # Contacto directo del órgano contratante.
+    organo_telefono: str | None = None
+    organo_email: str | None = None
+    organo_web: str | None = None
+    organo_perfil_url: str | None = None
+
+    # Prórrogas previstas en el contrato.
+    prorroga_texto: str | None = None
+    prorroga_meses: float | None = None
+
+    # Jerarquía administrativa y nivel de poder adjudicador.
+    nivel_admin: str | None = None
+    organo_padre: str | None = None
+    dir3: str | None = None
+
+    # Documentos nombrados y tipados: [{"tipo": "PCAP"|"PPT"|..., "nombre": ..., "url": ...}].
+    documentos: list[dict] = field(default_factory=list)
+
     raw: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -427,6 +509,33 @@ class Licitacion:
         self.fecha_inicio_ejecucion = _fecha_iso(self.fecha_inicio_ejecucion)
         self.fecha_fin_prevista = _fecha_iso(self.fecha_fin_prevista)
         self.urls_pliegos = [u for u in dict.fromkeys(self.urls_pliegos or []) if u]
+        self.nif_adjudicatario = _texto(self.nif_adjudicatario)
+        self.organo_telefono = _texto(self.organo_telefono)
+        self.organo_email = _texto(self.organo_email)
+        self.organo_web = _texto(self.organo_web)
+        self.organo_perfil_url = _texto(self.organo_perfil_url)
+        self.nivel_admin = _texto(self.nivel_admin)
+        self.organo_padre = _texto(self.organo_padre)
+        self.dir3 = _texto(self.dir3)
+        self.oferta_mas_baja = _importe(self.oferta_mas_baja)
+        self.oferta_mas_alta = _importe(self.oferta_mas_alta)
+        if self.prorroga_texto:
+            limpio, meses_p = parsear_prorroga(self.prorroga_texto)
+            self.prorroga_texto = limpio
+            if self.prorroga_meses is None:
+                self.prorroga_meses = meses_p
+        if self.documentos:
+            vistos_u = set()
+            limpios = []
+            for doc in self.documentos:
+                if isinstance(doc, dict) and doc.get("url") and doc["url"] not in vistos_u:
+                    vistos_u.add(doc["url"])
+                    limpios.append({
+                        "tipo": _texto(doc.get("tipo")) or "Documento",
+                        "nombre": _texto(doc.get("nombre")) or _texto(doc.get("tipo")) or "Documento",
+                        "url": doc["url"],
+                    })
+            self.documentos = limpios
 
         # Si la fuente no publica fecha de fin, se deduce del inicio (o, en su
         # defecto, de la adjudicación) más la duración.
@@ -527,6 +636,10 @@ class Licitacion:
         d = asdict(self)
         d["cpv"] = " ".join(self.cpv)
         d["urls_pliegos"] = json.dumps(self.urls_pliegos, ensure_ascii=False)
+        d["documentos"] = json.dumps(self.documentos, ensure_ascii=False) if self.documentos else None
+        d["adjudicatario_pyme"] = (
+            None if self.adjudicatario_pyme is None else int(bool(self.adjudicatario_pyme))
+        )
         d["raw"] = json.dumps(self.raw, ensure_ascii=False, default=str)
         d["huella"] = self.huella()
         d["texto_busqueda"] = self.texto_busqueda

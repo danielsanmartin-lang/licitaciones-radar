@@ -189,28 +189,75 @@ def _dias_desde(publicacion: str | None) -> int | None:
 
 
 _RE_PALABRA = re.compile(r"\w+", re.UNICODE)
+_RE_TOKENS_FTS = re.compile(r'-?"[^"]*"|\S+')
 
 
 def consulta_fts(texto: str | None) -> str | None:
     """Lo escrito en la caja de búsqueda, convertido en una consulta FTS5 que no falla.
 
-    Antes iba tal cual a `MATCH`, y FTS5 lo leía como su propio lenguaje: «S.L.»,
-    «Ayto. de Madrid» o un expediente como «EXP-2024/001» —justo lo que sugiere la caja—
-    daban «Búsqueda no válida: fts5: syntax error», y «ciber-seguridad», «no such column».
+    Tolera códigos de expediente con guiones/barras/puntos («EXP-2024/001», «S.L.»,
+    «ciber-seguridad»), comillas sin cerrar y símbolos sueltos sin lanzar errores de
+    sintaxis, a la vez que admite operadores útiles:
 
-    Cada trozo separado por espacios es una frase con sus palabras (así «EXP-2024/001»
-    busca «exp 2024 001» seguidas, como las parte el índice), todas obligatorias, y la
-    última palabra de cada trozo vale como prefijo: «ciber» encuentra «ciberseguridad»
-    mientras se escribe. None si no queda ninguna palabra.
+    - Frase exacta entre comillas cerradas: `"seguridad gestionada"` -> `"seguridad gestionada"`
+    - Alternativa explícita `OR`: `phishing OR smishing` -> `"phishing"* OR "smishing"*`
+    - Exclusión con guion delante (si hay al menos un término positivo):
+      `ciberseguridad -limpieza` -> `"ciberseguridad"* NOT "limpieza"*`
+    - Trozos normales con signos internos (`EXP-2024/001`): frase con prefijo `"EXP 2024 001"*`
     """
     if not texto:
         return None
-    frases = []
-    for trozo in texto.split():
-        palabras = _RE_PALABRA.findall(trozo)
-        if palabras:
-            frases.append('"' + " ".join(palabras) + '"*')
-    return " ".join(frases) or None
+    tokens = _RE_TOKENS_FTS.findall(texto)
+    # Secuencia estructurada de elementos: ("OR",) o ("TERM", expr) o ("NOT", expr).
+    elementos: list[tuple[str, str]] = []
+    for tok in tokens:
+        if tok == "OR":
+            elementos.append(("OR", "OR"))
+            continue
+        if tok in ("AND", "NOT"):
+            # Palabras reservadas de FTS5 sin sentido como operador explícito aquí:
+            # se tratan como literales solo si no son ruido; si alguien escribe
+            # «ciber AND datos», `AND` es implícito en FTS5 así que ignorarlo funciona mejor.
+            continue
+        es_neg = tok.startswith("-") and len(tok) > 1
+        cuerpo = tok[1:] if es_neg else tok
+        es_frase_exacta = len(cuerpo) >= 2 and cuerpo.startswith('"') and cuerpo.endswith('"')
+        palabras = _RE_PALABRA.findall(cuerpo)
+        if not palabras:
+            continue
+        expr = '"' + " ".join(palabras) + ('"' if es_frase_exacta else '"*')
+        elementos.append(("NOT" if es_neg else "TERM", expr))
+
+    if not any(tipo == "TERM" for tipo, _ in elementos):
+        # Si solo había negaciones (p. ej. «-algo» suelto), FTS5 no permite NOT sin
+        # término positivo: lo tratamos como búsqueda literal de «algo».
+        positivos = [expr for tipo, expr in elementos if tipo == "NOT"]
+        return " ".join(positivos) or None
+
+    salida: list[str] = []
+    positivos_vistos = False
+    pendientes_not: list[str] = []
+    i = 0
+    while i < len(elementos):
+        tipo, expr = elementos[i]
+        if tipo == "OR":
+            # `OR` solo tiene sentido entre dos términos positivos.
+            if salida and salida[-1] != "OR":
+                # Busca si viene otro TERM a continuación (no fin ni otro OR ni NOT).
+                if i + 1 < len(elementos) and elementos[i + 1][0] == "TERM":
+                    salida.append("OR")
+        elif tipo == "TERM":
+            salida.append(expr)
+            positivos_vistos = True
+        elif tipo == "NOT":
+            if positivos_vistos:
+                salida.append(f"NOT {expr}")
+            else:
+                pendientes_not.append(expr)
+        i += 1
+    for expr in pendientes_not:
+        salida.append(f"NOT {expr}")
+    return " ".join(salida) or None
 
 
 def _condiciones(
@@ -239,6 +286,7 @@ def _condiciones(
     publicada_hasta: str | None = None,
     importe_max: float | None = None,
     sda: str | None = None,
+    nivel_admin: str | None = None,
     por_lote: bool = False,
 ) -> tuple[list[str], list]:
     """Construye el WHERE de la bandeja. Lo comparten la lista y los contadores.
@@ -346,7 +394,7 @@ def _condiciones(
         con, where, params, organo=organo, empresa=empresa, cpv=cpv,
         procedimiento=procedimiento, publicada_desde=publicada_desde,
         publicada_hasta=publicada_hasta, importe_max=importe_max, sda=sda,
-        importe=importe)
+        nivel_admin=nivel_admin, importe=importe)
     return where, params
 
 
@@ -435,7 +483,7 @@ SDA_SIN = "sin"
 
 def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa, cpv,
                              procedimiento, publicada_desde, publicada_hasta,
-                             importe_max, sda=None,
+                             importe_max, sda=None, nivel_admin=None,
                              importe="l.importe_referencia") -> None:
     """Añade a `where` los de «Más filtros». Todos van por anuncio, como los de siempre,
     salvo las fechas, que van por expediente: «publicada» es la PRIMERA publicación, la de
@@ -466,6 +514,9 @@ def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa,
         where.append("COALESCE(l.sda, 0) = 0")
     elif sda:
         raise ValueError(f"sda tiene que ser '{SDA_VIGENTES}' o '{SDA_SIN}'")
+    if nivel_admin:
+        where.append("l.nivel_admin = ?")
+        params.append(nivel_admin)
     for valor, nombre in ((publicada_desde, "publicada_desde"),
                           (publicada_hasta, "publicada_hasta")):
         if valor and not _es_dia(valor):
@@ -517,7 +568,8 @@ def opciones_bandeja(con: sqlite3.Connection) -> dict:
         return _MEMO_FICHAS[clave]
 
     filas = con.execute(
-        f"""SELECT {_GRUPO} AS g, l.organo, l.adjudicatario, l.procedimiento, l.cpv, l.fuente
+        f"""SELECT {_GRUPO} AS g, l.organo, l.adjudicatario, l.procedimiento, l.cpv, l.fuente,
+                   l.nivel_admin
               FROM licitaciones l LEFT JOIN revisiones r ON r.licitacion_id = l.id
              WHERE {_ENTRADA_BANDEJA} AND COALESCE(r.estado, 'nuevo') != 'descartado'"""
     ).fetchall()
@@ -571,6 +623,10 @@ def opciones_bandeja(con: sqlite3.Connection) -> dict:
                + con_nombre(del_producto, lambda c: f"{c} · {CPV_DEL_PRODUCTO[c]}"),
         "fuentes": con_nombre(agrupar(lambda f: [(f["fuente"], f["fuente"])]),
                               lambda v: FUENTES_BANDEJA.get(v, v)),
+        "niveles_admin": con_nombre(
+            agrupar(lambda f: [(f["nivel_admin"], f["nivel_admin"])]),
+            lambda v: v,
+        ),
     }
     if len(_MEMO_FICHAS) >= _MEMO_FICHAS_MAXIMO:
         _MEMO_FICHAS.clear()
@@ -645,6 +701,7 @@ def bandeja(
     publicada_hasta: str | None = None,
     importe_max: float | None = None,
     sda: str | None = None,
+    nivel_admin: str | None = None,
     orden: str = ORDEN_POR_DEFECTO,
     limite: int = 200,
     offset: int = 0,
@@ -662,7 +719,7 @@ def bandeja(
         puntuacion_min=puntuacion_min, cerradas=cerradas, fase=fase,
         organo=organo, empresa=empresa, cpv=cpv, procedimiento=procedimiento,
         publicada_desde=publicada_desde, publicada_hasta=publicada_hasta,
-        importe_max=importe_max, sda=sda, por_lote=True,
+        importe_max=importe_max, sda=sda, nivel_admin=nivel_admin, por_lote=True,
     )
     where, params = _condiciones(con, **filtros)
     orden_sql = ORDENES.get(orden, ORDENES[ORDEN_POR_DEFECTO])
@@ -752,6 +809,10 @@ def _preparar_item(d: dict) -> dict:
         d["urls_pliegos"] = json.loads(d.get("urls_pliegos") or "[]")
     except json.JSONDecodeError:
         d["urls_pliegos"] = []
+    try:
+        d["documentos"] = json.loads(d.get("documentos") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        d["documentos"] = []
     d.pop("raw", None)
     d.pop("texto_busqueda", None)
     d["lotes_encajan"] = _lotes_encajan(d.get("lotes_encajan"))
@@ -2000,25 +2061,70 @@ def _fichas_del_ambito(ambito: Ambito | None) -> tuple[str, list]:
     return f"SELECT lid FROM ({sub})", params
 
 
+def _emparejar_nifs(adjudicatario: str | None, nif_adjudicatario: str | None) -> list[tuple[str, str | None]]:
+    """Devuelve `[(empresa, nif_o_None), ...]` emparejando nombres y NIFs cuando cuadran."""
+    nombres = empresas_en(adjudicatario)
+    if not nombres:
+        return []
+    nifs = empresas_en(nif_adjudicatario) if nif_adjudicatario else []
+    if len(nifs) == len(nombres):
+        return list(zip(nombres, nifs))
+    if len(nombres) == 1 and len(nifs) == 1:
+        return [(nombres[0], nifs[0])]
+    return [(n, None) for n in nombres]
+
+
 def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
-    """Agrupa por empresa —con sus variantes de razón social— y ordena.
+    """Agrupa por empresa —con sus variantes de razón social y NIF/CIF— y ordena.
 
     Lo comparten la pestaña Adjudicatarios y el bloque «Quién gana» de la Analítica: si
     cada uno agrupara a su manera, la misma empresa saldría con dos cifras distintas.
-    `filas` trae `adjudicatario`, `importe`, `organo` y, opcionalmente, `g` (el
-    expediente): con `g` se cuentan expedientes, sin él, licitaciones. Devuelve las
-    `limite` primeras y cuántas empresas distintas había en total.
+    Si dos variantes distintas comparten NIF/CIF (`nif_adjudicatario`), se fusionan en la
+    misma empresa aunque hayan cambiado de denominación o usen abreviaturas.
     """
     claves: dict[str, str | None] = {}
+    nif_a_clave: dict[str, str] = {}
+    clave_a_canonica: dict[str, str] = {}
+
+    def canonica(c: str) -> str:
+        while clave_a_canonica.get(c, c) != c:
+            c = clave_a_canonica[c]
+        return c
+
+    # Primera pasada ligera: enlazar claves normalizadas que compartan el mismo NIF/CIF.
+    filas_lista = list(filas)
+    for f in filas_lista:
+        nif_raw = f["nif_adjudicatario"] if "nif_adjudicatario" in f.keys() else None
+        if not nif_raw:
+            continue
+        for nombre, nif in _emparejar_nifs(f["adjudicatario"], nif_raw):
+            if not nif:
+                continue
+            if nombre not in claves:
+                claves[nombre] = normalizar_empresa(nombre)
+            c = claves[nombre]
+            if not c:
+                continue
+            prev = nif_a_clave.get(nif)
+            if prev is None:
+                nif_a_clave[nif] = c
+            else:
+                cp, cc = canonica(prev), canonica(c)
+                if cp != cc:
+                    # Preferimos la clave más larga como representante canónico.
+                    ganador, perdedor = (cp, cc) if len(cp) >= len(cc) else (cc, cp)
+                    clave_a_canonica[perdedor] = ganador
+
     agrupado: dict[str, dict] = {}
-    for f in filas:
-        partes = empresas_en(f["adjudicatario"])
+    for f in filas_lista:
+        nif_raw = f["nif_adjudicatario"] if "nif_adjudicatario" in f.keys() else None
+        pares = _emparejar_nifs(f["adjudicatario"], nif_raw)
         # Con varias ganadoras, el contrato cuenta para cada una y el importe se reparte a
         # partes iguales: la fila no dice cuánto se llevó cada cual, y dárselo entero a
         # todas multiplicaría el mercado.
-        importe = (f["importe"] or 0) / len(partes) if partes else 0
+        importe = (f["importe"] or 0) / len(pares) if pares else 0
         g = f["g"] if "g" in f.keys() else None
-        for nombre in partes:
+        for nombre, nif in pares:
             if nombre not in claves:
                 # Memorizado: en toda la IT son decenas de miles de filas y unos pocos
                 # miles de nombres, y cada normalización son veinte expresiones regulares.
@@ -2026,9 +2132,10 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
             clave = claves[nombre]
             if not clave:
                 continue
+            clave = canonica(clave)
             entrada = agrupado.setdefault(
                 clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
-                        "organos": set(), "variantes": set(), "_importes": {}}
+                        "organos": set(), "variantes": set(), "nifs": set(), "_importes": {}}
             )
             if g is None:
                 entrada["contratos"] += 1
@@ -2044,12 +2151,15 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
             if f["organo"]:
                 entrada["organos"].add(f["organo"])
             entrada["variantes"].add(nombre)
+            if nif:
+                entrada["nifs"].add(nif)
 
     salida = []
     for datos in agrupado.values():
         # Se muestra la variante más larga: suele ser la razón social completa.
         datos["empresa"] = max(datos["variantes"], key=len)
         datos["organos"] = len(datos["organos"])
+        datos["nifs"] = sorted(datos["nifs"])
         importes = datos.pop("_importes")
         if importes:
             datos["importe"] = sum(importes.values())
@@ -2094,7 +2204,7 @@ def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
     # `licitaciones`. Es la misma lección que `contratos_de`: 4,6 s -> 0,03 s.
     sub, params = _fichas_del_ambito(ambito)
     filas = con.execute(
-        f"""SELECT l.adjudicatario,
+        f"""SELECT l.adjudicatario, l.nif_adjudicatario,
                   COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe,
                   l.organo
              FROM ({sub}) m
@@ -2241,6 +2351,8 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
                    {BASE_FIN_SQL} AS fin_base,
                    l.fecha_publicacion, l.expediente, l.cpv, l.tipo_contrato,
                    l.procedimiento, l.descripcion,
+                   l.num_ofertas, l.prorroga_texto, l.prorroga_meses,
+                   l.organo_telefono, l.organo_email, l.nivel_admin, l.organo_padre,
                    COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe,
                    group_concat(DISTINCT m.perfil) AS perfil,
                    COALESCE(r.estado, 'nuevo') AS revision
@@ -2272,6 +2384,13 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
         e["clave"] = clave
         e["adjudicatario"] = base["adjudicatario"] or next(
             (a["adjudicatario"] for a in por_adjudicacion if a["adjudicatario"]), None)
+        for campo_extra in ("num_ofertas", "prorroga_texto", "prorroga_meses",
+                            "organo_telefono", "organo_email", "nivel_admin", "organo_padre"):
+            if e.get(campo_extra) is None:
+                e[campo_extra] = next(
+                    (a[campo_extra] for a in por_adjudicacion if a.get(campo_extra) is not None),
+                    None,
+                )
         e["fecha_adjudicacion"] = por_adjudicacion[0]["fecha_adjudicacion"]
         e["primera_publicacion"] = min(
             (a["fecha_publicacion"] for a in anuncios if a["fecha_publicacion"]), default=None)
@@ -2516,10 +2635,12 @@ def _columnas_prospeccion():
         Columna("Órgano", ancho=40), Columna("NIF del órgano", ancho=13),
         Columna("Comunidad", ancho=16), Columna("Incumbente", ancho=36),
         Columna("Importe (€)", EUROS, 14), Columna("Duración (meses)", ENTERO, 9),
+        Columna("Prórroga", ancho=26), Columna("Ofertas", ENTERO, 9),
         Columna("Adjudicada", FECHA, 11), Columna("Primera publicación", FECHA, 11),
         Columna("Expediente", ancho=18), Columna("Tipo de contrato", ancho=14),
         Columna("Procedimiento", ancho=16), Columna("CPV", ancho=14),
         Columna("Perfil", ancho=20), Columna("Fuente", ancho=16),
+        Columna("Teléfono órgano", ancho=16), Columna("Email órgano", ancho=28),
         Columna("Publicado después por el órgano", ancho=40),
         Columna("Relicitación esperada", ancho=16), Columna("Confianza", ancho=10),
         Columna("Por qué", ancho=40),
@@ -2536,9 +2657,11 @@ def _fila_prospeccion(e: dict) -> list:
         e["objeto"], e.get("descripcion"), e["organo"], e.get("nif_organo"), e["ccaa"],
         e["adjudicatario"], round(e["importe"], 2) if e["importe"] else None,
         round(e["duracion_meses"]) if e["duracion_meses"] else None,
+        e.get("prorroga_texto"), e.get("num_ofertas"),
         e["fecha_adjudicacion"], e.get("primera_publicacion"), e.get("expediente"),
         e.get("tipo_contrato"), e.get("procedimiento"), e.get("cpv"),
         e["perfil"].replace(",", " · "), e["fuente"],
+        e.get("organo_telefono"), e.get("organo_email"),
         (f"{renovacion['objeto']} ({_dd_mm_aaaa(renovacion.get('publicada'))})"
          if renovacion.get("objeto") else None),
         *((r["texto"], r["confianza"], r["motivo"]) if (r := e.get("relicitacion"))
@@ -2660,6 +2783,130 @@ def para_csv(con: sqlite3.Connection, **filtros) -> tuple[list[str], list[list]]
             for c in columnas
         ])
     return columnas, filas
+
+
+def _criterios_texto(item: dict) -> str:
+    pp, pt = item.get("peso_precio"), item.get("peso_tecnico")
+    if pp is None and pt is None:
+        return ""
+    partes = []
+    if pp is not None:
+        partes.append(f"Precio {round(pp)}%")
+    if pt is not None and pt > 0:
+        partes.append(f"Técnico {round(pt)}%")
+    return " · ".join(partes)
+
+
+def _columnas_bandeja_excel():
+    from .excel import ENLACE, ENTERO, EUROS, FECHA, Columna
+
+    return [
+        Columna("Perfil", ancho=22), Columna("Estado triaje", ancho=13),
+        Columna("Días restantes", ENTERO, 10), Columna("Fin de plazo", FECHA, 12),
+        Columna("Publicada", FECHA, 12), Columna("Objeto", ancho=56),
+        Columna("Órgano", ancho=38), Columna("Nivel admin", ancho=22),
+        Columna("Comunidad", ancho=16), Columna("Importe (€)", EUROS, 14),
+        Columna("Criterios", ancho=22), Columna("Ofertas", ENTERO, 9),
+        Columna("Estado", ancho=13), Columna("Procedimiento", ancho=18),
+        Columna("Expediente", ancho=18), Columna("CPV", ancho=16),
+        Columna("Adjudicatario", ancho=30), Columna("Importe adjudicado (€)", EUROS, 15),
+        Columna("Prórroga", ancho=24), Columna("Fuente", ancho=18),
+        Columna("Por qué ha entrado", ancho=36), Columna("Notas", ancho=30),
+        Columna("Ficha oficial", ENLACE, 40),
+    ]
+
+
+def _fila_bandeja_excel(it: dict) -> list:
+    imp = it.get("importe_lotes") if it.get("importe_lotes") is not None else it.get("importe_referencia")
+    return [
+        (it.get("perfil") or "").replace(",", " · "),
+        it.get("estado_revision"),
+        it.get("dias_restantes"),
+        it.get("fecha_limite_presentacion"),
+        it.get("primera_publicacion") or it.get("fecha_publicacion"),
+        it.get("objeto"),
+        it.get("organo"),
+        it.get("nivel_admin"),
+        it.get("ccaa"),
+        round(imp, 2) if imp else None,
+        _criterios_texto(it),
+        it.get("num_ofertas"),
+        it.get("estado"),
+        it.get("procedimiento"),
+        it.get("expediente"),
+        " ".join(it.get("cpv") or []) if isinstance(it.get("cpv"), list) else it.get("cpv"),
+        it.get("adjudicatario"),
+        round(it["importe_adjudicacion"], 2) if it.get("importe_adjudicacion") else None,
+        it.get("prorroga_texto"),
+        it.get("fuente"),
+        it.get("motivo"),
+        it.get("notas"),
+        it.get("url_detalle"),
+    ]
+
+
+def bandeja_excel(con: sqlite3.Connection, **filtros) -> bytes:
+    """Exporta la Bandeja con los mismos filtros aplicados en un `.xlsx` nativo."""
+    from .excel import Hoja, libro
+
+    filtros.setdefault("limite", 100_000)
+    datos = bandeja(con, **filtros)
+    return libro([Hoja("Bandeja", _columnas_bandeja_excel(),
+                       [_fila_bandeja_excel(it) for it in datos["items"]])])
+
+
+def siguiendo_excel(con: sqlite3.Connection) -> bytes:
+    """Exporta «Siguiendo» en un `.xlsx` con tres hojas: en plazo, cerradas y vencimientos."""
+    from .excel import Hoja, libro
+
+    s = siguiendo(con)
+    cols_lic = _columnas_bandeja_excel()
+    cols_ven = _columnas_prospeccion()
+    return libro([
+        Hoja("En plazo", cols_lic, [_fila_bandeja_excel(it) for it in s["en_plazo"]]),
+        Hoja("Vencidas o cerradas", cols_lic, [_fila_bandeja_excel(it) for it in s["vencidas"]]),
+        Hoja("Vencimientos seguidos", cols_ven, [_fila_prospeccion(e) for e in s["vencimientos"]]),
+    ])
+
+
+def organismos_excel(con: sqlite3.Connection, *, ambito: Ambito | None = None,
+                     q: str | None = None) -> bytes:
+    """Exporta el ranking de Organismos filtrado a `.xlsx`."""
+    from .excel import ENTERO, FECHA, Columna, Hoja, libro
+
+    d = organismos(con, ambito=ambito, q=q, limite=100_000)
+    cols = [
+        Columna("Organismo", ancho=46), Columna("Entidad matriz", ancho=34),
+        Columna("Nivel administración", ancho=24), Columna("Expedientes", ENTERO, 12),
+        Columna("Abiertos", ENTERO, 10), Columna("Adjudicados", ENTERO, 12),
+        Columna("Última publicación", FECHA, 14),
+    ]
+    filas = [
+        [o["organo"], o.get("organo_padre"), o.get("nivel_admin"),
+         o["expedientes"], o["abiertos"], o["adjudicados"], o.get("ultimo")]
+        for o in d["items"]
+    ]
+    return libro([Hoja("Organismos", cols, filas)])
+
+
+def adjudicatarios_excel(con: sqlite3.Connection, *, ambito: Ambito | None = None,
+                         q: str | None = None) -> bytes:
+    """Exporta el ranking de Adjudicatarios filtrado a `.xlsx`."""
+    from .excel import ENTERO, EUROS, Columna, Hoja, libro
+
+    d = adjudicatarios(con, ambito=ambito, q=q, limite=100_000)
+    cols = [
+        Columna("Empresa", ancho=46), Columna("NIF / CIF", ancho=16),
+        Columna("Contratos", ENTERO, 11), Columna("Importe (€)", EUROS, 15),
+        Columna("Organismos distintos", ENTERO, 14),
+    ]
+    filas = [
+        [e["empresa"], " · ".join(e.get("nifs") or []),
+         e["contratos"], round(e["importe"], 2) if e.get("importe") else None,
+         e["organos"]]
+        for e in d["items"]
+    ]
+    return libro([Hoja("Adjudicatarios", cols, filas)])
 
 
 # --- Analítica -------------------------------------------------------------
@@ -3777,7 +4024,7 @@ def _bloque_adjudicatarios(con, ambito, desde, hasta) -> dict:
     entrada, params = _entrada_expedientes(ambito)
     filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
     filas = con.execute(
-        f"SELECT {_GRUPO} AS g, l.adjudicatario,"
+        f"SELECT {_GRUPO} AS g, l.adjudicatario, l.nif_adjudicatario,"
         " COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe, l.organo"
         f"{entrada}{filtro} AND l.adjudicatario IS NOT NULL",
         params + p_rango,
@@ -4094,6 +4341,109 @@ def _firma_de_la_base(con) -> tuple:
         (categorias.CLAVE_VERSION,)).fetchone())
 
 
+MINIMO_COMPETENCIA = 10
+
+
+def _bloque_competencia(con, ambito, desde, hasta) -> dict:
+    """Cuántas ofertas se presentan en este ámbito, si gana el precio más bajo y PYMEs.
+
+    Sale de `TenderResult` de PLACSP (`num_ofertas`, `oferta_mas_baja`, `adjudicatario_pyme`).
+    Por expediente, como el resto de la Analítica.
+    """
+    base, params = _expedientes(
+        ambito, desde, hasta,
+        columnas="MAX(l.num_ofertas) AS num_ofertas,"
+                 " MIN(l.oferta_mas_baja) AS oferta_min,"
+                 " MAX(l.importe_adjudicacion) AS imp_adj,"
+                 " MAX(l.adjudicatario_pyme) AS pyme,"
+                 " MAX(l.peso_precio) AS peso_precio,"
+                 " MAX(l.peso_tecnico) AS peso_tecnico",
+    )
+    ofertas: list[int] = []
+    oferta_unica = 0
+    tramos = [
+        {"etiqueta": "1 oferta", "min": 1, "max": 1, "expedientes": 0},
+        {"etiqueta": "2–3", "min": 2, "max": 3, "expedientes": 0},
+        {"etiqueta": "4–6", "min": 4, "max": 6, "expedientes": 0},
+        {"etiqueta": "7 o más", "min": 7, "max": None, "expedientes": 0},
+    ]
+    pyme_ganadas = pyme_sabidas = 0
+    gana_mas_barato = gana_tecnica = comparables_precio = 0
+    pesos_precio: list[float] = []
+    solo_precio = 0
+    for f in con.execute(f"SELECT * FROM ({base})", params):
+        n = f["num_ofertas"]
+        if n is not None and n > 0:
+            ofertas.append(int(n))
+            if n == 1:
+                oferta_unica += 1
+                tramos[0]["expedientes"] += 1
+            elif n <= 3:
+                tramos[1]["expedientes"] += 1
+            elif n <= 6:
+                tramos[2]["expedientes"] += 1
+            else:
+                tramos[3]["expedientes"] += 1
+        if f["pyme"] is not None:
+            pyme_sabidas += 1
+            if f["pyme"] == 1:
+                pyme_ganadas += 1
+        # Solo comparable si hubo al menos 2 ofertas y se conocen adjudicación y oferta mínima.
+        if (n is not None and n >= 2
+                and f["oferta_min"] is not None and f["oferta_min"] > 0
+                and f["imp_adj"] is not None and f["imp_adj"] > 0):
+            comparables_precio += 1
+            # Margen del 1 % para tolerar redondeos / IVA / céntimos.
+            if f["imp_adj"] <= f["oferta_min"] * 1.01:
+                gana_mas_barato += 1
+            else:
+                gana_tecnica += 1
+        if f["peso_precio"] is not None:
+            pesos_precio.append(float(f["peso_precio"]))
+            if f["peso_precio"] >= 95:
+                solo_precio += 1
+
+    ofertas.sort()
+    pesos_precio.sort()
+    return {
+        "suficiente": len(ofertas) >= MINIMO_COMPETENCIA,
+        "minimo": MINIMO_COMPETENCIA,
+        "expedientes": len(ofertas),
+        "mediana": _mediana_redondeada(ofertas, 1) if len(ofertas) >= MINIMO_COMPETENCIA else None,
+        "p25": round(_percentil(ofertas, 25), 1) if len(ofertas) >= MINIMO_COMPETENCIA else None,
+        "p75": round(_percentil(ofertas, 75), 1) if len(ofertas) >= MINIMO_COMPETENCIA else None,
+        "oferta_unica": oferta_unica,
+        "pct_oferta_unica": round(100 * oferta_unica / len(ofertas)) if ofertas else None,
+        "tramos": tramos,
+        "pyme_ganadas": pyme_ganadas,
+        "pyme_sabidas": pyme_sabidas,
+        "gana_mas_barato": gana_mas_barato,
+        "gana_tecnica": gana_tecnica,
+        "comparables_precio": comparables_precio,
+        "peso_precio_mediano": _mediana_redondeada(pesos_precio, 1) if len(pesos_precio) >= MINIMO_COMPETENCIA else None,
+        "solo_precio": solo_precio,
+        "criterios_sabidos": len(pesos_precio),
+    }
+
+
+def _bloque_niveles_admin(con, ambito, desde, hasta) -> dict:
+    """Reparto de expedientes por nivel de administración (AGE, CCAA, Local, Universidad…)."""
+    base, params = _expedientes(ambito, desde, hasta, columnas="MAX(l.nivel_admin) AS nivel")
+    cuenta: dict[str, int] = {}
+    sin_nivel = 0
+    for f in con.execute(f"SELECT nivel FROM ({base})", params):
+        if not f["nivel"]:
+            sin_nivel += 1
+            continue
+        cuenta[f["nivel"]] = cuenta.get(f["nivel"], 0) + 1
+    orden = sorted(cuenta.items(), key=lambda x: (-x[1], x[0]))
+    return {
+        "con_nivel": sum(cuenta.values()),
+        "sin_nivel": sin_nivel,
+        "niveles": [{"nivel": k, "expedientes": v} for k, v in orden],
+    }
+
+
 def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
               categoria: str | None = None,
               desde: str | None = None, hasta: str | None = None) -> dict:
@@ -4157,6 +4507,8 @@ def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
         "estacionalidad": _bloque_estacionalidad(con, ambito, desde, hasta),
         "consultas": _bloque_consultas(con, ambito),
         "incumbentes": bloque_incumbentes(con, ambito, desde, hasta),
+        "competencia": _bloque_competencia(con, ambito, desde, hasta),
+        "niveles_admin": _bloque_niveles_admin(con, ambito, desde, hasta),
         # Solo con «lo que va de año», que es el único rango con un año anterior
         # comparable: «los últimos 24 meses» no tiene un «antes» de la misma forma.
         "comparacion": _comparacion(con, ambito, hoy)
@@ -4210,10 +4562,17 @@ def _anuncios_del_ambito(con, ambito: Ambito | None, condicion: str = "",
         f"SELECT l.id, {_GRUPO} AS g, l.organo, l.nif_organo, l.ccaa, l.objeto,"
         " l.fuente, l.estado, l.procedimiento,"
         " l.fecha_publicacion, l.fecha_limite_presentacion, l.adjudicatario,"
+        " l.nif_adjudicatario,"
         " l.importe_adjudicacion, l.importe_referencia, l.importe_sin_iva,"
         " l.fecha_adjudicacion, l.fecha_fin_prevista,"
         f" {FIN_SQL} AS fecha_fin, {ORIGEN_FIN_SQL} AS fin_origen,"
         f" {BASE_FIN_SQL} AS fin_base, l.duracion_meses,"
+        " l.peso_precio, l.peso_tecnico, l.peso_subjetivo,"
+        " l.num_ofertas, l.oferta_mas_baja, l.oferta_mas_alta,"
+        " l.ofertas_pyme, l.adjudicatario_pyme,"
+        " l.organo_telefono, l.organo_email, l.organo_web, l.organo_perfil_url,"
+        " l.prorroga_texto, l.prorroga_meses,"
+        " l.nivel_admin, l.organo_padre, l.dir3,"
         f" CASE WHEN {viva} THEN 1 ELSE 0 END AS viva"
         f"{entrada}{condicion}",
         [*p_viva, *p_entrada, *params],
@@ -4371,10 +4730,15 @@ def organismos(con: sqlite3.Connection, *, ambito: Ambito | None = None,
             if not nombre:
                 continue
             o = cuenta.setdefault(nombre, {"organo": nombre, "expedientes": 0,
-                                           "abiertos": 0, "adjudicados": 0, "ultimo": None})
+                                           "abiertos": 0, "adjudicados": 0, "ultimo": None,
+                                           "nivel_admin": None, "organo_padre": None})
             o["expedientes"] += 1
             o["abiertos"] += 1 if e["viva"] else 0
             o["adjudicados"] += 1 if e["adjudicados"] else 0
+            if not o["nivel_admin"]:
+                o["nivel_admin"] = next((f["nivel_admin"] for f in e["anuncios_filas"] if f["nivel_admin"]), None)
+            if not o["organo_padre"]:
+                o["organo_padre"] = next((f["organo_padre"] for f in e["anuncios_filas"] if f["organo_padre"]), None)
             if e["primera_publicacion"] and (o["ultimo"] or "") < e["primera_publicacion"]:
                 o["ultimo"] = e["primera_publicacion"]
         return sorted(cuenta.values(), key=lambda o: (-o["expedientes"], o["organo"]))
@@ -4398,20 +4762,32 @@ def _expedientes_de_organismo(con, nombre: str, ambito: Ambito) -> tuple[list, l
 
 
 def _expedientes_de_competidor(con, clave: str, ambito: Ambito) -> tuple[list, list]:
-    """Los anuncios que ha ganado una empresa (por su razón social normalizada) en el
-    ámbito, y sus expedientes. Compartidos por la ficha y el desglose de sus gráficos."""
+    """Los anuncios que ha ganado una empresa (por razón social normalizada o mismo NIF)
+    en el ámbito, y sus expedientes. Compartidos por la ficha y el desglose."""
     def calcular():
-        # Memorizado por nombre, como en `_ranking_empresas`: en toda la IT son decenas de
-        # miles de anuncios adjudicados y unos pocos miles de nombres distintos.
         claves: dict = {}
+        todos = _anuncios_del_ambito(con, ambito, " AND l.adjudicatario IS NOT NULL")
 
-        def es_ella(nombre):
+        def es_nombre(nombre):
             if nombre not in claves:
                 claves[nombre] = normalizar_empresa(nombre) == clave
             return claves[nombre]
 
-        anuncios = [f for f in _anuncios_del_ambito(con, ambito, " AND l.adjudicatario IS NOT NULL")
-                    if es_ella(f["adjudicatario"])]
+        # Recogemos primero los NIFs conocidos de esta razón social para incluir también
+        # variantes con distinto nombre pero mismo NIF/CIF.
+        nifs_propios: set[str] = set()
+        for f in todos:
+            if not f["nif_adjudicatario"]:
+                continue
+            for nombre, nif in _emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"]):
+                if nif and es_nombre(nombre):
+                    nifs_propios.add(nif)
+
+        def es_ella(f):
+            pares = _emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"])
+            return any(es_nombre(n) or (nif and nif in nifs_propios) for n, nif in pares)
+
+        anuncios = [f for f in todos if es_ella(f)]
         return anuncios, _por_expediente(anuncios)
 
     return _memo_fichas(con, ("expedientes-competidor", clave, ambito), calcular)
@@ -4439,15 +4815,84 @@ def ficha_organismo(con: sqlite3.Connection, nombre: str, *,
         recientes = sorted(expedientes, key=lambda e: (e["primera_publicacion"] or "", e["g"]),
                            reverse=True)
         ranking, distintas = _ranking_empresas(
-            [{"g": f["g"], "adjudicatario": f["adjudicatario"], "importe": _importe(f),
-              "organo": f["organo"]} for f in anuncios if f["adjudicatario"]],
+            [{"g": f["g"], "adjudicatario": f["adjudicatario"],
+              "nif_adjudicatario": f["nif_adjudicatario"],
+              "importe": _importe(f), "organo": f["organo"]}
+             for f in anuncios if f["adjudicatario"]],
             TOP_FICHA)
         anios = sorted({e["mes"][:4] for e in expedientes if e["mes"]})
+        # Contacto y jerarquía del órgano (del anuncio más reciente que los traiga).
+        recientes_anuncios = sorted(
+            anuncios, key=lambda f: (f["fecha_publicacion"] or "", f["id"]), reverse=True
+        )
+        primero_con = lambda col: next((f[col] for f in recientes_anuncios if f[col]), None)  # noqa: E731
+        contacto = {
+            "telefono": primero_con("organo_telefono"),
+            "email": primero_con("organo_email"),
+            "web": primero_con("organo_web"),
+            "perfil_url": primero_con("organo_perfil_url"),
+            "dir3": primero_con("dir3"),
+            "nivel_admin": primero_con("nivel_admin"),
+            "organo_padre": primero_con("organo_padre"),
+        }
+        # Criterios y competencia de este organismo (por expediente).
+        pesos_precio = sorted(
+            p for p in (
+                next((f["peso_precio"] for f in e["anuncios_filas"] if f["peso_precio"] is not None), None)
+                for e in expedientes
+            ) if p is not None
+        )
+        pesos_tecnico = sorted(
+            p for p in (
+                next((f["peso_tecnico"] for f in e["anuncios_filas"] if f["peso_tecnico"] is not None), None)
+                for e in expedientes
+            ) if p is not None
+        )
+        pesos_subj = sorted(
+            p for p in (
+                next((f["peso_subjetivo"] for f in e["anuncios_filas"] if f["peso_subjetivo"] is not None), None)
+                for e in expedientes
+            ) if p is not None
+        )
+        ofertas_org = sorted(
+            n for n in (
+                max((f["num_ofertas"] for f in e["anuncios_filas"] if f["num_ofertas"] and f["num_ofertas"] > 0), default=None)
+                for e in expedientes
+            ) if n is not None
+        )
+        gana_barato = gana_tecnica = comp_precio = 0
+        for e in expedientes:
+            n_of = max((f["num_ofertas"] for f in e["anuncios_filas"] if f["num_ofertas"]), default=0)
+            omin = min((f["oferta_mas_baja"] for f in e["anuncios_filas"] if f["oferta_mas_baja"] and f["oferta_mas_baja"] > 0), default=None)
+            iadj = max((f["importe_adjudicacion"] for f in e["anuncios_filas"] if f["importe_adjudicacion"] and f["importe_adjudicacion"] > 0), default=None)
+            if n_of >= 2 and omin and iadj:
+                comp_precio += 1
+                if iadj <= omin * 1.01:
+                    gana_barato += 1
+                else:
+                    gana_tecnica += 1
+
         return {
             "organo": nombre,
             "ambito": ambito.etiqueta,
             "nifs": sorted({f["nif_organo"] for f in anuncios if f["nif_organo"]}),
             "comunidades": sorted({f["ccaa"] for f in anuncios if f["ccaa"]}),
+            "contacto": contacto,
+            "criterios": {
+                "sabidos": len(pesos_precio),
+                "peso_precio_mediano": _mediana_redondeada(pesos_precio, 1) if len(pesos_precio) >= 3 else None,
+                "peso_tecnico_mediano": _mediana_redondeada(pesos_tecnico, 1) if len(pesos_tecnico) >= 3 else None,
+                "peso_subjetivo_mediano": _mediana_redondeada(pesos_subj, 1) if len(pesos_subj) >= 3 else None,
+                "solo_precio": sum(1 for p in pesos_precio if p >= 95),
+            },
+            "competencia": {
+                "sabidos": len(ofertas_org),
+                "mediana_ofertas": _mediana_redondeada(ofertas_org, 1) if len(ofertas_org) >= 3 else None,
+                "oferta_unica": sum(1 for n in ofertas_org if n == 1),
+                "gana_mas_barato": gana_barato,
+                "gana_tecnica": gana_tecnica,
+                "comparables_precio": comp_precio,
+            },
             "cifras": _cifras_de(expedientes),
             "meses": _por_mes_del_anio(expedientes),
             "desde": anios[0] if anios else None,
@@ -4490,6 +4935,11 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
         if not anuncios:
             return None
         variantes = sorted({f["adjudicatario"] for f in anuncios})
+        nifs_emp = sorted({
+            nif for f in anuncios if f["nif_adjudicatario"]
+            for n, nif in _emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"])
+            if nif and (normalizar_empresa(n) == clave or len(empresas_en(f["adjudicatario"])) == 1)
+        })
 
         por_anio: dict = {}
         por_ccaa: dict = {}
@@ -4523,6 +4973,7 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
         return {
             "empresa": max(variantes, key=len),
             "variantes": variantes,
+            "nifs": nifs_emp,
             "ambito": ambito.etiqueta,
             "cifras": {
                 "ganados": len(expedientes),

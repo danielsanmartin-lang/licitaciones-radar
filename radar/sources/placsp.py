@@ -177,10 +177,316 @@ def _periodo_ejecucion(proyecto) -> tuple[float | None, str | None, str | None]:
 
 
 def _nif(party) -> str | None:
-    for ident in _todos(party, "cac:PartyIdentification/cbc:ID"):
-        if _RE_NIF.match(ident.upper()):
-            return ident.upper()
+    if party is None:
+        return None
+    for elem in party.findall("cac:PartyIdentification/cbc:ID", NS):
+        if elem is None or not elem.text:
+            continue
+        val = elem.text.strip().upper()
+        if (elem.get("schemeName") or "").upper() == "NIF" and val:
+            return val
+        if _RE_NIF.match(val):
+            return val
     return None
+
+
+def _dir3(party) -> str | None:
+    if party is None:
+        return None
+    for elem in party.findall("cac:PartyIdentification/cbc:ID", NS):
+        if elem is not None and elem.text and (elem.get("schemeName") or "").upper() == "DIR3":
+            return elem.text.strip().upper() or None
+    return None
+
+
+def _contacto_organo(lcp, parte) -> dict:
+    """Teléfono, correo, web, perfil del contratante y DIR3 del órgano."""
+    return {
+        "organo_telefono": _txt(parte, "cac:Contact/cbc:Telephone"),
+        "organo_email": _txt(parte, "cac:Contact/cbc:ElectronicMail"),
+        "organo_web": _txt(parte, "cbc:WebsiteURI"),
+        "organo_perfil_url": _txt(lcp, "cbc:BuyerProfileURIID"),
+        "dir3": _dir3(parte),
+    }
+
+
+# Nodos genéricos en `ParentLocatedParty` que solo indican el nivel, no una entidad concreta.
+_PADRES_GENERICOS = frozenset({
+    "sector publico",
+    "administracion general del estado",
+    "comunidades autonomas",
+    "entidades locales",
+    "otras entidades del sector publico",
+    "sociedades, fundaciones y consorcios entidades locales",
+    "sociedades, fundaciones y consorcios comunidades autonomas",
+    "sociedades, fundaciones y consorcios estado",
+    "organismos autonomos",
+    "ayuntamientos",
+    "diputaciones",
+    "diputaciones provinciales",
+    "cabildos y consejos insulares",
+    "mancomunidades",
+    "universidades",
+    "administracion local",
+})
+
+
+def _norm_simple(texto: str | None) -> str:
+    from ..model import normalizar
+    return normalizar(texto).strip()
+
+
+def _jerarquia_organo(lcp, organo: str | None) -> tuple[str | None, str | None]:
+    """Devuelve `(nivel_admin, organo_padre)` desde `LocatedContractingParty`.
+
+    Usa `ContractingPartyTypeCode` (lista ContractingAuthorityCode-2.10 de CODICE) y
+    la cadena `ParentLocatedParty` para clasificar el nivel de administración
+    (Estado, CCAA, Local, Universidad, Sector Público / Otros) y la entidad matriz.
+    """
+    if lcp is None:
+        return None, None
+    tipo = _txt(lcp, "cbc:ContractingPartyTypeCode")
+    padres: list[str] = []
+    nodo = lcp.find("cac-pe:ParentLocatedParty", NS)
+    while nodo is not None:
+        nombre = _txt(nodo, "cac:PartyName/cbc:Name")
+        if nombre:
+            padres.append(nombre)
+        nodo = nodo.find("cac-pe:ParentLocatedParty", NS)
+
+    padres_norm = [_norm_simple(p) for p in padres]
+    organo_norm = _norm_simple(organo)
+    todos_norm = " | ".join([organo_norm, *padres_norm])
+
+    # Nivel de administración.
+    nivel: str | None = None
+    if "universid" in todos_norm or "universit" in todos_norm or tipo == "4":
+        nivel = "Universidad"
+    elif tipo == "1" or "administracion general del estado" in padres_norm:
+        nivel = "Administración del Estado"
+    elif tipo == "2" or "comunidades autonomas" in padres_norm:
+        nivel = "Comunidad Autónoma"
+    elif tipo == "3" or "entidades locales" in padres_norm or "ayuntamientos" in padres_norm:
+        nivel = "Entidad Local"
+    elif tipo in ("5", "6", "7", "8", "9", "10", "11") or any(
+        "otras entidades del sector publico" in p or "sociedades, fundaciones" in p
+        for p in padres_norm
+    ):
+        nivel = "Sector Público / Otros"
+    elif any(k in todos_norm for k in (
+        "junta de andalucia", "generalitat", "xunta de galicia", "gobierno vasco",
+        "comunidad de madrid", "gobierno de ", "diputacion foral", "consejeria de",
+        "conselleria de", "departament de",
+    )):
+        nivel = "Comunidad Autónoma"
+    elif any(k in todos_norm for k in ("ayuntamiento", "ajuntament", "diputacion", "cabildo", "concello")):
+        nivel = "Entidad Local"
+    elif "ministerio de" in todos_norm:
+        nivel = "Administración del Estado"
+
+    # Entidad matriz: el padre más significativo distinto del propio órgano.
+    organo_padre: str | None = None
+    if padres:
+        # Caso habitual en entidades locales: ['Madrid', 'Ayuntamientos', 'Comunidad de Madrid', ...]
+        if len(padres) >= 2 and padres_norm[1] == "ayuntamientos":
+            p0 = padres[0]
+            organo_padre = p0 if "ayuntamiento" in padres_norm[0] or "ajuntament" in padres_norm[0] else f"Ayuntamiento de {p0}"
+        else:
+            # En AGE: ['Intendencia de Rota', 'Armada', 'Ministerio de Defensa', 'ADMINISTRACIÓN GENERAL DEL ESTADO', ...]
+            # Preferimos el Ministerio / Consejería si aparece en la cadena; si no, el primer padre no genérico.
+            for p, pn in zip(padres, padres_norm):
+                if pn.startswith(("ministerio de", "consejeria de", "conselleria de", "departament de",
+                                  "junta de", "generalitat", "xunta de", "gobierno de")):
+                    organo_padre = p
+                    break
+            if organo_padre is None:
+                for p, pn in zip(padres, padres_norm):
+                    if pn not in _PADRES_GENERICOS and pn != organo_norm:
+                        organo_padre = p
+                        break
+    return nivel, organo_padre
+
+
+def _prorroga(proyecto) -> str | None:
+    """Descripción de prórrogas previstas en `cac:ContractExtension`."""
+    if proyecto is None:
+        return None
+    ext = proyecto.find("cac:ContractExtension", NS)
+    if ext is None:
+        return None
+    validez = _txt(ext, "cac:OptionValidityPeriod/cbc:Description")
+    opciones = _txt(ext, "cbc:OptionsDescription")
+    max_num = _txt(ext, "cbc:MaximumNumberNumeric")
+    partes = [p for p in (validez, opciones) if p]
+    if not partes and max_num:
+        return f"Hasta {max_num} prórroga(s)"
+    if len(partes) == 2:
+        # Si `validez` ya explica bien (ej. "Sí procede, por un máximo de 12 meses") y
+        # `opciones` solo repite "Prórroga del expediente [...]", nos quedamos con `validez`.
+        if "expediente" in opciones.lower() and len(validez) >= 8:
+            return validez
+        if validez.lower() in opciones.lower():
+            return opciones
+        if opciones.lower() in validez.lower():
+            return validez
+        return f"{validez} · {opciones}"
+    return partes[0] if partes else None
+
+
+_RE_PRECIO_CRITERIO = re.compile(
+    r"\b(?:precio|preu|econ[oó]mic[ao]?|oferta\s+econ[oó]mica|baja\s+econ[oó]mica|tarifa)\b",
+    re.IGNORECASE,
+)
+
+
+def _criterios_adjudicacion(cfs) -> tuple[float | None, float | None, float | None, list[dict]]:
+    """Extrae criterios de adjudicación y pesos porcentuales (precio, técnico, subjetivo)."""
+    nodos = cfs.findall("cac:TenderingTerms/cac:AwardingTerms/cac:AwardingCriteria", NS)
+    if not nodos:
+        # En algunos expedientes multilote los criterios van dentro de cada lote.
+        for ruta_lote in ("cac:ProcurementProject/cac:ProcurementProjectLot", "cac:ProcurementProjectLot"):
+            lotes = cfs.findall(ruta_lote, NS)
+            for lote in lotes:
+                encontrados = lote.findall("cac:TenderingTerms/cac:AwardingTerms/cac:AwardingCriteria", NS)
+                if encontrados:
+                    nodos = encontrados
+                    break
+            if nodos:
+                break
+    if not nodos:
+        return None, None, None, []
+
+    criterios: list[dict] = []
+    vistos: set[tuple] = set()
+    for c in nodos:
+        tipo = (_txt(c, "cbc:AwardingCriteriaTypeCode") or "").upper() or None
+        subtipo = _txt(c, "cbc:AwardingCriteriaSubTypeCode")
+        desc = _txt(c, "cbc:Description")
+        nota = _txt(c, "cbc:Note")
+        peso_txt = _txt(c, "cbc:WeightNumeric")
+        peso = _importe(peso_txt)
+        clave = (tipo, subtipo, peso, desc)
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        es_precio = (subtipo == "1") or (
+            tipo != "SUBJ" and bool(desc and _RE_PRECIO_CRITERIO.search(desc))
+        )
+        criterios.append({
+            "tipo": tipo,
+            "subtipo": subtipo,
+            "es_precio": es_precio,
+            "peso": peso,
+            "descripcion": desc,
+            "nota": (nota[:500] + "…") if nota and len(nota) > 500 else nota,
+        })
+
+    con_peso = [c for c in criterios if c["peso"] is not None and c["peso"] > 0]
+    total = sum(c["peso"] for c in con_peso)
+    if total <= 0:
+        return None, None, None, criterios
+
+    p_precio = sum(c["peso"] for c in con_peso if c["es_precio"])
+    p_tecnico = total - p_precio
+    p_subj = sum(c["peso"] for c in con_peso if c["tipo"] == "SUBJ")
+    return (
+        round(100.0 * p_precio / total, 1),
+        round(100.0 * p_tecnico / total, 1),
+        round(100.0 * p_subj / total, 1),
+        criterios,
+    )
+
+
+_TIPOS_DOC_GENERAL = (
+    ("memoria", "Memoria"),
+    ("estudio econ", "Estudio económico"),
+    ("presupuesto", "Presupuesto"),
+    ("pliego", "Pliego"),
+    ("pcap", "PCAP"),
+    ("ppt", "PPT"),
+    ("anexo", "Anexo"),
+    ("acta", "Acta"),
+    ("resolucion", "Resolución"),
+    ("resolució", "Resolución"),
+    ("informe", "Informe"),
+    ("valoracion", "Valoración"),
+    ("aclaracion", "Aclaración"),
+    ("rectificacion", "Rectificación"),
+    ("correccion", "Rectificación"),
+    ("consulta", "Consulta"),
+    ("proyecto", "Proyecto"),
+    ("contrato", "Contrato"),
+)
+
+
+def _tipo_doc_general(nombre: str, codigo: str | None) -> str | None:
+    norm = _norm_simple(nombre)
+    for clave, etiqueta in _TIPOS_DOC_GENERAL:
+        if clave in norm:
+            return etiqueta
+    # Códigos útiles de GeneralContractDocuments-2.08 (9=Memoria justificativa, 7=Informe, 4=Acta)
+    if codigo in ("9", "10"):
+        return "Memoria"
+    if codigo == "4":
+        return "Acta"
+    return None
+
+
+def _documentos_pliegos(cfs) -> tuple[list[str], list[dict]]:
+    """Devuelve `(urls_pliegos, documentos)` con tipo y nombre real de cada documento.
+
+    `urls_pliegos` mantiene exactamente las URLs de PCAP, PPT y adicionales (para no romper
+    compatibilidad ni alertas). `documentos` incluye además el tipo (PCAP, PPT, Memoria,
+    Estudio económico, Acta…) y el nombre real del fichero.
+    """
+    urls: list[str] = []
+    docs: list[dict] = []
+    vistos_doc: set[str] = set()
+
+    fuentes_pliego = (
+        ("cac:LegalDocumentReference", "PCAP", "Pliego de cláusulas administrativas (PCAP)"),
+        ("cac:TechnicalDocumentReference", "PPT", "Pliego de prescripciones técnicas (PPT)"),
+        ("cac:AdditionalDocumentReference", "Adicional", "Documento adicional"),
+    )
+    for ruta, tipo, defecto in fuentes_pliego:
+        for ref in cfs.findall(ruta, NS):
+            uri = _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:URI")
+            if not uri:
+                continue
+            if uri not in urls:
+                urls.append(uri)
+            if uri not in vistos_doc:
+                vistos_doc.add(uri)
+                nombre = (
+                    _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:FileName")
+                    or _txt(ref, "cbc:ID")
+                    or defecto
+                )
+                docs.append({"tipo": tipo, "nombre": nombre, "url": uri})
+
+    # Documentos generales comercialmente relevantes (Memoria, Estudio económico, Actas, etc.).
+    generales = 0
+    for doc in cfs.findall("cac-pe:GeneralDocument", NS):
+        if generales >= 12:
+            break
+        ref = doc.find("cac-pe:GeneralDocumentDocumentReference", NS)
+        if ref is None:
+            continue
+        uri = _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:URI")
+        if not uri or uri in vistos_doc:
+            continue
+        nombre = _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:FileName") or _txt(ref, "cbc:ID")
+        if not nombre:
+            continue
+        codigo = _txt(ref, "cbc:DocumentTypeCode")
+        tipo = _tipo_doc_general(nombre, codigo)
+        if not tipo:
+            continue
+        vistos_doc.add(uri)
+        docs.append({"tipo": tipo, "nombre": nombre, "url": uri})
+        generales += 1
+
+    return urls, docs
 
 
 def _urls_pliegos(cfs) -> list[str]:
@@ -189,17 +495,7 @@ def _urls_pliegos(cfs) -> list[str]:
     LegalDocumentReference = pliego de cláusulas administrativas,
     TechnicalDocumentReference = pliego de prescripciones técnicas.
     """
-    urls: list[str] = []
-    for ruta in (
-        "cac:LegalDocumentReference",
-        "cac:TechnicalDocumentReference",
-        "cac:AdditionalDocumentReference",
-    ):
-        for ref in cfs.findall(ruta, NS):
-            uri = _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:URI")
-            if uri and uri not in urls:
-                urls.append(uri)
-    return urls
+    return _documentos_pliegos(cfs)[0]
 
 
 def _fecha_publicacion(cfs) -> str | None:
@@ -279,17 +575,28 @@ def _texto_lotes(cfs) -> tuple[str | None, str | None, list[dict]]:
     return None, "\n".join(textos) or None, detalle
 
 
-def _urls_generales(cfs) -> list[str]:
+def _documentos_generales(cfs) -> tuple[list[str], list[dict]]:
     """Documentos de las consultas preliminares, que no traen pliegos como tales."""
     urls = []
+    docs = []
     for doc in cfs.findall("cac-pe:GeneralDocument", NS):
-        uri = _txt(
-            doc,
-            "cac-pe:GeneralDocumentDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI",
-        )
+        ref = doc.find("cac-pe:GeneralDocumentDocumentReference", NS)
+        if ref is None:
+            continue
+        uri = _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:URI")
         if uri and uri not in urls:
             urls.append(uri)
-    return urls
+            nombre = (
+                _txt(ref, "cac:Attachment/cac:ExternalReference/cbc:FileName")
+                or _txt(ref, "cbc:ID")
+                or "Documento de consulta"
+            )
+            docs.append({"tipo": "Consulta", "nombre": nombre, "url": uri})
+    return urls, docs
+
+
+def _urls_generales(cfs) -> list[str]:
+    return _documentos_generales(cfs)[0]
 
 
 def parsear_consulta_previa(entry, pmc) -> Licitacion | None:
@@ -310,7 +617,8 @@ def parsear_consulta_previa(entry, pmc) -> Licitacion | None:
     id_externo = id_entry.rstrip("/").rsplit("/", 1)[-1]
 
     proyecto = pmc.find("cac:ProcurementProject", NS)
-    parte = pmc.find("cac-pe:LocatedContractingParty/cac:Party", NS)
+    lcp = pmc.find("cac-pe:LocatedContractingParty", NS)
+    parte = lcp.find("cac:Party", NS) if lcp is not None else None
     enlace = entry.find("a:link", NS)
     estado_origen = _txt(pmc, "cbc-pe:PreliminaryMarketConsultationStatusCode")
     nuts = _txt(proyecto, "cac:RealizedLocation/cbc:CountrySubentityCode") if proyecto is not None else None
@@ -320,12 +628,16 @@ def parsear_consulta_previa(entry, pmc) -> Licitacion | None:
         or (_txt(proyecto, "cbc:Name") if proyecto is not None else None)
         or _txt(entry, "a:title")
     )
+    organo = _txt(parte, "cac:PartyName/cbc:Name")
+    contacto = _contacto_organo(lcp, parte)
+    nivel_admin, organo_padre = _jerarquia_organo(lcp, organo)
+    urls_docs, documentos = _documentos_generales(pmc)
 
     return Licitacion(
         fuente="placsp:consultas_previas",
         id_externo=f"consultas_previas:{id_externo}",
         expediente=_txt(pmc, "cbc:PreliminaryMarketConsultationID"),
-        organo=_txt(parte, "cac:PartyName/cbc:Name"),
+        organo=organo,
         nif_organo=_nif(parte),
         objeto=objeto,
         descripcion=_txt(proyecto, "cbc:Name") if proyecto is not None else None,
@@ -345,9 +657,34 @@ def parsear_consulta_previa(entry, pmc) -> Licitacion | None:
         lugar=_txt(proyecto, "cac:RealizedLocation/cbc:CountrySubentity") if proyecto is not None else None,
         ccaa=ccaa_desde_nuts(nuts),
         url_detalle=enlace.get("href") if enlace is not None else None,
-        urls_pliegos=_urls_generales(pmc),
+        urls_pliegos=urls_docs,
+        documentos=documentos,
+        nivel_admin=nivel_admin,
+        organo_padre=organo_padre,
+        **contacto,
         raw={"condiciones": _txt(pmc, "cbc:ConditionsText"), "id_entry": id_entry},
     )
+
+
+def _entero(valor: str | None) -> int | None:
+    if not valor:
+        return None
+    try:
+        n = int(float(valor.strip().replace(",", ".")))
+        return n if n >= 0 else None
+    except ValueError:
+        return None
+
+
+def _booleano(valor: str | None) -> bool | None:
+    if not valor:
+        return None
+    v = valor.strip().lower()
+    if v in ("true", "1", "si", "sí"):
+        return True
+    if v in ("false", "0", "no"):
+        return False
+    return None
 
 
 def _adjudicaciones(cfs) -> list[dict]:
@@ -360,15 +697,22 @@ def _adjudicaciones(cfs) -> list[dict]:
     """
     salida = []
     for r in cfs.findall("cac:TenderResult", NS):
+        ganador = r.find("cac:WinningParty", NS)
         salida.append({
             "lote": _txt(r, "cac:AwardedTenderedProject/cbc:ProcurementProjectLotID"),
-            "adjudicatario": _txt(r, "cac:WinningParty/cac:PartyName/cbc:Name"),
+            "adjudicatario": _txt(ganador, "cac:PartyName/cbc:Name"),
+            "nif_adjudicatario": _nif(ganador),
             "importe": (
                 _txt(r, "cac:AwardedTenderedProject/cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount")
                 or _txt(r, "cac:AwardedTenderedProject/cac:LegalMonetaryTotal/cbc:PayableAmount")),
             "fecha": _txt(r, "cbc:AwardDate"),
             "formalizacion": (_txt(r, "cac:Contract/cbc:IssueDate") or "").split("+")[0] or None,
             "resultado": _txt(r, "cbc:ResultCode"),
+            "num_ofertas": _entero(_txt(r, "cbc:ReceivedTenderQuantity")),
+            "oferta_min": _importe(_txt(r, "cbc:LowerTenderAmount")),
+            "oferta_max": _importe(_txt(r, "cbc:HigherTenderAmount")),
+            "ofertas_pyme": _entero(_txt(r, "cbc:SMEsReceivedTenderQuantity")),
+            "pyme_ganadora": _booleano(_txt(r, "cbc:SMEAwardedIndicator")),
         })
     return salida
 
@@ -382,30 +726,78 @@ def resumir_adjudicaciones(resultados: list[dict]) -> dict:
       veinte empresas en el mismo lote repite el importe del lote en cada resultado, y
       sumarlos lo multiplicaba por veinte;
     - fechas: la primera adjudicación y la primera formalización.
+    - competencia y NIF: exactos cuando hay un solo lote/resultado; con varios lotes se
+      conservan los datos lote a lote en `raw["adjudicaciones"]`.
     """
+    vacio = {
+        "adjudicatario": None, "nif_adjudicatario": None,
+        "importe_adjudicacion": None,
+        "fecha_adjudicacion": None, "fecha_formalizacion": None,
+        "num_ofertas": None, "oferta_mas_baja": None, "oferta_mas_alta": None,
+        "ofertas_pyme": None, "adjudicatario_pyme": None,
+    }
     if not resultados:
-        return {"adjudicatario": None, "importe_adjudicacion": None,
-                "fecha_adjudicacion": None, "fecha_formalizacion": None}
+        return vacio
     if len(resultados) == 1:
         r = resultados[0]
-        return {"adjudicatario": r["adjudicatario"], "importe_adjudicacion": r["importe"],
-                "fecha_adjudicacion": r["fecha"], "fecha_formalizacion": r["formalizacion"]}
+        return {
+            "adjudicatario": r["adjudicatario"],
+            "nif_adjudicatario": r.get("nif_adjudicatario"),
+            "importe_adjudicacion": r["importe"],
+            "fecha_adjudicacion": r["fecha"],
+            "fecha_formalizacion": r["formalizacion"],
+            "num_ofertas": r.get("num_ofertas"),
+            "oferta_mas_baja": r.get("oferta_min"),
+            "oferta_mas_alta": r.get("oferta_max"),
+            "ofertas_pyme": r.get("ofertas_pyme"),
+            "adjudicatario_pyme": r.get("pyme_ganadora"),
+        }
     ganadoras: list[str] = []
+    nifs: list[str] = []
     por_lote: dict = {}
+    ofertas_por_lote: dict = {}
+    pymes_por_lote: dict = {}
     for r in resultados:
         nombre = (r["adjudicatario"] or "").strip()
         if nombre and nombre not in ganadoras:
             ganadoras.append(nombre)
+        nif = (r.get("nif_adjudicatario") or "").strip()
+        if nif and nif not in nifs:
+            nifs.append(nif)
         importe = _importe(r["importe"])
         if nombre and importe is not None:
             por_lote[r["lote"]] = max(por_lote.get(r["lote"], 0.0), importe)
+        if r.get("num_ofertas") is not None:
+            ofertas_por_lote[r["lote"]] = max(ofertas_por_lote.get(r["lote"], 0), r["num_ofertas"])
+        if r.get("ofertas_pyme") is not None:
+            pymes_por_lote[r["lote"]] = max(pymes_por_lote.get(r["lote"], 0), r["ofertas_pyme"])
     fechas = sorted(r["fecha"] for r in resultados if r["fecha"])
     formalizaciones = sorted(r["formalizacion"] for r in resultados if r["formalizacion"])
+    # Con un único lote (ej. acuerdo marco con varios adjudicatarios), el rango y PYME
+    # siguen siendo de esa misma licitación; con varios lotes distintos, el detalle va por lote.
+    lotes_distintos = {r["lote"] for r in resultados if r["lote"] is not None}
+    un_solo_lote = len(lotes_distintos) <= 1
+    num_ofertas = (
+        max(ofertas_por_lote.values()) if ofertas_por_lote and un_solo_lote
+        else (round(sum(ofertas_por_lote.values()) / len(ofertas_por_lote)) if ofertas_por_lote else None)
+    )
+    ofertas_pyme = (
+        max(pymes_por_lote.values()) if pymes_por_lote and un_solo_lote else None
+    )
+    mins = [r["oferta_min"] for r in resultados if r.get("oferta_min") is not None]
+    maxs = [r["oferta_max"] for r in resultados if r.get("oferta_max") is not None]
+    pyme_vals = [r["pyme_ganadora"] for r in resultados if r.get("pyme_ganadora") is not None]
     return {
         "adjudicatario": " · ".join(ganadoras) or None,
+        "nif_adjudicatario": " · ".join(nifs) or None,
         "importe_adjudicacion": sum(por_lote.values()) if por_lote else None,
         "fecha_adjudicacion": fechas[0] if fechas else None,
         "fecha_formalizacion": formalizaciones[0] if formalizaciones else None,
+        "num_ofertas": num_ofertas,
+        "oferta_mas_baja": min(mins) if (un_solo_lote and mins) else None,
+        "oferta_mas_alta": max(maxs) if (un_solo_lote and maxs) else None,
+        "ofertas_pyme": ofertas_pyme,
+        "adjudicatario_pyme": (pyme_vals[0] if len(set(pyme_vals)) == 1 else None),
     }
 
 
@@ -425,7 +817,8 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
     id_externo = id_entry.rstrip("/").rsplit("/", 1)[-1]
 
     proyecto = cfs.find("cac:ProcurementProject", NS)
-    parte = cfs.find("cac-pe:LocatedContractingParty/cac:Party", NS)
+    lcp = cfs.find("cac-pe:LocatedContractingParty", NS)
+    parte = lcp.find("cac:Party", NS) if lcp is not None else None
 
     estado_origen = _txt(cfs, "cbc-pe:ContractFolderStatusCode")
     nuts = _txt(proyecto, "cac:RealizedLocation/cbc:CountrySubentityCode") if proyecto is not None else None
@@ -436,6 +829,13 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
     resultados = _adjudicaciones(cfs)
     adjudicacion = resumir_adjudicaciones(resultados)
     lote_num, lote_desc, lotes = _texto_lotes(cfs)
+    urls_pliegos, documentos = _documentos_pliegos(cfs)
+    peso_precio, peso_tecnico, peso_subjetivo, criterios = _criterios_adjudicacion(cfs)
+
+    organo = _txt(parte, "cac:PartyName/cbc:Name")
+    contacto = _contacto_organo(lcp, parte)
+    nivel_admin, organo_padre = _jerarquia_organo(lcp, organo)
+    prorroga_texto = _prorroga(proyecto)
 
     proc = _txt(cfs, "cac:TenderingProcess/cbc:ProcedureCode")
     sistema = _txt(cfs, "cac:TenderingProcess/cbc:ContractingSystemCode")
@@ -446,7 +846,7 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
         fuente=f"placsp:{dataset}",
         id_externo=f"{dataset}:{id_externo}",
         expediente=_txt(cfs, "cbc:ContractFolderID"),
-        organo=_txt(parte, "cac:PartyName/cbc:Name"),
+        organo=organo,
         nif_organo=_nif(parte),
         objeto=_txt(proyecto, "cbc:Name") if proyecto is not None else _txt(entry, "a:title"),
         descripcion=_txt(proyecto, "cbc:Description") if proyecto is not None else None,
@@ -470,12 +870,19 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
         lugar=_txt(proyecto, "cac:RealizedLocation/cbc:CountrySubentity") if proyecto is not None else None,
         ccaa=ccaa_desde_nuts(nuts),
         url_detalle=url_detalle,
-        urls_pliegos=_urls_pliegos(cfs),
+        urls_pliegos=urls_pliegos,
+        documentos=documentos,
         lote_num=lote_num,
         lote_desc=lote_desc,
         adjudicatario=adjudicacion["adjudicatario"],
+        nif_adjudicatario=adjudicacion["nif_adjudicatario"],
         importe_adjudicacion=adjudicacion["importe_adjudicacion"],
         fecha_adjudicacion=adjudicacion["fecha_adjudicacion"],
+        num_ofertas=adjudicacion["num_ofertas"],
+        oferta_mas_baja=adjudicacion["oferta_mas_baja"],
+        oferta_mas_alta=adjudicacion["oferta_mas_alta"],
+        ofertas_pyme=adjudicacion["ofertas_pyme"],
+        adjudicatario_pyme=adjudicacion["adjudicatario_pyme"],
         duracion_meses=meses,
         fecha_inicio_ejecucion=inicio,
         fecha_fin_prevista=fin,
@@ -483,9 +890,17 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
         fecha_formalizacion=adjudicacion["fecha_formalizacion"],
         fecha_anuncio_adjudicacion=_fecha_anuncio_adjudicacion(cfs),
         sda=SISTEMAS_SDA.get(sistema),
+        peso_precio=peso_precio,
+        peso_tecnico=peso_tecnico,
+        peso_subjetivo=peso_subjetivo,
+        prorroga_texto=prorroga_texto,
+        nivel_admin=nivel_admin,
+        organo_padre=organo_padre,
+        **contacto,
         raw={"id_entry": id_entry,
              **({"lotes": lotes} if lotes else {}),
-             # El detalle por lote, cuando hay más de un resultado.
+             **({"criterios": criterios} if criterios else {}),
+             # El detalle por lote, cuando hay más de un resultado o datos de competencia.
              **({"adjudicaciones": resultados} if len(resultados) > 1 else {})},
     )
 

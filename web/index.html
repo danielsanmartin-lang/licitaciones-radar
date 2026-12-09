@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Radar de Licitaciones</title>
+  <script>
+    try {
+      var t = localStorage.getItem('tema-app');
+      if (t === 'claro' || t === 'oscuro') document.documentElement.dataset.tema = t;
+    } catch (e) {}
+  </script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -351,6 +357,7 @@
                 <button id="mas-filtros-boton" class="boton-sec" aria-expanded="false"
                         aria-controls="mas-filtros">Más filtros</button>
                 <button id="limpiar-abrir" class="boton-sec">Limpiar sin revisar…</button>
+                <a id="exportar-excel" class="boton-sec" href="/api/bandeja.xlsx" download>Exportar Excel</a>
                 <a id="exportar" class="boton-sec" href="/api/export.csv" download>Exportar CSV</a>
                 <!-- «Más filtros»: una segunda fila que se despliega con el botón. Organismo y
                      empresa buscan el texto dentro del nombre (con sugerencias); las fechas son
@@ -376,6 +383,7 @@
                     <option value="1000000">Hasta 1.000.000 €</option>
                   </select>
                   <select id="f-fuente" aria-label="Fuente"><option value="">Todas las fuentes</option></select>
+                  <select id="f-nivel-admin" aria-label="Nivel de administración"><option value="">Cualquier administración</option></select>
                   <select id="f-sda" aria-label="Sistemas dinámicos de adquisición"
                           title="Un sistema dinámico de adquisición (SDA) no cierra como un concurso: admite que se adhieran empresas mientras esté vigente">
                     <option value="">Con y sin SDA</option>
@@ -474,6 +482,9 @@
                 pulsa «Seguir»; para un contrato que vence, pulsa «Seguir» en su tarjeta de
                 Vencimientos.
               </p>
+              <div class="filtros">
+                <a id="siguiendo-exportar" class="boton-sec" href="/api/siguiendo.xlsx" download>Exportar Excel</a>
+              </div>
               <h3 class="grupo-titulo">En plazo <span id="siguiendo-n-plazo" class="grupo-n"></span></h3>
               <div id="siguiendo-en-plazo" class="lista"></div>
               <h3 class="grupo-titulo">Plazo vencido o cerradas <span id="siguiendo-n-vencidas" class="grupo-n"></span></h3>
@@ -527,6 +538,7 @@
               <div class="filtros">
                 <input type="search" id="adjudicatarios-q" placeholder="Buscar una empresa…" autocomplete="off">
                 <select id="adjudicatarios-ambito" class="selector-ambito" aria-label="Ámbito"></select>
+                <a id="adjudicatarios-exportar" class="boton-sec" href="/api/adjudicatarios.xlsx" download>Exportar Excel</a>
               </div>
               <p id="adjudicatarios-contador" class="contador"></p>
               <div id="lista-adjudicatarios" class="lista"></div>
@@ -543,6 +555,7 @@
               <div class="filtros">
                 <input type="search" id="organismos-q" placeholder="Buscar un organismo…" autocomplete="off">
                 <select id="organismos-ambito" class="selector-ambito" aria-label="Ámbito"></select>
+                <a id="organismos-exportar" class="boton-sec" href="/api/organismos.xlsx" download>Exportar Excel</a>
               </div>
               <p id="organismos-contador" class="contador"></p>
               <div id="lista-organismos" class="lista"></div>
@@ -690,6 +703,22 @@
                   <label class="check"><input type="checkbox" id="auto-avisos"> Avisarme cuando entre algo nuevo</label>
                   <label class="check"><input type="checkbox" id="auto-sonido"> Con sonido</label>
                   <span id="auto-aviso" class="pista"></span>
+                </div>
+              </div>
+
+              <div class="buscar-manual automatica">
+                <div>
+                  <strong>Apariencia</strong>
+                  <p class="pista">Elige el tema de la aplicación o deja que siga el aspecto de macOS.</p>
+                </div>
+                <div class="auto-controles">
+                  <label class="check">Tema
+                    <select id="tema-app" aria-label="Tema de la aplicación">
+                      <option value="auto">Automático (sistema)</option>
+                      <option value="claro">Claro</option>
+                      <option value="oscuro">Oscuro</option>
+                    </select>
+                  </label>
                 </div>
               </div>
             </section>

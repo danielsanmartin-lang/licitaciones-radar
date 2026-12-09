@@ -101,8 +101,88 @@ def _filtros_bandeja(params: dict) -> dict:
         publicada_hasta=params.get("publicada_hasta") or None,
         importe_max=float(params["importe_max"]) if params.get("importe_max") else None,
         sda=params.get("sda") or None,
+        nivel_admin=params.get("nivel_admin") or None,
         orden=params.get("orden", consultas.ORDEN_POR_DEFECTO),
     )
+
+
+def _construir_lotes_detalle(raw: dict, lotes_encajan: list[dict]) -> list[dict]:
+    """Combina los lotes de PLACSP (`raw['lotes']`), sus adjudicaciones por lote
+    (`raw['adjudicaciones']`) y cuáles encajan con los perfiles (`lotes_encajan`)."""
+    lotes = raw.get("lotes") or []
+    adjs = raw.get("adjudicaciones") or []
+    if not lotes and not adjs:
+        return []
+    encajan_nums = {str(le.get("lote")) for le in (lotes_encajan or []) if le.get("lote") is not None}
+    encajan_nombres = {(le.get("nombre") or "").strip().lower() for le in (lotes_encajan or []) if le.get("nombre")}
+    por_lote_adj: dict[str, list[dict]] = {}
+    for a in adjs:
+        clave = str(a.get("lote")) if a.get("lote") is not None else ""
+        por_lote_adj.setdefault(clave, []).append(a)
+
+    salida: list[dict] = []
+    if lotes:
+        for l in lotes:
+            num = str(l.get("lote")) if l.get("lote") is not None else ""
+            nombre = l.get("nombre")
+            encaja = (
+                (bool(num) and num in encajan_nums)
+                or (bool(nombre) and nombre.strip().lower() in encajan_nombres)
+            )
+            res = por_lote_adj.get(num) or []
+            ganadores = list(dict.fromkeys(r["adjudicatario"] for r in res if r.get("adjudicatario")))
+            nifs = list(dict.fromkeys(r["nif_adjudicatario"] for r in res if r.get("nif_adjudicatario")))
+            imp_adj = None
+            for r in res:
+                if r.get("importe") is not None:
+                    try:
+                        imp_adj = float(r["importe"])
+                        break
+                    except (TypeError, ValueError):
+                        pass
+            imp_lic = None
+            if l.get("importe") is not None:
+                try:
+                    imp_lic = float(l["importe"])
+                except (TypeError, ValueError):
+                    pass
+            num_of = next((r["num_ofertas"] for r in res if r.get("num_ofertas") is not None), None)
+            fecha_adj = next((r["fecha"] for r in res if r.get("fecha")), None)
+            salida.append({
+                "lote": l.get("lote"),
+                "nombre": nombre,
+                "descripcion": l.get("descripcion"),
+                "cpv": l.get("cpv") or [],
+                "importe": imp_lic,
+                "encaja": encaja,
+                "adjudicatario": " · ".join(ganadores) or None,
+                "nif_adjudicatario": " · ".join(nifs) or None,
+                "importe_adjudicacion": imp_adj,
+                "fecha_adjudicacion": fecha_adj,
+                "num_ofertas": num_of,
+            })
+    else:
+        for a in adjs:
+            imp_adj = None
+            if a.get("importe") is not None:
+                try:
+                    imp_adj = float(a["importe"])
+                except (TypeError, ValueError):
+                    pass
+            salida.append({
+                "lote": a.get("lote"),
+                "nombre": None,
+                "descripcion": None,
+                "cpv": [],
+                "importe": None,
+                "encaja": str(a.get("lote")) in encajan_nums if a.get("lote") is not None else False,
+                "adjudicatario": a.get("adjudicatario"),
+                "nif_adjudicatario": a.get("nif_adjudicatario"),
+                "importe_adjudicacion": imp_adj,
+                "fecha_adjudicacion": a.get("fecha"),
+                "num_ofertas": a.get("num_ofertas"),
+            })
+    return salida
 
 
 class Manejador(BaseHTTPRequestHandler):
@@ -563,8 +643,62 @@ class Manejador(BaseHTTPRequestHandler):
             d = dict(fila)
             d["cpv"] = (d.get("cpv") or "").split()
             d["urls_pliegos"] = json.loads(d.get("urls_pliegos") or "[]")
+            try:
+                d["documentos"] = json.loads(d.get("documentos") or "[]")
+            except (ValueError, TypeError):
+                d["documentos"] = []
+            try:
+                raw_dict = json.loads(d.get("raw") or "{}")
+                if not isinstance(raw_dict, dict):
+                    raw_dict = {}
+            except (ValueError, TypeError):
+                raw_dict = {}
             d.pop("raw", None)
             d["lotes_encajan"] = consultas._lotes_encajan(d.get("lotes_encajan"))
+            d["lotes_detalle"] = _construir_lotes_detalle(raw_dict, d["lotes_encajan"])
+            d["criterios"] = raw_dict.get("criterios") or []
+
+            # Si falta algún dato enriquecido en este anuncio (p. ej. un anuncio de TED o
+            # una adjudicación sin los criterios/contacto/lotes del pliego), lo heredamos
+            # de otro anuncio del mismo expediente (`clave_grupo`).
+            if d.get("clave_grupo"):
+                hermanos = self.con.execute(
+                    """SELECT raw, documentos, peso_precio, peso_tecnico, peso_subjetivo,
+                              num_ofertas, oferta_mas_baja, oferta_mas_alta,
+                              ofertas_pyme, adjudicatario_pyme, nif_adjudicatario,
+                              organo_telefono, organo_email, organo_web, organo_perfil_url,
+                              prorroga_texto, prorroga_meses, nivel_admin, organo_padre, dir3
+                         FROM licitaciones
+                        WHERE clave_grupo = ? AND id != ?
+                        ORDER BY CASE WHEN fuente LIKE 'placsp%' THEN 0 ELSE 1 END, id DESC""",
+                    (d["clave_grupo"], lic_id),
+                ).fetchall()
+                for h in hermanos:
+                    for campo in (
+                        "peso_precio", "peso_tecnico", "peso_subjetivo",
+                        "num_ofertas", "oferta_mas_baja", "oferta_mas_alta",
+                        "ofertas_pyme", "adjudicatario_pyme", "nif_adjudicatario",
+                        "organo_telefono", "organo_email", "organo_web", "organo_perfil_url",
+                        "prorroga_texto", "prorroga_meses", "nivel_admin", "organo_padre", "dir3",
+                    ):
+                        if d.get(campo) is None and h[campo] is not None:
+                            d[campo] = h[campo]
+                    if not d["documentos"] and h["documentos"]:
+                        try:
+                            d["documentos"] = json.loads(h["documentos"])
+                        except (ValueError, TypeError):
+                            pass
+                    if (not d["lotes_detalle"] or not d["criterios"]) and h["raw"]:
+                        try:
+                            hraw = json.loads(h["raw"])
+                        except (ValueError, TypeError):
+                            hraw = {}
+                        if isinstance(hraw, dict):
+                            if not d["lotes_detalle"]:
+                                d["lotes_detalle"] = _construir_lotes_detalle(hraw, d["lotes_encajan"])
+                            if not d["criterios"] and hraw.get("criterios"):
+                                d["criterios"] = hraw["criterios"]
+
             d["historial"] = consultas.historial(self.con, lic_id)
             d["categorias"] = consultas.categorias_de(self.con, lic_id)
             # Cuánto rebaja este organismo en lo que es esta licitación, y el mercado.
@@ -590,6 +724,43 @@ class Manejador(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._error(str(exc))
             self._csv(columnas, filas, "licitaciones.csv")
+
+        elif partes.path == "/api/bandeja.xlsx":
+            try:
+                cuerpo = consultas.bandeja_excel(self.con, **_filtros_bandeja(params))
+            except sqlite3.OperationalError as exc:
+                return self._error(f"Búsqueda no válida: {exc}")
+            except ValueError as exc:
+                return self._error(str(exc))
+            self._descarga(
+                cuerpo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                f"bandeja-{date.today().isoformat()}.xlsx")
+
+        elif partes.path == "/api/siguiendo.xlsx":
+            cuerpo = consultas.siguiendo_excel(self.con)
+            self._descarga(
+                cuerpo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                f"siguiendo-{date.today().isoformat()}.xlsx")
+
+        elif partes.path == "/api/organismos.xlsx":
+            try:
+                ambito = consultas.Ambito.de(params.get("perfil"), params.get("categoria"))
+            except ValueError as exc:
+                return self._error(str(exc))
+            cuerpo = consultas.organismos_excel(self.con, ambito=ambito, q=params.get("q") or None)
+            self._descarga(
+                cuerpo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                f"organismos-{date.today().isoformat()}.xlsx")
+
+        elif partes.path == "/api/adjudicatarios.xlsx":
+            try:
+                ambito = consultas.Ambito.de(params.get("perfil"), params.get("categoria"))
+            except ValueError as exc:
+                return self._error(str(exc))
+            cuerpo = consultas.adjudicatarios_excel(self.con, ambito=ambito, q=params.get("q") or None)
+            self._descarga(
+                cuerpo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                f"adjudicatarios-{date.today().isoformat()}.xlsx")
 
         elif partes.path == "/api/vencimientos.xlsx":
             try:

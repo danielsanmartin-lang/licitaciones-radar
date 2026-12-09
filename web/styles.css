@@ -132,8 +132,10 @@
   --transicion: 140ms ease;
 }
 
+:root[data-tema="claro"] { color-scheme: light; }
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-tema="claro"]) {
     --fondo: #12152b;
     --lateral: #0d1024;
     --panel: #1c2040;
@@ -182,6 +184,57 @@
     --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
     --sombra-2: 0 2px 6px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
   }
+}
+
+:root[data-tema="oscuro"] {
+  color-scheme: dark;
+  --fondo: #12152b;
+  --lateral: #0d1024;
+  --panel: #1c2040;
+  --ficha: #161a33;
+  --relleno: rgb(232 234 250 / .05);
+  --activo: rgb(110 128 255 / .16);
+  --borde: rgb(232 234 250 / .08);
+  --borde-fuerte: rgb(232 234 250 / .15);
+  --texto: #e8eafa;
+  --texto-sec: #a3a8c6;
+  --texto-ter: #6b7090;
+
+  --acento: #4f63ff;
+  --acento-texto: #a6b1ff;
+  --acento-tenue: rgb(91 109 255 / .18);
+  --acento-borde: rgb(110 128 255 / .45);
+  --verde: #4fd1a1;
+  --verde-tenue: rgb(79 209 161 / .14);
+  --ambar: #f2b45a;
+  --ambar-tenue: rgb(242 180 90 / .15);
+  --rojo: #ff6b85;
+  --rojo-tenue: rgb(255 107 133 / .15);
+  --turquesa: #7be9e4;
+  --turquesa-tenue: rgb(123 233 228 / .14);
+  --violeta: #a39cf0;
+  --violeta-tenue: rgb(163 156 240 / .16);
+
+  --serie-1: #3987e5;
+  --serie-2: #d95926;
+  --serie-3: #199e70;
+  --serie-4: #c98500;
+  --serie-5: #d55181;
+  --sec-1: #104281;
+  --sec-2: #1c5cab;
+  --sec-3: #3987e5;
+  --sec-4: #86b6ef;
+  --sec-5: #cde2fb;
+  --tinta-sec-1: #ffffff;
+  --tinta-sec-2: #ffffff;
+  --tinta-sec-3: #ffffff;
+  --tinta-sec-4: #0b1030;
+  --tinta-sec-5: #0b1030;
+  --serie-gris: #4a5078;
+  --serie-gris-2: #33385c;
+
+  --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
+  --sombra-2: 0 2px 6px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
 }
 
 /* En la app de macOS la barra de título va integrada, como en Zepo Desk: la barra lateral
@@ -2319,11 +2372,115 @@ progress:not([value]) { opacity: .7; }
  * que es lo que hace scroll en pantalla. */
 .solo-impresion { display: none; }
 
+/* --- Resaltado, píldoras enriquecidas, lotes, criterios, documentos y contacto --- */
+mark.resaltado {
+  background: var(--ambar-tenue);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.pill.criterios { background: var(--turquesa-tenue); color: var(--turquesa); }
+.pill.criterios-precio { background: var(--ambar-tenue); color: var(--ambar); }
+.pill.ofertas { background: var(--relleno); color: var(--texto-sec); }
+.pill.ofertas-baja { background: var(--verde-tenue); color: var(--verde); font-weight: 500; }
+.pill.prorroga { background: var(--violeta-tenue); color: var(--violeta); }
+.pill.lote-ok { background: var(--verde-tenue); color: var(--verde); font-weight: 600; }
+
+.lotes-lista {
+  display: grid;
+  gap: var(--e-2);
+  margin-top: var(--e-2);
+}
+.lote-item {
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: var(--e-2) var(--e-3);
+  background: var(--panel);
+}
+.lote-item.encaja {
+  border-color: var(--acento-borde);
+  background: var(--acento-tenue);
+}
+.lote-cab {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--e-2);
+}
+.lote-titulo { font-size: var(--txt-md); font-weight: 600; flex: 1; min-width: 140px; }
+.lote-imp { font-size: var(--txt-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
+.lote-desc { font-size: var(--txt-sm); color: var(--texto-sec); margin-top: 4px; }
+.lote-meta { font-size: var(--txt-xs); color: var(--texto-sec); margin-top: 6px; }
+
+.criterios-detalle {
+  margin-top: var(--e-3);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: var(--e-2) var(--e-3);
+  background: var(--panel);
+}
+.criterios-detalle summary {
+  cursor: pointer;
+  font-size: var(--txt-sm);
+  font-weight: 600;
+  color: var(--texto);
+}
+.criterios-lista {
+  list-style: none;
+  margin: var(--e-2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--e-2);
+}
+.criterio-cab {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--e-2);
+  font-size: var(--txt-sm);
+}
+.criterio-peso { font-variant-numeric: tabular-nums; }
+.criterio-nota { margin-top: 4px; white-space: pre-line; }
+
+.enlace-doc {
+  display: flex;
+  align-items: baseline;
+  gap: var(--e-2);
+  text-decoration: none;
+  padding: 4px 0;
+}
+.enlace-doc:hover .doc-nombre { text-decoration: underline; }
+.doc-tipo {
+  flex-shrink: 0;
+  font-size: var(--txt-xs);
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radio-sm);
+  background: var(--relleno);
+  color: var(--texto-sec);
+}
+.doc-nombre { word-break: break-word; }
+
+.contacto-organo {
+  display: grid;
+  gap: var(--e-2);
+  margin-top: var(--e-2);
+  font-size: var(--txt-sm);
+}
+.contacto-fila {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: var(--e-2);
+  align-items: baseline;
+}
+.contacto-etiqueta { color: var(--texto-sec); }
+
 @media print {
   @page { size: A4 portrait; }
   /* Los mismos valores que el `:root` claro: van después del bloque oscuro, así que ganan
-     aunque el sistema esté en oscuro. */
-  :root {
+     aunque el sistema esté en oscuro o el tema oscuro esté forzado. */
+  :root, :root[data-tema="oscuro"] {
     color-scheme: light;
     --fondo: #ffffff;
     --lateral: #f3f4f9;

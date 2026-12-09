@@ -287,8 +287,15 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
         )
 
     # También después de la fusión: el anuncio de TED que acaba de entrar en el expediente
-    # de un SDA de PLACSP pasa a serlo.
+    # de un SDA de PLACSP pasa a serlo, y los anuncios de TED sin comunidad la heredan de
+    # su expediente o de su órgano ya conocido en PLACSP/Cataluña.
     db.propagar_sda(con)
+    heredadas_ccaa = db.heredar_ccaa_ted(con)
+    if heredadas_ccaa:
+        log.info(
+            "%-28s %6d anuncios de TED heredan comunidad autónoma",
+            "ccaa ted", heredadas_ccaa,
+        )
     # Y las adjudicaciones que acaban de entrar en el expediente de su licitación toman
     # de ella la duración para estimar cuándo acaban (sobre todo las de TED).
     db.estimar_fin_por_expediente(con)
