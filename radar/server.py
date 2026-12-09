@@ -20,8 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import (automatica, avisos_adjudicacion, bajas, busqueda, categorias, consultas, db,
-               desglose, enlaces, pipeline, relicitacion, rutas)
+from . import (automatica, avisos_adjudicacion, avisos_cambios, bajas, busqueda, categorias,
+               consultas, db, desglose, enlaces, pipeline, relicitacion, rutas)
 from .db import ESTADOS_REVISION
 from .sources.base import NUTS2_CCAA
 
@@ -277,6 +277,8 @@ class Manejador(BaseHTTPRequestHandler):
             self._json({
                 "adjudicaciones": avisos_adjudicacion.pendientes(self.con),
                 "relicitaciones": relicitacion.pendientes(self.con),
+                # Plazo movido, documentos nuevos, rectificación o anulación.
+                "cambios": avisos_cambios.pendientes(self.con),
             })
 
         elif partes.path == "/api/otras":
@@ -667,8 +669,10 @@ class Manejador(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._error(str(exc))
             if estado in avisos_adjudicacion.ESTADOS_SEGUIDOS:
-                # Si ya estaba adjudicada, lo estás viendo ahora: no se avisa luego.
+                # Si ya estaba adjudicada, lo estás viendo ahora: no se avisa luego. Y su
+                # plazo y documentos de ahora son la referencia de los avisos de cambios.
                 avisos_adjudicacion.reconocer(self.con, lic_id)
+                avisos_cambios.reconocer(self.con, lic_id)
             self.con.commit()
             # Los anuncios del expediente que han cambiado: la bandeja los actualiza en
             # su sitio en lugar de recargarse entera.
@@ -676,7 +680,7 @@ class Manejador(BaseHTTPRequestHandler):
 
         elif partes.path == "/api/avisos-al-abrir/vistos":
             # «OK» en el diálogo: lo enseñado deja de avisarse.
-            listas = {k: cuerpo.get(k) for k in ("adjudicaciones", "relicitaciones")}
+            listas = {k: cuerpo.get(k) for k in ("adjudicaciones", "relicitaciones", "cambios")}
             for k, v in listas.items():
                 if v is not None and not (isinstance(v, list)
                                           and all(isinstance(c, str) for c in v)):
@@ -686,6 +690,8 @@ class Manejador(BaseHTTPRequestHandler):
                 n += avisos_adjudicacion.marcar_vistas(self.con, listas["adjudicaciones"])
             if listas["relicitaciones"]:
                 n += relicitacion.marcar_vistas(self.con, listas["relicitaciones"])
+            if listas["cambios"]:
+                n += avisos_cambios.marcar_vistos(self.con, listas["cambios"])
             self.con.commit()
             self._json({"ok": True, "vistos": n})
 
@@ -879,6 +885,8 @@ def arrancar(puerto: int = 8811, ruta_bd: Path | None = None) -> ThreadingHTTPSe
         automatica.preparar_marca(con)
         # Y de las adjudicaciones de lo que sigues, igual: las que ya había no se avisan.
         avisos_adjudicacion.preparar(con)
+        # Y de los cambios: la foto de lo seguido que todavía no tiene ninguna.
+        avisos_cambios.preparar(con)
     finally:
         con.close()
     servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)

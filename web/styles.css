@@ -1318,6 +1318,11 @@ progress:not([value]) { opacity: .7; }
 .adjudicadas-lista .quien { font-size: var(--txt-sm); color: var(--texto-sec); }
 .adjudicadas-lista .gano { font-weight: 600; color: var(--verde); }
 .adjudicadas-lista .cuando { font-weight: 600; color: var(--acento-texto); }
+.adjudicadas-lista .cambio { font-weight: 600; color: var(--ambar); }
+/* Los que abren su ficha al pulsarlos. */
+.adjudicadas-lista li.con-ficha { cursor: pointer; }
+.adjudicadas-lista li.con-ficha:hover,
+.adjudicadas-lista li.con-ficha:focus-visible { border-color: var(--acento); }
 /* «Encaja el lote 3 · …»: lo que de verdad interesa de un contrato con muchos lotes. */
 .lote-encaja {
   margin-top: 4px;

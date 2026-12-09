@@ -282,6 +282,17 @@ CREATE TABLE IF NOT EXISTS avisos_adjudicacion (
     adjudicatario TEXT NOT NULL,
     visto_en      TEXT NOT NULL
 );
+
+-- La última foto enseñada de lo que sigues: plazo, documentos, rectificaciones y si está
+-- anulada (ver `avisos_cambios`). Si cambia, se avisa al abrir.
+CREATE TABLE IF NOT EXISTS avisos_cambios (
+    clave           TEXT PRIMARY KEY,
+    plazo           TEXT,
+    pliegos         TEXT NOT NULL DEFAULT '[]',
+    rectificaciones TEXT NOT NULL DEFAULT '[]',
+    anulada         INTEGER NOT NULL DEFAULT 0,
+    visto_en        TEXT NOT NULL
+);
 """
 
 # «vista» es lo que deja «Limpiar sin revisar»: ya no cuenta como pendiente, pero sigue en

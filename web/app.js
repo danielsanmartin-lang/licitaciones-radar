@@ -1436,17 +1436,53 @@ function cerrarArranque() {
 // - cada licitación que sigues o en la que te has presentado y tiene adjudicatario
 //   nuevo: quién ganó y por cuánto (ver `radar/avisos_adjudicacion.py`);
 // - las relicitaciones esperadas cuya ventana se abre: el momento de llamar al cliente
-//   antes de que salga el pliego (ver `radar/relicitacion.py`).
+//   antes de que salga el pliego (ver `radar/relicitacion.py`);
+// - lo que sigues y ha cambiado: plazo ampliado o adelantado, documentos nuevos,
+//   rectificación de TED o anulación (ver `radar/avisos_cambios.py`).
 // Solo se quita con «OK», que apunta lo enseñado en el servidor para no volver a avisar.
+// Pulsar un elemento con ficha hace lo mismo que «OK» y abre esa ficha.
 
 // Lo que hay en pantalla, para apuntarlo al pulsar «OK»; null si no está abierto.
 let avisosEnPantalla = null;
 
-function itemAviso(que, quien, linea, clase = 'gano') {
+function itemAviso(que, quien, linea, clase = 'gano', id = null) {
   const li = document.createElement('li');
   li.append(crear('span', 'que', que || 'Licitación sin título'),
             crear('span', 'quien', quien || ''), crear('span', clase, linea));
+  if (id != null) {
+    li.classList.add('con-ficha');
+    li.tabIndex = 0;
+    li.title = 'Abrir la ficha (cierra el aviso, como «OK»)';
+    const abrir = () => { cerrarAdjudicaciones(); abrirPanel(id); };
+    li.addEventListener('click', abrir);
+    li.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); abrir(); }
+    });
+  }
   return li;
+}
+
+// Lo que ha cambiado de un expediente que sigues, en una línea.
+function textoCambios(cambios) {
+  return cambios.map((c) => {
+    if (c.tipo === 'anulada') return 'Anulada o desistida';
+    if (c.tipo === 'plazo_ampliado') {
+      return `Plazo ampliado: del ${fmtFecha(c.antes)} al ${fmtFecha(c.ahora)}`;
+    }
+    if (c.tipo === 'plazo_adelantado') {
+      return `Plazo adelantado: del ${fmtFecha(c.antes)} al ${fmtFecha(c.ahora)}`;
+    }
+    if (c.tipo === 'plazo_publicado') return `Ya tiene fin de plazo: ${fmtFecha(c.ahora)}`;
+    if (c.tipo === 'documentos') {
+      return c.n === 1 ? 'Un documento nuevo en los pliegos'
+        : `${c.n} documentos nuevos en los pliegos`;
+    }
+    if (c.tipo === 'rectificacion') {
+      return c.n === 1 ? 'Rectificación publicada en TED'
+        : `${c.n} rectificaciones publicadas en TED`;
+    }
+    return '';
+  }).filter(Boolean).join(' · ');
 }
 
 async function avisarAdjudicaciones() {
@@ -1459,11 +1495,17 @@ async function avisarAdjudicaciones() {
   }
   const adj = (r && r.adjudicaciones) || [];
   const reli = (r && r.relicitaciones) || [];
+  const camb = (r && r.cambios) || [];
   // Dos llamadas casi a la vez (entrar y terminar la búsqueda): solo pinta la primera.
-  if ((!adj.length && !reli.length) || avisosEnPantalla || enArranque) return;
+  if ((!adj.length && !reli.length && !camb.length) || avisosEnPantalla || enArranque) return;
   avisosEnPantalla = { adjudicaciones: adj.map((a) => a.clave),
-                       relicitaciones: reli.map((a) => a.clave) };
+                       relicitaciones: reli.map((a) => a.clave),
+                       cambios: camb.map((a) => a.clave) };
   const titulos = [];
+  if (camb.length) {
+    titulos.push(camb.length === 1 ? 'Ha cambiado algo que sigues'
+      : `Han cambiado ${camb.length} licitaciones que sigues`);
+  }
   if (adj.length) {
     titulos.push(adj.length === 1 ? 'Se ha adjudicado algo que sigues'
       : `Se han adjudicado ${adj.length} licitaciones que sigues`);
@@ -1475,14 +1517,20 @@ async function avisarAdjudicaciones() {
   $('adjudicadas-titulo').textContent = titulos.join(' · ');
   const lista = $('adjudicadas-lista');
   lista.textContent = '';
-  const dos = adj.length && reli.length;
-  if (dos) lista.appendChild(crear('li', 'seccion', 'Adjudicaciones'));
+  // Con más de un tipo de aviso, cada uno con su encabezado.
+  const varios = [adj, reli, camb].filter((l) => l.length).length > 1;
+  // Primero lo que cambia en lo que sigues: un plazo que se mueve es lo más urgente.
+  if (camb.length && varios) lista.appendChild(crear('li', 'seccion', 'Cambios en lo que sigues'));
+  for (const c of camb) {
+    lista.appendChild(itemAviso(c.objeto, c.organo, textoCambios(c.cambios), 'cambio', c.id));
+  }
+  if (adj.length && varios) lista.appendChild(crear('li', 'seccion', 'Adjudicaciones'));
   for (const a of adj) {
     lista.appendChild(itemAviso(a.objeto, a.organo, `Ganó ${a.adjudicatario}`
       + (a.importe_adjudicacion != null ? ` por ${fmtImporte(a.importe_adjudicacion)}` : '')
-      + (a.fecha_adjudicacion ? ` · ${fmtFecha(a.fecha_adjudicacion)}` : '')));
+      + (a.fecha_adjudicacion ? ` · ${fmtFecha(a.fecha_adjudicacion)}` : ''), 'gano', a.id));
   }
-  if (dos) lista.appendChild(crear('li', 'seccion', 'Relicitaciones que se acercan'));
+  if (reli.length && varios) lista.appendChild(crear('li', 'seccion', 'Relicitaciones que se acercan'));
   for (const a of reli) {
     const cuando = a.abierta ? `Debería salir ya (${a.texto})`
       : `Debería salir en ${a.texto}`;
