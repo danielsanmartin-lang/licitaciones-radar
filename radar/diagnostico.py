@@ -15,7 +15,7 @@ Dos reglas que dan forma a este módulo:
 2. **Toda comprobación que no sale «ok» trae remedio.** Un diagnóstico que dice «algo va
    mal» y deja al usuario buscando en el README no vale para nada.
 
-La lógica vive aquí y no en `radar.py` por el mismo motivo que `consultas.py` está
+La lógica vive aquí y no en `radar.py` por el mismo motivo que `consultas` está
 separado de `server.py`: para poder probarla sin montar el andamio. El CLI, además, no se
 puede importar desde los tests, porque `import radar` choca con el paquete `radar/`.
 """

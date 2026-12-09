@@ -1,0 +1,290 @@
+"""Empresas y organismos: favoritos, el ranking de adjudicatarios y de competencia, los
+contratos de una empresa y los motivos de descarte.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from .. import db
+from ._comun import _GRUPO, _normalizar_busqueda, Ambito, empresas_en, normalizar_empresa
+
+
+# --- Favoritos ----------------------------------------------------------------------
+#
+# Empresas y organismos que se quieren tener a mano. Van en la base, como el triaje: son
+# decisiones de quien usa la herramienta y tienen que sobrevivir a reinstalar la app.
+
+
+TIPOS_FAVORITO = ("empresa", "organismo")
+
+
+def clave_favorito(tipo: str, nombre: str | None) -> str | None:
+    if tipo == "empresa":
+        return normalizar_empresa(nombre)
+    return (nombre or "").strip() or None
+
+
+def favoritos(con: sqlite3.Connection) -> dict:
+    """Los favoritos de cada tipo, por orden alfabético, que es como se buscan."""
+    salida: dict = {t: [] for t in TIPOS_FAVORITO}
+    for f in con.execute(
+            "SELECT tipo, clave, nombre FROM favoritos ORDER BY nombre COLLATE NOCASE"):
+        salida[f["tipo"]].append({"nombre": f["nombre"], "clave": f["clave"]})
+    return salida
+
+
+def claves_favoritas(con: sqlite3.Connection, tipo: str) -> set[str]:
+    return {f[0] for f in con.execute("SELECT clave FROM favoritos WHERE tipo = ?", (tipo,))}
+
+
+def fijar_favorito(con: sqlite3.Connection, tipo: str, nombre: str, favorito: bool) -> dict:
+    """Añade o quita un favorito. Devuelve todos, para repintar los botones de una vez."""
+    if tipo not in TIPOS_FAVORITO:
+        raise ValueError(f"tipo no válido: {tipo}. Válidos: {', '.join(TIPOS_FAVORITO)}")
+    clave = clave_favorito(tipo, nombre)
+    if not clave:
+        raise ValueError("falta el nombre")
+    if favorito:
+        con.execute(
+            """INSERT INTO favoritos (tipo, clave, nombre, creado_en) VALUES (?, ?, ?, ?)
+               ON CONFLICT(tipo, clave) DO UPDATE SET nombre = excluded.nombre""",
+            (tipo, clave, nombre.strip(), db.ahora()))
+    else:
+        con.execute("DELETE FROM favoritos WHERE tipo = ? AND clave = ?", (tipo, clave))
+    con.commit()
+    return favoritos(con)
+
+
+def _fichas_del_ambito(ambito: Ambito | None) -> tuple[str, list]:
+    """Las fichas sobre las que se hace el ranking, una vez cada una.
+
+    Sin ámbito son las que casan con algún perfil, como fue siempre la pestaña. Se
+    deduplica aquí y no con un `GROUP BY l.id` sobre el cruce porque, además, es lo que
+    decide por dónde entra la consulta (ver `competencia`).
+    """
+    if ambito is None or not (ambito.perfil or ambito.categoria):
+        return "SELECT DISTINCT licitacion_id AS lid FROM matches", []
+    sub, params = ambito.fichas()
+    return f"SELECT lid FROM ({sub})", params
+
+
+def _emparejar_nifs(adjudicatario: str | None, nif_adjudicatario: str | None) -> list[tuple[str, str | None]]:
+    """Devuelve `[(empresa, nif_o_None), ...]` emparejando nombres y NIFs cuando cuadran."""
+    nombres = empresas_en(adjudicatario)
+    if not nombres:
+        return []
+    nifs = empresas_en(nif_adjudicatario) if nif_adjudicatario else []
+    if len(nifs) == len(nombres):
+        return list(zip(nombres, nifs))
+    if len(nombres) == 1 and len(nifs) == 1:
+        return [(nombres[0], nifs[0])]
+    return [(n, None) for n in nombres]
+
+
+def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
+    """Agrupa por empresa —con sus variantes de razón social y NIF/CIF— y ordena.
+
+    Lo comparten la pestaña Adjudicatarios y el bloque «Quién gana» de la Analítica: si
+    cada uno agrupara a su manera, la misma empresa saldría con dos cifras distintas.
+    Si dos variantes distintas comparten NIF/CIF (`nif_adjudicatario`), se fusionan en la
+    misma empresa aunque hayan cambiado de denominación o usen abreviaturas.
+    """
+    claves: dict[str, str | None] = {}
+    nif_a_clave: dict[str, str] = {}
+    clave_a_canonica: dict[str, str] = {}
+
+    def canonica(c: str) -> str:
+        while clave_a_canonica.get(c, c) != c:
+            c = clave_a_canonica[c]
+        return c
+
+    # Primera pasada ligera: enlazar claves normalizadas que compartan el mismo NIF/CIF.
+    filas_lista = list(filas)
+    for f in filas_lista:
+        nif_raw = f["nif_adjudicatario"] if "nif_adjudicatario" in f.keys() else None
+        if not nif_raw:
+            continue
+        for nombre, nif in _emparejar_nifs(f["adjudicatario"], nif_raw):
+            if not nif:
+                continue
+            if nombre not in claves:
+                claves[nombre] = normalizar_empresa(nombre)
+            c = claves[nombre]
+            if not c:
+                continue
+            prev = nif_a_clave.get(nif)
+            if prev is None:
+                nif_a_clave[nif] = c
+            else:
+                cp, cc = canonica(prev), canonica(c)
+                if cp != cc:
+                    # Preferimos la clave más larga como representante canónico.
+                    ganador, perdedor = (cp, cc) if len(cp) >= len(cc) else (cc, cp)
+                    clave_a_canonica[perdedor] = ganador
+
+    agrupado: dict[str, dict] = {}
+    for f in filas_lista:
+        nif_raw = f["nif_adjudicatario"] if "nif_adjudicatario" in f.keys() else None
+        pares = _emparejar_nifs(f["adjudicatario"], nif_raw)
+        # Con varias ganadoras, el contrato cuenta para cada una y el importe se reparte a
+        # partes iguales: la fila no dice cuánto se llevó cada cual, y dárselo entero a
+        # todas multiplicaría el mercado.
+        importe = (f["importe"] or 0) / len(pares) if pares else 0
+        g = f["g"] if "g" in f.keys() else None
+        for nombre, nif in pares:
+            if nombre not in claves:
+                # Memorizado: en toda la IT son decenas de miles de filas y unos pocos
+                # miles de nombres, y cada normalización son veinte expresiones regulares.
+                claves[nombre] = normalizar_empresa(nombre)
+            clave = claves[nombre]
+            if not clave:
+                continue
+            clave = canonica(clave)
+            entrada = agrupado.setdefault(
+                clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
+                        "organos": set(), "variantes": set(), "nifs": set(), "_importes": {}}
+            )
+            if g is None:
+                entrada["contratos"] += 1
+                entrada["importe"] += importe
+            else:
+                # Por expediente: un contrato de ocho lotes ganados por la misma empresa
+                # es UN contrato, y su importe es el mayor publicado, no la suma de
+                # anuncios.
+                previo = entrada["_importes"].get(g)
+                if previo is None:
+                    entrada["contratos"] += 1
+                entrada["_importes"][g] = max(previo or 0, importe)
+            if f["organo"]:
+                entrada["organos"].add(f["organo"])
+            entrada["variantes"].add(nombre)
+            if nif:
+                entrada["nifs"].add(nif)
+
+    salida = []
+    for datos in agrupado.values():
+        # Se muestra la variante más larga: suele ser la razón social completa.
+        datos["empresa"] = max(datos["variantes"], key=len)
+        datos["organos"] = len(datos["organos"])
+        datos["nifs"] = sorted(datos["nifs"])
+        importes = datos.pop("_importes")
+        if importes:
+            datos["importe"] = sum(importes.values())
+        datos.pop("variantes")
+        salida.append(datos)
+    salida.sort(key=lambda d: (-d["contratos"], -d["importe"]))
+    return salida[:limite], len(salida)
+
+
+def competencia(con: sqlite3.Connection, *, ambito: Ambito | None = None,
+                limite: int = 20) -> list[dict]:
+    """Quién se está llevando estos contratos y por cuánto.
+
+    Sale gratis del historial y probablemente vale más que las alertas de lo nuevo:
+    dice contra quién se compite, a qué precios y en qué organismos.
+
+    En la aplicación esto es la pestaña «Adjudicatarios» (`/api/adjudicatarios`); el
+    nombre de aquí se quedó del original y no lo ve nadie desde fuera. Con `ambito` se
+    mira un perfil concreto o una temática del mercado en lugar de todos los perfiles.
+    """
+    return adjudicatarios(con, ambito=ambito, limite=limite)["items"]
+
+
+def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
+                   q: str | None = None, limite: int = 20) -> dict:
+    """El ranking de `competencia`, con buscador y con cuántas empresas hay.
+
+    La pestaña Organismos tenía buscador y Adjudicatarios no, y el ranking enseña las
+    treinta primeras: una empresa con dos contratos no había forma de encontrarla. Se
+    busca sin acentos ni mayúsculas, como en Organismos, sobre el nombre que se enseña
+    y sobre la razón social ya normalizada, para que «s2 grupo slu» encuentre «S2 GRUPO
+    SOLUCIONES DE SEGURIDAD, S.L.U.». El puesto y las cifras son los del ranking entero:
+    buscar filtra, no recalcula.
+    """
+    # Deduplicar por licitación no es opcional: sin ello, una que casa con dos
+    # perfiles se contaba dos veces y el ranking no cuadraba con su propio
+    # desglose (Vodafone salía con 6 contratos y al abrirlo mostraba 4). Se hace
+    # con un DISTINCT sobre `matches` en lugar de un `GROUP BY l.id` sobre el
+    # cruce, porque además de deduplicar es lo que decide por dónde entra la
+    # consulta: partiendo de las ~3.000 filas de `matches` y buscando cada
+    # licitación por clave primaria, en vez de recorrer las 450.000 de
+    # `licitaciones`. Es la misma lección que `contratos_de`: 4,6 s -> 0,03 s.
+    sub, params = _fichas_del_ambito(ambito)
+    filas = con.execute(
+        f"""SELECT l.adjudicatario, l.nif_adjudicatario,
+                  COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe,
+                  l.organo
+             FROM ({sub}) m
+             JOIN licitaciones l ON l.id = m.lid
+            WHERE l.adjudicatario IS NOT NULL""",
+        params,
+    ).fetchall()
+    todas, distintas = _ranking_empresas(filas, len(filas))
+    buscado = _normalizar_busqueda(q)
+    clave_buscada = normalizar_empresa(q) if buscado else None
+    elegidas = [
+        e for e in todas
+        if not buscado or buscado in _normalizar_busqueda(e["empresa"])
+        or (clave_buscada and clave_buscada in (normalizar_empresa(e["empresa"]) or ""))
+    ]
+    return {"total": len(elegidas), "distintos": distintas, "items": elegidas[:limite]}
+
+
+def contratos_de(con: sqlite3.Connection, empresa: str, *,
+                 ambito: Ambito | None = None, limite: int = 60) -> list[dict]:
+    """Contratos de un adjudicatario, agrupando sus variantes de razón social.
+
+    El filtro fino tiene que hacerse en Python porque la agrupación de razones
+    sociales no se puede expresar en SQL. Traer las 99.000 filas adjudicadas de la
+    tabla entera para descartarlas aquí tardaba 2,2 segundos; entrando por
+    `matches` —o por `categorias`, con una temática— baja a milisegundos, porque son
+    unos cientos de filas.
+
+    Se probó además a acotar con un `LIKE` sobre el nombre, y era un error: el LIKE
+    va contra la columna sin normalizar, que lleva acentos ("INFORMACIÓN"), mientras
+    el término salía de la clave ya normalizada. Perdía variantes de la misma
+    empresa y el desglose no cuadraba con el ranking.
+    """
+    clave = normalizar_empresa(empresa)
+    if not clave:
+        return []
+
+    sub, params = _fichas_del_ambito(ambito)
+    filas = con.execute(
+        f"""SELECT l.id, l.objeto, l.organo, l.adjudicatario, l.fecha_adjudicacion,
+                  l.fecha_fin_prevista, l.url_detalle,
+                  COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe
+             FROM licitaciones l
+            WHERE l.adjudicatario IS NOT NULL
+              AND l.id IN ({sub})
+            ORDER BY l.fecha_adjudicacion DESC, l.id ASC""",
+        params,
+    ).fetchall()
+    salida = [dict(f) for f in filas
+              if any(normalizar_empresa(p) == clave for p in empresas_en(f["adjudicatario"]))]
+    return salida[:limite]
+
+
+def motivos_descarte(con: sqlite3.Connection) -> list[dict]:
+    """Por qué se descarta, para afinar los perfiles con datos en vez de a ojo.
+
+    Cuenta expedientes, como el resto de la aplicación. El triaje se guarda en todos
+    los anuncios del expediente (ver `db.ids_del_grupo`), así que contar filas de
+    `revisiones` diría "4 descartadas por importe bajo" donde hubo una sola decisión
+    sobre una licitación con cuatro anuncios.
+    """
+    return [
+        dict(f)
+        for f in con.execute(
+            f"""SELECT motivo, COUNT(*) AS total FROM (
+                    SELECT COALESCE(r.motivo_descarte, '(sin motivo)') AS motivo,
+                           {_GRUPO} AS g
+                      FROM revisiones r
+                      JOIN licitaciones l ON l.id = r.licitacion_id
+                     WHERE r.estado = 'descartado'
+                     GROUP BY g, motivo
+                )
+                GROUP BY motivo ORDER BY total DESC"""
+        )
+    ]

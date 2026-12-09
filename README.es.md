@@ -1441,7 +1441,8 @@ radar/
   model.py            el modelo común al que traducen todas las fuentes
   db.py               SQLite: esquema, migraciones, dedup e historial
   matching.py         el motor de reglas
-  consultas.py        las consultas de las vistas, la analítica y el CSV
+  consultas/          las consultas de las vistas, la analítica y el CSV, por vistas y en
+                      capas (`consultas/__init__.py` cuenta cuáles)
   pipeline.py         orquesta la ingesta: qué fuentes, en qué orden, por etapas
   server.py           servidor local (solo 127.0.0.1)
   busqueda.py         lanza la ingesta en segundo plano y su cerrojo
