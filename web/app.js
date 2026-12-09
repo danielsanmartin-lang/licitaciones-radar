@@ -4381,9 +4381,10 @@ FICHA_FLOTANTE.addEventListener('change', () => {
   if (!$('panel').hidden) $('panel-fondo').hidden = !fichaFlotante();
 });
 
-function cerrarCajon() {
-  // Lee el texto al momento y guarda por detrás: la ficha se puede cerrar ya.
-  guardarNotasPendientes();
+async function cerrarCajon() {
+  // Si la nota no se ha podido guardar, la ficha se queda abierta con el texto (y el
+  // aviso de abajo lo dice): cerrarla era perderla. Sin cambios, cierra sin esperar.
+  if (!(await guardarNotasPendientes())) return;
   notasFicha = null;
   $('panel').hidden = true;
   $('panel-fondo').hidden = true;
@@ -4605,8 +4606,9 @@ let pasadaPanel = 0;
 async function abrirPanel(id) {
   const mia = ++pasadaPanel;
   // Lo escrito en la ficha que se deja, antes de pedir la nueva (si es la misma, para
-  // que no vuelva con las notas de antes).
-  await guardarNotasPendientes();
+  // que no vuelva con las notas de antes). Si no se ha podido guardar, no se cambia de
+  // ficha: el texto sigue ahí para volver a intentarlo.
+  if (!(await guardarNotasPendientes())) return;
   let d;
   try {
     d = await (await fetch('/api/licitacion/' + id)).json();
