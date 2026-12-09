@@ -7,6 +7,9 @@ PLACSP no tiene API REST. Publica ficheros ATOM con carga CODICE 2.07:
   (`..._20260805_201501.atom`), así que la ingesta incremental consiste en seguir
   la cadena hasta cruzar el cursor de la última ejecución.
 - ZIP anuales para el histórico, con ficheros .atom de hasta 500 entradas dentro.
+- ZIP mensuales (`<dataset>_AAAAMM.zip`; el del mes en curso, hasta el día anterior).
+  Con ellos se cierra el hueco cuando la ingesta diaria llega al tope de páginas sin
+  alcanzar el cursor (ver `FuentePLACSP._cerrar_hueco`).
 
 Cuatro datasets, todos con el mismo formato. Las consultas preliminares de mercado
 son las más interesantes comercialmente: es la administración preguntando al
@@ -20,7 +23,7 @@ import logging
 import re
 import time
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Iterator
 from xml.etree import ElementTree as ET
@@ -28,7 +31,8 @@ from xml.etree import ElementTree as ET
 from .. import net, progreso, rutas
 from ..model import (
     ESTADO_ADJUDICADA, ESTADO_ANULADA, ESTADO_DESCONOCIDO, ESTADO_EVALUACION,
-    ESTADO_PREVIO, ESTADO_PUBLICADA, ESTADO_RESUELTA, Licitacion, duracion_a_meses,
+    ESTADO_PREVIO, ESTADO_PUBLICADA, ESTADO_RESUELTA, Licitacion, _importe,
+    duracion_a_meses,
 )
 from .base import ccaa_desde_nuts
 
@@ -346,6 +350,65 @@ def parsear_consulta_previa(entry, pmc) -> Licitacion | None:
     )
 
 
+def _adjudicaciones(cfs) -> list[dict]:
+    """Todos los `cac:TenderResult` de la entrada, uno por lote (o por ganadora).
+
+    Antes solo se leía el primero. Medido en el ZIP de 2026: el 15 % de las entradas con
+    resultado tenían más de uno, en 147 de cada mil con ganadoras distintas, y en 17 el
+    primero no tenía ganadora (desierto) y el siguiente sí, así que se guardaba sin
+    adjudicatario un expediente adjudicado.
+    """
+    salida = []
+    for r in cfs.findall("cac:TenderResult", NS):
+        salida.append({
+            "lote": _txt(r, "cac:AwardedTenderedProject/cbc:ProcurementProjectLotID"),
+            "adjudicatario": _txt(r, "cac:WinningParty/cac:PartyName/cbc:Name"),
+            "importe": (
+                _txt(r, "cac:AwardedTenderedProject/cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount")
+                or _txt(r, "cac:AwardedTenderedProject/cac:LegalMonetaryTotal/cbc:PayableAmount")),
+            "fecha": _txt(r, "cbc:AwardDate"),
+            "formalizacion": (_txt(r, "cac:Contract/cbc:IssueDate") or "").split("+")[0] or None,
+            "resultado": _txt(r, "cbc:ResultCode"),
+        })
+    return salida
+
+
+def resumir_adjudicaciones(resultados: list[dict]) -> dict:
+    """De todos los resultados, lo que cabe en una ficha.
+
+    - adjudicatario: las ganadoras distintas, en orden, unidas con « · » como hace TED
+      (`consultas.empresas_en` las vuelve a separar para los rankings);
+    - importe: por lote el mayor publicado, y la suma de los lotes. Un acuerdo marco con
+      veinte empresas en el mismo lote repite el importe del lote en cada resultado, y
+      sumarlos lo multiplicaba por veinte;
+    - fechas: la primera adjudicación y la primera formalización.
+    """
+    if not resultados:
+        return {"adjudicatario": None, "importe_adjudicacion": None,
+                "fecha_adjudicacion": None, "fecha_formalizacion": None}
+    if len(resultados) == 1:
+        r = resultados[0]
+        return {"adjudicatario": r["adjudicatario"], "importe_adjudicacion": r["importe"],
+                "fecha_adjudicacion": r["fecha"], "fecha_formalizacion": r["formalizacion"]}
+    ganadoras: list[str] = []
+    por_lote: dict = {}
+    for r in resultados:
+        nombre = (r["adjudicatario"] or "").strip()
+        if nombre and nombre not in ganadoras:
+            ganadoras.append(nombre)
+        importe = _importe(r["importe"])
+        if nombre and importe is not None:
+            por_lote[r["lote"]] = max(por_lote.get(r["lote"], 0.0), importe)
+    fechas = sorted(r["fecha"] for r in resultados if r["fecha"])
+    formalizaciones = sorted(r["formalizacion"] for r in resultados if r["formalizacion"])
+    return {
+        "adjudicatario": " · ".join(ganadoras) or None,
+        "importe_adjudicacion": sum(por_lote.values()) if por_lote else None,
+        "fecha_adjudicacion": fechas[0] if fechas else None,
+        "fecha_formalizacion": formalizaciones[0] if formalizaciones else None,
+    }
+
+
 def parsear_entry(entry, dataset: str) -> Licitacion | None:
     """Traduce un <entry> del ATOM a nuestro modelo. None si no es aprovechable."""
     cfs = entry.find("cac-pe:ContractFolderStatus", NS)
@@ -370,7 +433,8 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
     enlace = entry.find("a:link", NS)
     url_detalle = enlace.get("href") if enlace is not None else None
 
-    resultado = cfs.find("cac:TenderResult", NS)
+    resultados = _adjudicaciones(cfs)
+    adjudicacion = resumir_adjudicaciones(resultados)
     lote_num, lote_desc, lotes = _texto_lotes(cfs)
 
     proc = _txt(cfs, "cac:TenderingProcess/cbc:ProcedureCode")
@@ -409,22 +473,20 @@ def parsear_entry(entry, dataset: str) -> Licitacion | None:
         urls_pliegos=_urls_pliegos(cfs),
         lote_num=lote_num,
         lote_desc=lote_desc,
-        adjudicatario=_txt(resultado, "cac:WinningParty/cac:PartyName/cbc:Name") if resultado is not None else None,
-        importe_adjudicacion=(
-            _txt(resultado, "cac:AwardedTenderedProject/cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount")
-            or _txt(resultado, "cac:AwardedTenderedProject/cac:LegalMonetaryTotal/cbc:PayableAmount")
-        ) if resultado is not None else None,
-        fecha_adjudicacion=_txt(resultado, "cbc:AwardDate") if resultado is not None else None,
+        adjudicatario=adjudicacion["adjudicatario"],
+        importe_adjudicacion=adjudicacion["importe_adjudicacion"],
+        fecha_adjudicacion=adjudicacion["fecha_adjudicacion"],
         duracion_meses=meses,
         fecha_inicio_ejecucion=inicio,
         fecha_fin_prevista=fin,
         # Solo sirven para estimar el fin cuando no hay adjudicación con que calcularlo.
-        fecha_formalizacion=(
-            (_txt(resultado, "cac:Contract/cbc:IssueDate") or "").split("+")[0] or None
-            if resultado is not None else None),
+        fecha_formalizacion=adjudicacion["fecha_formalizacion"],
         fecha_anuncio_adjudicacion=_fecha_anuncio_adjudicacion(cfs),
         sda=SISTEMAS_SDA.get(sistema),
-        raw={"lotes": lotes, "id_entry": id_entry} if lotes else {"id_entry": id_entry},
+        raw={"id_entry": id_entry,
+             **({"lotes": lotes} if lotes else {}),
+             # El detalle por lote, cuando hay más de un resultado.
+             **({"adjudicaciones": resultados} if len(resultados) > 1 else {})},
     )
 
 
@@ -466,6 +528,38 @@ def parsear_atom(datos: bytes, dataset: str) -> tuple[list[Licitacion], str | No
             elem.clear()
 
     return licitaciones, url_siguiente, feed_updated
+
+
+def _instante(texto: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(texto.strip().replace("Z", "+00:00")) if texto else None
+    except ValueError:
+        return None
+
+
+def ya_visto(feed_updated: str | None, cursor: str | None) -> bool:
+    """¿Esta página es del cursor o anterior? Comparando instantes, no texto.
+
+    Como texto, «…+02:00» y «…+01:00» se ordenan mal en el cambio de hora: una página de
+    las 02:30+02:00 parecía posterior a una de las 02:00+01:00, que es media hora después.
+    """
+    if not cursor or not feed_updated:
+        return False
+    a, b = _instante(feed_updated), _instante(cursor)
+    if a is None or b is None or (a.tzinfo is None) != (b.tzinfo is None):
+        return feed_updated <= cursor
+    return a <= b
+
+
+def meses_entre(desde: str, hasta: date) -> list[str]:
+    """Los meses AAAAMM del instante `desde` al mes de `hasta`, ambos incluidos."""
+    inicio = _instante(desde)
+    anio, mes = (inicio.year, inicio.month) if inicio else (hasta.year, hasta.month)
+    salida = []
+    while (anio, mes) <= (hasta.year, hasta.month):
+        salida.append(f"{anio}{mes:02d}")
+        anio, mes = (anio + 1, 1) if mes == 12 else (anio, mes + 1)
+    return salida
 
 
 def _es_anio_en_curso(anio: int, hoy: date | None = None) -> bool:
@@ -514,15 +608,22 @@ class FuentePLACSP:
         carpeta, base = DATASETS[self.dataset]
         return f"{BASE}/{carpeta}/{base}.atom"
 
-    def _url_zip(self, anio: int) -> str:
+    def _url_zip(self, anio: int | str) -> str:
         carpeta, base = DATASETS[self.dataset]
         return f"{BASE}/{carpeta}/{base}_{anio}.zip"
 
-    def incremental(self, cursor: str | None) -> Iterator[Licitacion]:
-        """Sigue la cadena `rel=next` hasta cruzar el cursor de la última ingesta."""
+    def incremental(self, cursor: str | None, hoy: date | None = None) -> Iterator[Licitacion]:
+        """Sigue la cadena `rel=next` hasta cruzar el cursor de la última ingesta.
+
+        Si se llega al tope de páginas sin cruzarlo, lo que falta se trae de los ZIP
+        mensuales antes de dar el cursor por bueno: antes se escribía igual el cursor
+        nuevo y ese tramo se perdía para siempre. Bastaban unos días con la aplicación
+        cerrada, o que PLACSP volviera de un parón con todo de golpe.
+        """
         url = self._url_feed
         paginas = 0
         vistas = set()
+        alcanzado = False
 
         while url and paginas < self.max_paginas:
             if url in vistas:  # la cadena de PLACSP se ha visto ciclar alguna vez
@@ -547,7 +648,8 @@ class FuentePLACSP:
             yield from licitaciones
 
             # Paramos cuando el snapshot es anterior al cursor: ya lo teníamos.
-            if cursor and feed_updated and feed_updated <= cursor:
+            if ya_visto(feed_updated, cursor):
+                alcanzado = True
                 log.info("%s: alcanzado el cursor %s tras %d página(s)", self.nombre, cursor, paginas)
                 break
             if not cursor and paginas >= self.paginas_primera_vez:
@@ -564,12 +666,52 @@ class FuentePLACSP:
 
             url = siguiente
 
-        if paginas >= self.max_paginas:
+        if cursor and not alcanzado and paginas >= self.max_paginas:
             log.warning(
-                "%s: alcanzado el límite de %d páginas. Puede quedar histórico sin "
-                "traer; lanza --backfill si el hueco es grande.",
-                self.nombre, self.max_paginas,
+                "%s: %d páginas sin llegar al cursor %s; lo que falta se trae de los ZIP "
+                "mensuales.", self.nombre, self.max_paginas, cursor,
             )
+            yield from self._cerrar_hueco(cursor, hoy or date.today())
+
+    def _cerrar_hueco(self, cursor: str, hoy: date) -> Iterator[Licitacion]:
+        """Trae los ZIP mensuales desde el mes del cursor hasta el actual.
+
+        El del mes en curso llega hasta el día anterior y las páginas ya leídas cubren
+        hoy, así que entre los dos no queda hueco. Los meses cerrados se reaprovechan de
+        la caché; el en curso se pide siempre. Si un ZIP no se puede traer, la excepción
+        sube y el cursor no avanza: la próxima búsqueda lo vuelve a intentar. Solo un 404
+        —ese mes no está publicado— se salta con un aviso en el registro.
+        """
+        meses = meses_entre(cursor, hoy)
+        for i, mes in enumerate(meses, 1):
+            progreso.tarea(f"lo que faltaba de {mes[4:]}/{mes[:4]} (mes {i} de {len(meses)})")
+            destino = self.dir_cache / f"{self.dataset}_{mes}.zip"
+            en_curso = mes == f"{hoy.year}{hoy.month:02d}"
+            if en_curso or not self._zip_utilizable(destino):
+                destino.unlink(missing_ok=True)
+                try:
+                    net.descargar_a_fichero(self._url_zip(mes), destino)
+                except net.ErrorRed as exc:
+                    if exc.codigo == 404:
+                        log.warning("%s: no hay ZIP mensual de %s; ese tramo queda sin traer",
+                                    self.nombre, mes)
+                        continue
+                    raise
+            yield from self._leer_zip(destino, mes)
+
+    def _leer_zip(self, destino: Path, etiqueta) -> Iterator[Licitacion]:
+        with zipfile.ZipFile(destino) as zf:
+            nombres = sorted(n for n in zf.namelist() if n.endswith(".atom"))
+            log.info("%s %s: %d ficheros atom", self.nombre, etiqueta, len(nombres))
+            progreso.fase("leyendo el zip")
+            # El número de ficheros del ZIP se conoce de antemano, así que aquí sí se
+            # puede decir cuánto queda en lugar de solo cuánto va. Es lo que alimenta
+            # la barra de progreso de la aplicación durante la carga inicial.
+            for i, nombre in enumerate(nombres, 1):
+                progreso.subtarea(i, len(nombres))
+                with zf.open(nombre) as fh:
+                    licitaciones, _, _ = parsear_atom(fh.read(), self.dataset)
+                yield from licitaciones
 
     def _zip_utilizable(self, destino: Path) -> bool:
         """¿Se puede leer de verdad el ZIP que hay en la caché?
@@ -651,18 +793,7 @@ class FuentePLACSP:
                     destino.name, exc, _horas_desde_la_descarga(destino) or 0, anio,
                 )
 
-        with zipfile.ZipFile(destino) as zf:
-            nombres = sorted(n for n in zf.namelist() if n.endswith(".atom"))
-            log.info("%s %s: %d ficheros atom", self.nombre, anio, len(nombres))
-            progreso.fase("leyendo el zip")
-            # El número de ficheros del ZIP se conoce de antemano, así que aquí sí se
-            # puede decir cuánto queda en lugar de solo cuánto va. Es lo que alimenta
-            # la barra de progreso de la aplicación durante la carga inicial.
-            for i, nombre in enumerate(nombres, 1):
-                progreso.subtarea(i, len(nombres))
-                with zf.open(nombre) as fh:
-                    licitaciones, _, _ = parsear_atom(fh.read(), self.dataset)
-                yield from licitaciones
+        yield from self._leer_zip(destino, anio)
 
     def cursor_nuevo(self) -> str | None:
         return self._cursor_nuevo

@@ -464,6 +464,16 @@ def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa,
 _SEPARADORES_EMPRESAS = re.compile(r"\s*(?:\|\||\s·\s)\s*")
 
 
+def empresas_en(adjudicatario: str | None) -> list[str]:
+    """Las empresas de un campo `adjudicatario`, que puede traer varias.
+
+    Un expediente por lotes, o un acuerdo marco, se adjudica a varias: TED las une con
+    « · » y PLACSP también desde la 2.8.0 (antes se quedaba solo con la primera). Sin
+    partirlas, «A · B» contaba en los rankings como una empresa más, distinta de A y de B.
+    """
+    return [p.strip() for p in _SEPARADORES_EMPRESAS.split(adjudicatario or "") if p.strip()]
+
+
 def opciones_bandeja(con: sqlite3.Connection) -> dict:
     """Lo que ofrecen los desplegables y las sugerencias de «Más filtros», cada cosa con
     cuántos expedientes de la Bandeja tiene (sin lo descartado, que no se ve si no se
@@ -1976,32 +1986,38 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
     claves: dict[str, str | None] = {}
     agrupado: dict[str, dict] = {}
     for f in filas:
-        nombre = f["adjudicatario"]
-        if nombre not in claves:
-            # Memorizado: en toda la IT son decenas de miles de filas y unos pocos
-            # miles de nombres, y cada normalización son veinte expresiones regulares.
-            claves[nombre] = normalizar_empresa(nombre)
-        clave = claves[nombre]
-        if not clave:
-            continue
-        entrada = agrupado.setdefault(
-            clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
-                    "organos": set(), "variantes": set(), "_importes": {}}
-        )
+        partes = empresas_en(f["adjudicatario"])
+        # Con varias ganadoras, el contrato cuenta para cada una y el importe se reparte a
+        # partes iguales: la fila no dice cuánto se llevó cada cual, y dárselo entero a
+        # todas multiplicaría el mercado.
+        importe = (f["importe"] or 0) / len(partes) if partes else 0
         g = f["g"] if "g" in f.keys() else None
-        if g is None:
-            entrada["contratos"] += 1
-            entrada["importe"] += f["importe"] or 0
-        else:
-            # Por expediente: un contrato de ocho lotes ganados por la misma empresa es
-            # UN contrato, y su importe es el mayor publicado, no la suma de anuncios.
-            previo = entrada["_importes"].get(g)
-            if previo is None:
+        for nombre in partes:
+            if nombre not in claves:
+                # Memorizado: en toda la IT son decenas de miles de filas y unos pocos
+                # miles de nombres, y cada normalización son veinte expresiones regulares.
+                claves[nombre] = normalizar_empresa(nombre)
+            clave = claves[nombre]
+            if not clave:
+                continue
+            entrada = agrupado.setdefault(
+                clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
+                        "organos": set(), "variantes": set(), "_importes": {}}
+            )
+            if g is None:
                 entrada["contratos"] += 1
-            entrada["_importes"][g] = max(previo or 0, f["importe"] or 0)
-        if f["organo"]:
-            entrada["organos"].add(f["organo"])
-        entrada["variantes"].add(nombre)
+                entrada["importe"] += importe
+            else:
+                # Por expediente: un contrato de ocho lotes ganados por la misma empresa
+                # es UN contrato, y su importe es el mayor publicado, no la suma de
+                # anuncios.
+                previo = entrada["_importes"].get(g)
+                if previo is None:
+                    entrada["contratos"] += 1
+                entrada["_importes"][g] = max(previo or 0, importe)
+            if f["organo"]:
+                entrada["organos"].add(f["organo"])
+            entrada["variantes"].add(nombre)
 
     salida = []
     for datos in agrupado.values():
@@ -2101,7 +2117,8 @@ def contratos_de(con: sqlite3.Connection, empresa: str, *,
             ORDER BY l.fecha_adjudicacion DESC, l.id ASC""",
         params,
     ).fetchall()
-    salida = [dict(f) for f in filas if normalizar_empresa(f["adjudicatario"]) == clave]
+    salida = [dict(f) for f in filas
+              if any(normalizar_empresa(p) == clave for p in empresas_en(f["adjudicatario"]))]
     return salida[:limite]
 
 
@@ -3789,11 +3806,16 @@ def _filas_cuota(con, ambito) -> tuple[list, list]:
     for f in crudas:
         if f["anio"] not in validos:
             continue
-        if f["adjudicatario"] not in claves:
-            claves[f["adjudicatario"]] = normalizar_empresa(f["adjudicatario"])
-        clave = claves[f["adjudicatario"]]
-        if clave:
-            filas.append({**dict(f), "clave": clave})
+        # Con varias ganadoras, el expediente cuenta para cada una y el importe se reparte
+        # a partes iguales (ver `empresas_en` y `_ranking_empresas`).
+        partes = empresas_en(f["adjudicatario"])
+        for nombre in partes:
+            if nombre not in claves:
+                claves[nombre] = normalizar_empresa(nombre)
+            clave = claves[nombre]
+            if clave:
+                filas.append({**dict(f), "adjudicatario": nombre, "clave": clave,
+                              "imp": (f["imp"] or 0) / len(partes)})
     return anios, filas
 
 
@@ -4543,15 +4565,15 @@ def _ganadores(e: dict, normalizadas: dict | None = None) -> dict:
     """
     nombres: dict = {}
     for f in e["adjudicados"]:
-        if normalizadas is None:
-            clave = normalizar_empresa(f["adjudicatario"])
-        else:
-            if f["adjudicatario"] not in normalizadas:
-                normalizadas[f["adjudicatario"]] = normalizar_empresa(f["adjudicatario"])
-            clave = normalizadas[f["adjudicatario"]]
-        nombre = (f["adjudicatario"] or "").strip()
-        if clave and len(nombre) > len(nombres.get(clave, "")):
-            nombres[clave] = nombre
+        for nombre in empresas_en(f["adjudicatario"]):
+            if normalizadas is None:
+                clave = normalizar_empresa(nombre)
+            else:
+                if nombre not in normalizadas:
+                    normalizadas[nombre] = normalizar_empresa(nombre)
+                clave = normalizadas[nombre]
+            if clave and len(nombre) > len(nombres.get(clave, "")):
+                nombres[clave] = nombre
     return nombres
 
 
@@ -4884,7 +4906,9 @@ def _donde_te_gano(con, clave: str, expedientes_suyos: list[dict]) -> dict:
         item = {"id": ultimo["id"], "objeto": ultimo["objeto"], "organo": ultimo["organo"],
                 "fecha": (primero["fecha_publicacion"] or "")[:10] or None}
         if primero["estado"] == "presentada":
-            claves = {normalizar_empresa(f["adjudicatario"]) for f in anuncios if f["adjudicatario"]}
+            claves = {normalizar_empresa(n) for f in anuncios
+                      for n in empresas_en(f["adjudicatario"])}
+            claves.discard(None)
             if claves:
                 presentadas += 1
                 if clave in claves:

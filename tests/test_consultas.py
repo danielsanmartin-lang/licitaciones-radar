@@ -745,6 +745,21 @@ class TestCompetencia(unittest.TestCase):
     """Agrupar variantes de razón social. Sin esto el ranking no sirve: el mismo
     proveedor aparecía tres veces por llevar la coma en distinto sitio."""
 
+    def test_varias_ganadoras_cuentan_para_cada_una(self):
+        """«A · B» (un expediente por lotes) contaba como una empresa más, distinta de A
+        y de B. El importe se reparte: la fila no dice cuánto se llevó cada una."""
+        filas = [
+            {"adjudicatario": "ACME, S.L. · Beta SA", "importe": 1000, "organo": "X"},
+            {"adjudicatario": "ACME SL", "importe": 300, "organo": "Y"},
+        ]
+        ranking, total = consultas._ranking_empresas(filas, 10)
+        por = {r["empresa"]: r for r in ranking}
+        self.assertEqual(total, 2)
+        self.assertEqual(por["ACME, S.L."]["contratos"], 2)
+        self.assertEqual(por["ACME, S.L."]["importe"], 800)
+        self.assertEqual(por["Beta SA"]["contratos"], 1)
+        self.assertEqual(por["Beta SA"]["importe"], 500)
+
     def test_variantes_de_la_misma_empresa_se_agrupan(self):
         variantes = [
             "S2 GRUPO SOLUCIONES DE SEGURIDAD, S.L.U.",

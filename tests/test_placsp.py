@@ -437,3 +437,117 @@ class TestAgregadas(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHuecoPorTope(unittest.TestCase):
+    """Con cursor, llegar al tope de páginas sin cruzarlo escribía igual el cursor nuevo
+    y el tramo de en medio se perdía para siempre. Ahora se trae de los ZIP mensuales."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.paginas = 0
+        self.zips = []
+
+    def _descargar_falso(self, url, **kw):
+        self.paginas += 1
+        updated = f"2026-12-{20 - self.paginas:02d}T03:00:00+01:00"
+        return atom_vacio(self.paginas, updated), {}, 200
+
+    def _zip_falso(self, url, destino, **kw):
+        self.zips.append(url.rsplit("_", 1)[-1])
+        with zipfile.ZipFile(destino, "w") as zf:
+            zf.writestr("a.atom", (FIXTURES / "placsp_muestra.atom").read_bytes())
+
+    def _consumir(self, fuente, cursor):
+        with mock.patch("radar.sources.placsp.net.descargar", self._descargar_falso), \
+                mock.patch("radar.sources.placsp.net.descargar_a_fichero", self._zip_falso):
+            return list(fuente.incremental(cursor, hoy=date(2026, 12, 19)))
+
+    def test_se_cierra_con_los_zip_mensuales(self):
+        f = FuentePLACSP("licitaciones", max_paginas=3, dir_cache=Path(self.dir.name))
+        lics = self._consumir(f, "2026-11-25T20:15:26.312+01:00")
+        self.assertEqual(self.paginas, 3)
+        self.assertEqual(self.zips, ["202611.zip", "202612.zip"])
+        self.assertTrue(lics, "trae lo de los ZIP")
+        self.assertEqual(f.cursor_nuevo(), "2026-12-19T03:00:00+01:00")
+
+    def test_si_alcanza_el_cursor_no_pide_zip(self):
+        f = FuentePLACSP("licitaciones", max_paginas=3, dir_cache=Path(self.dir.name))
+        self._consumir(f, "2026-12-17T03:00:00+01:00")
+        self.assertEqual(self.paginas, 3)
+        self.assertEqual(self.zips, [], "cruzó el cursor justo en la última página")
+
+    def test_si_falla_un_zip_el_cursor_no_avanza(self):
+        def roto(url, destino, **kw):
+            raise net.ErrorRed("se cortó")
+        f = FuentePLACSP("licitaciones", max_paginas=2, dir_cache=Path(self.dir.name))
+        with mock.patch("radar.sources.placsp.net.descargar", self._descargar_falso), \
+                mock.patch("radar.sources.placsp.net.descargar_a_fichero", roto):
+            with self.assertRaises(net.ErrorRed):
+                list(f.incremental("2026-11-25T00:00:00+01:00", hoy=date(2026, 12, 19)))
+
+    def test_un_mes_sin_zip_se_salta(self):
+        def no_existe(url, destino, **kw):
+            raise net.ErrorRed("404", codigo=404)
+        f = FuentePLACSP("licitaciones", max_paginas=2, dir_cache=Path(self.dir.name))
+        with mock.patch("radar.sources.placsp.net.descargar", self._descargar_falso), \
+                mock.patch("radar.sources.placsp.net.descargar_a_fichero", no_existe):
+            list(f.incremental("2026-11-25T00:00:00+01:00", hoy=date(2026, 12, 19)))
+
+
+class TestFechas(unittest.TestCase):
+    def test_cambio_de_hora(self):
+        """Como texto, 02:30+02:00 parecía posterior a 02:00+01:00, que es más tarde."""
+        self.assertTrue(placsp.ya_visto("2026-10-25T02:30:00+02:00",
+                                        "2026-10-25T02:00:00+01:00"))
+        self.assertFalse(placsp.ya_visto("2026-10-25T02:30:00+01:00",
+                                         "2026-10-25T02:00:00+01:00"))
+
+    def test_meses(self):
+        self.assertEqual(placsp.meses_entre("2026-11-30T20:15:26.312+01:00", date(2027, 1, 3)),
+                         ["202611", "202612", "202701"])
+
+
+class TestVariasAdjudicaciones(unittest.TestCase):
+    """Solo se leía el primer `TenderResult`: el 15 % de las entradas adjudicadas tienen
+    más de uno, y a veces el primero es un lote desierto."""
+
+    def test_todas_las_ganadoras_e_importe_por_lote(self):
+        r = placsp.resumir_adjudicaciones([
+            {"lote": "1", "adjudicatario": None, "importe": None, "fecha": None,
+             "formalizacion": None, "resultado": "4"},
+            {"lote": "2", "adjudicatario": "ACME, S.L.", "importe": "1000",
+             "fecha": "2026-11-02", "formalizacion": None, "resultado": "8"},
+            {"lote": "3", "adjudicatario": "Beta SA", "importe": "500",
+             "fecha": "2026-11-01", "formalizacion": "2026-11-20", "resultado": "8"},
+        ])
+        self.assertEqual(r["adjudicatario"], "ACME, S.L. · Beta SA")
+        self.assertEqual(r["importe_adjudicacion"], 1500)
+        self.assertEqual(r["fecha_adjudicacion"], "2026-11-01")
+        self.assertEqual(r["fecha_formalizacion"], "2026-11-20")
+
+    def test_acuerdo_marco_no_multiplica_el_importe(self):
+        """Veinte empresas en el mismo lote repiten el importe del lote."""
+        r = placsp.resumir_adjudicaciones([
+            {"lote": "1", "adjudicatario": f"Empresa {i}", "importe": "90000",
+             "fecha": "2026-11-01", "formalizacion": None, "resultado": "8"}
+            for i in range(20)
+        ])
+        self.assertEqual(r["importe_adjudicacion"], 90000)
+        self.assertEqual(len(r["adjudicatario"].split(" · ")), 20)
+
+    def test_en_el_atom_real(self):
+        """Se duplica el resultado de una entrada real con otra ganadora y otro lote."""
+        import re
+        texto = (FIXTURES / "placsp_muestra.atom").read_text(encoding="utf-8")
+        m = re.search(r"<cac:TenderResult>.*?</cac:TenderResult>", texto, re.S)
+        self.assertIsNotNone(m)
+        otro = re.sub(r"(<cac:WinningParty>.*?<cbc:Name>)[^<]*", r"\1OTRA EMPRESA SL",
+                      m.group(0), count=1, flags=re.S)
+        texto = texto[:m.end()] + otro + texto[m.end():]
+        lics, _, _ = parsear_atom(texto.encode("utf-8"), "licitaciones")
+        con_dos = [l for l in lics if l.adjudicatario and " · " in l.adjudicatario]
+        self.assertEqual(len(con_dos), 1)
+        self.assertTrue(con_dos[0].adjudicatario.endswith(" · OTRA EMPRESA SL"))
+        self.assertEqual(len(con_dos[0].raw["adjudicaciones"]), 2)
