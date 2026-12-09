@@ -312,9 +312,11 @@ a que pulses **Continuar**.
 - Si alguna fuente ha fallado o se ha cortado, también lo dice, con el motivo en
   palabras («la plataforma no responde», «sin conexión»…). Un fin de semana o un festivo
   sin nada publicado no es un fallo y no se avisa.
-- Si una fuente **lleva días sin publicar nada** (el feed de PLACSP o los datos de
-  Cataluña), lo dice como «fuente parada»: es la fuente la que no publica, no la
-  aplicación, y lo que publique se traerá en cuanto vuelva.
+
+Ya dentro, encima de la Bandeja, se avisa también si una fuente **lleva días sin
+publicar nada** (el feed de PLACSP o los datos de Cataluña), como «fuente parada»: es la
+fuente la que no publica, no la aplicación, y lo que publique se traerá en cuanto vuelva.
+El aviso se puede cerrar y no vuelve hasta que la fuente se mueva y se pare otra vez.
 
 **Los avisos al entrar.** Después del resumen, si hay algo que contar, sale una ventana
 que se quita con **OK** (pulsar un aviso hace lo mismo y abre su ficha):

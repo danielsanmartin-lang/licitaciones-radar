@@ -331,9 +331,12 @@ shows a summary and waits for you to press **Continuar** (Continue).
 - If a source failed or was cut off, it says so too, with the reason in plain words
   ("the platform is not answering", "no connection"…). A weekend or bank holiday with
   nothing published is not a failure and is not reported.
-- If a source **has published nothing for days** (the PLACSP feed or the Catalan data),
-  it says so as a "stalled source": it is the source that is not publishing, not the app,
-  and whatever it publishes will be fetched as soon as it is back.
+
+Once inside, above the Bandeja, it also warns if a source **has published nothing for
+days** (the PLACSP feed or the Catalan data), as a "stalled source": it is the source that
+is not publishing, not the app, and whatever it publishes will be fetched as soon as it is
+back. The warning can be closed and does not come back until the source moves and stalls
+again.
 
 **Alerts on opening.** After the summary, if there is something to tell, a window comes
 up that you dismiss with **OK** (clicking an alert does the same and opens its record):
