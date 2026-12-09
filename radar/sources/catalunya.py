@@ -15,6 +15,15 @@ solo las que casan por CPV o por texto. El filtro fino lo hace después
 Ojo con el idioma: los textos están en catalán. "concienciación" es
 "conscienciació" y "ciberseguridad" es "ciberseguretat". Los perfiles de búsqueda
 deben incluir ambas formas, y por eso el índice FTS usa `remove_diacritics`.
+
+Y ojo con los acentos: el `like` de Socrata los distingue, y los términos de los perfiles
+van sin ellos. «conscienciacio» daba 0 filas y «conscienciació» 115. Por eso cada vocal
+del término viaja como `_`, el comodín de un carácter (ver `_patron`).
+
+La ingesta diaria pregunta por `:updated_at`, la marca de Socrata de cuándo cambió cada
+fila, y no por la fecha del anuncio: con la fecha del anuncio, la adjudicación de algo
+anunciado hace un mes no volvía nunca (3.613 en noviembre de 2026), y lo que no tiene
+anuncio —consultas preliminares, anuncios previos, alertas— no entraba ni una vez.
 """
 
 from __future__ import annotations
@@ -37,6 +46,31 @@ log = logging.getLogger(__name__)
 BASE = "https://analisi.transparenciacatalunya.cat/resource/ybgg-dgi6.json"
 POR_PAGINA = 1000
 
+# 1,8 millones de filas que no son licitaciones sino la publicación trimestral de los
+# contratos menores. Antes no entraban porque no tienen fecha de anuncio; ahora que se
+# pregunta por `:updated_at` hay que dejarlas fuera a propósito.
+FASE_AGREGADA = "Publicació agregada de contractes"
+
+# La fecha con la que se coloca cada fila en un año. La del anuncio, y si no hay anuncio,
+# la de la fase que lo sustituye: consulta preliminar, anuncio previo o alerta futura.
+FECHA_ANUNCIO = ("coalesce(data_publicacio_anunci, data_publicacio_consulta, "
+                 "data_publicacio_previ, data_publicacio_futura)")
+
+# Todas las fechas de publicación de fase. La más reciente es la `fecha_actualizacion` de
+# la fila: con solo la de adjudicación, una formalización o una anulación posterior se
+# tomaba por una versión más vieja.
+FECHAS_FASE = (
+    "data_publicacio_futura", "data_publicacio_previ", "data_publicacio_consulta",
+    "data_publicacio_anunci", "data_publicacio_avaluacio", "data_publicacio_adjudicacio",
+    "data_publicacio_formalitzacio", "data_publicacio_anul", "data_publicacio_contracte",
+    "data_publicacio_encarrec",
+)
+
+# Con un cursor de antes de la versión 2.8.0 (una fecha, no una marca de Socrata), la
+# primera ingesta mira atrás estos días por `:updated_at`: es lo que recupera las
+# adjudicaciones y consultas que el cursor viejo se dejaba.
+DIAS_RECUPERACION = 60
+
 # `fase_publicacio` -> estado normalizado.
 FASES = {
     "anunci previ": ESTADO_PREVIO,
@@ -45,8 +79,12 @@ FASES = {
     "licitacio": ESTADO_PUBLICADA,
     "anunci de licitació": ESTADO_PUBLICADA,
     "avaluació": ESTADO_EVALUACION,
+    "alerta futura": ESTADO_PREVIO,
     "adjudicació": ESTADO_ADJUDICADA,
     "formalització": ESTADO_FORMALIZADA,
+    # El contrato ya está firmado y en marcha. Eran 306 fichas en «desconocido».
+    "execució": ESTADO_FORMALIZADA,
+    "execucio": ESTADO_FORMALIZADA,
     "anul·lació": ESTADO_ANULADA,
     "anullació": ESTADO_ANULADA,
     "desistiment": ESTADO_RESUELTA,
@@ -80,6 +118,21 @@ def _url(valor) -> str | None:
 
 def _escapar(texto: str) -> str:
     return texto.replace("'", "''")
+
+
+_VOCALES = str.maketrans({c: "_" for c in "AEIOUÀÁÈÉÍÏÒÓÚÜ"})
+
+
+def _patron(termino: str) -> str:
+    """El término para un `like` de Socrata que no distinga acentos.
+
+    SoQL no tiene búsqueda insensible a acentos y su `like` sí los distingue: con los
+    términos sin tilde de los perfiles, «seguretat de la informacio» daba 0 filas frente
+    a 80 con «informació», y «correu electronic» 6 frente a 456. Cada vocal pasa a `_`, el
+    comodín de un carácter, que casa con la vocal con tilde y sin ella. Lo que entre de
+    más lo quita después `radar.matching`, que compara sin acentos.
+    """
+    return "%" + _escapar(termino).upper().translate(_VOCALES) + "%"
 
 
 _RE_RANGO = re.compile(
@@ -124,19 +177,20 @@ def parsear_duracion(texto: str | None) -> tuple[float | None, str | None, str |
 
 
 def construir_where(
-    *, cpv: list[str], terminos: list[str], desde: date | None
+    *, cpv: list[str], terminos: list[str], desde: date | None = None,
+    hasta: date | None = None, actualizado_desde: str | None = None,
 ) -> str:
-    """Filtro SoQL: (CPV o texto) y, si procede, fecha de publicación.
+    """Filtro SoQL: (CPV o texto), fuera la publicación agregada, y las fechas que toquen.
 
-    `upper()` + `like` es lo que hay: SoQL no ofrece búsqueda insensible a
-    acentos, así que los términos con tilde deben venir ya en las dos variantes
-    desde el perfil.
+    `desde`/`hasta` acotan por la fecha de anuncio (`FECHA_ANUNCIO`), que es lo que usa el
+    histórico por años; `actualizado_desde`, por la marca de cambio de Socrata, que es lo
+    que usa la ingesta diaria.
     """
     alternativas = []
     for codigo in cpv:
         alternativas.append(f"starts_with(codi_cpv, '{_escapar(codigo)}')")
     for termino in terminos:
-        patron = f"%{_escapar(termino).upper()}%"
+        patron = _patron(termino)
         alternativas.extend(
             [
                 f"upper(objecte_contracte) like '{patron}'",
@@ -148,9 +202,14 @@ def construir_where(
     clausulas = []
     if alternativas:
         clausulas.append("(" + " OR ".join(alternativas) + ")")
+    clausulas.append(f"fase_publicacio != '{_escapar(FASE_AGREGADA)}'")
     if desde:
-        clausulas.append(f"data_publicacio_anunci >= '{desde.isoformat()}T00:00:00'")
-    return " AND ".join(clausulas) if clausulas else "1=1"
+        clausulas.append(f"{FECHA_ANUNCIO} >= '{desde.isoformat()}T00:00:00'")
+    if hasta:
+        clausulas.append(f"{FECHA_ANUNCIO} < '{hasta.isoformat()}T00:00:00'")
+    if actualizado_desde:
+        clausulas.append(f":updated_at >= '{_escapar(actualizado_desde)}'")
+    return " AND ".join(clausulas)
 
 
 def parsear_fila(fila: dict) -> Licitacion | None:
@@ -189,11 +248,13 @@ def parsear_fila(fila: dict) -> Licitacion | None:
         estado=_estado(fila.get("fase_publicacio"), fila.get("resultat")),
         estado_origen=fila.get("fase_publicacio"),
         fecha_publicacion=fila.get("data_publicacio_anunci")
+        or fila.get("data_publicacio_consulta")
         or fila.get("data_publicacio_previ")
+        or fila.get("data_publicacio_futura")
         or fila.get("data_publicacio_contracte"),
         fecha_limite_presentacion=fila.get("termini_presentacio_ofertes"),
-        fecha_actualizacion=fila.get("data_publicacio_adjudicacio")
-        or fila.get("data_publicacio_anunci"),
+        fecha_actualizacion=max((fila[c] for c in FECHAS_FASE if fila.get(c)),
+                                default=None),
         nuts=fila.get("codi_nuts"),
         lugar=fila.get("lloc_execucio"),
         ccaa="Cataluña",
@@ -223,8 +284,12 @@ class FuenteCatalunya:
         self.terminos = terminos
         self.dias_ventana = dias_ventana
         self._cursor_nuevo: str | None = None
+        self._frescura: str | None = None
 
-    def _paginar(self, where: str) -> Iterator[Licitacion]:
+    def _paginar(self, where: str, orden: str) -> Iterator[Licitacion]:
+        # `orden` acaba siempre en `:id`: sin un desempate único, las filas con la misma
+        # fecha —todos los lotes de un expediente, toda la carga diaria de Socrata, que
+        # comparte `:updated_at`— podían saltarse o repetirse entre páginas.
         offset = 0
         while True:
             consulta = urllib.parse.urlencode(
@@ -232,7 +297,7 @@ class FuenteCatalunya:
                     "$where": where,
                     "$limit": POR_PAGINA,
                     "$offset": offset,
-                    "$order": "data_publicacio_anunci DESC NULL LAST",
+                    "$order": orden,
                 }
             )
             progreso.pagina()
@@ -247,24 +312,55 @@ class FuenteCatalunya:
                 break
             offset += POR_PAGINA
 
+    def _ultima_carga(self) -> str | None:
+        """La marca `:updated_at` más reciente del dataset entero, sin filtrar.
+
+        Sirve para dos cosas: es el cursor de la próxima ingesta y es la frescura de la
+        fuente (ver `consultas.salud`). Se pide ANTES de paginar: lo que Socrata cargue
+        mientras tanto tendrá una marca posterior y entrará la próxima vez.
+        """
+        consulta = urllib.parse.urlencode({"$select": "max(:updated_at) AS m"})
+        filas = net.descargar_json(f"{BASE}?{consulta}")
+        if isinstance(filas, list) and filas and isinstance(filas[0], dict):
+            return filas[0].get("m")
+        return None
+
+    def desde_cursor(self, cursor: str | None, hoy: date | None = None) -> str:
+        """Desde qué `:updated_at` preguntar.
+
+        - Sin cursor: la ventana de la primera vez.
+        - Con una marca de Socrata (lo normal desde 2.8.0): esa marca. Con `>=` vuelve a
+          entrar la última carga, que es idempotente y evita perder filas con la misma marca.
+        - Con un cursor viejo, que era solo una fecha: `DIAS_RECUPERACION` días hacia atrás,
+          una sola vez, para recuperar lo que el cursor por fecha de anuncio se dejaba.
+        """
+        hoy = hoy or date.today()
+        if not cursor:
+            return f"{(hoy - timedelta(days=self.dias_ventana)).isoformat()}T00:00:00"
+        if "T" in cursor:
+            return cursor
+        try:
+            base = date.fromisoformat(cursor)
+        except ValueError:
+            base = hoy
+        return f"{(base - timedelta(days=DIAS_RECUPERACION)).isoformat()}T00:00:00"
+
     def incremental(self, cursor: str | None) -> Iterator[Licitacion]:
-        if cursor:
-            try:
-                desde = date.fromisoformat(cursor) - timedelta(days=3)
-            except ValueError:
-                desde = date.today() - timedelta(days=self.dias_ventana)
-        else:
-            desde = date.today() - timedelta(days=self.dias_ventana)
-        self._cursor_nuevo = date.today().isoformat()
+        self._frescura = self._ultima_carga()
+        self._cursor_nuevo = self._frescura
         yield from self._paginar(
-            construir_where(cpv=self.cpv, terminos=self.terminos, desde=desde)
+            construir_where(cpv=self.cpv, terminos=self.terminos,
+                            actualizado_desde=self.desde_cursor(cursor)),
+            ":updated_at ASC, :id ASC",
         )
 
     def historico(self, anio: int) -> Iterator[Licitacion]:
-        self._cursor_nuevo = date.today().isoformat()
-        where = construir_where(cpv=self.cpv, terminos=self.terminos, desde=date(anio, 1, 1))
-        where += f" AND data_publicacio_anunci < '{anio + 1}-01-01T00:00:00'"
-        yield from self._paginar(where)
+        where = construir_where(cpv=self.cpv, terminos=self.terminos,
+                                desde=date(anio, 1, 1), hasta=date(anio + 1, 1, 1))
+        yield from self._paginar(where, ":id ASC")
 
     def cursor_nuevo(self) -> str | None:
         return self._cursor_nuevo
+
+    def frescura(self) -> str | None:
+        return self._frescura

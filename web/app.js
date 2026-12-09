@@ -3,6 +3,7 @@
 const POR_PAGINA = 100;
 let offset = 0;
 let ultimoTotal = 0;
+let ultimoTotalSinFiltros = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -96,6 +97,16 @@ function fmtFechaHora(iso) {
   return d.toLocaleString('es-ES', {
     day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
+}
+
+// "57 de 668 coincidencias" en lugar de "57 licitaciones": responde solo a la pregunta
+// de por qué no salen todas. Aparte de `cargarLista` porque el triaje en su sitio
+// (`aplicarTriajeEnListas`) lo rehace sin volver a pedir la lista.
+function pintarContador() {
+  const totalTxt = ultimoTotal.toLocaleString('es-ES');
+  $('contador').textContent = ultimoTotal === ultimoTotalSinFiltros
+    ? `${totalTxt} ${ultimoTotal === 1 ? 'coincidencia' : 'coincidencias'}`
+    : `${totalTxt} de ${ultimoTotalSinFiltros.toLocaleString('es-ES')} coincidencias`;
 }
 
 function filtros() {
@@ -360,7 +371,9 @@ function ponerConPlazo(activo) {
 }
 
 function claveAviso(f) {
-  return `${f.fuente}|${f.iniciado_en || ''}`;
+  // El servidor la da hecha: un fallo se recuerda hasta la siguiente ingesta y una fuente
+  // parada hasta que vuelva a publicar (ver `consultas.salud`).
+  return f.clave_aviso || `${f.fuente}|${f.iniciado_en || ''}`;
 }
 
 function leerDescartados() {
@@ -388,6 +401,10 @@ function guardarDescartados(claves, vigentes) {
 
 // Igual que `tarjeta()`: el `innerHTML` solo lleva el andamio, y el texto va por
 // `textContent` porque `error` es el mensaje crudo de una fuente que no controlamos.
+//
+// El motivo ya viene explicado en `aviso` desde el servidor. El error crudo va al
+// `title`, para quien quiera el detalle: empieza por la URL pedida, que en Cataluña mide
+// miles de caracteres, y pintado en línea tapaba el motivo, que va al final.
 function pintarAvisos(fuentes) {
   const conAviso = (fuentes || []).filter((f) => f.aviso);
   const vigentes = new Set(conAviso.map(claveAviso));
@@ -401,9 +418,9 @@ function pintarAvisos(fuentes) {
     const linea = document.createElement('p');
     linea.innerHTML = '<strong></strong><span></span>' +
       '<button class="cerrar" aria-label="Cerrar aviso" title="Cerrar aviso">×</button>';
-    linea.querySelector('strong').textContent = f.fuente;
-    linea.querySelector('span').textContent =
-      `: ${f.aviso}${f.error ? ` — ${f.error.slice(0, 180)}` : ''}`;
+    linea.querySelector('strong').textContent = f.nombre || f.fuente;
+    linea.querySelector('span').textContent = `: ${f.aviso}.`;
+    if (f.error) linea.title = f.error.slice(0, 1000);
     linea.querySelector('.cerrar').addEventListener('click', () => {
       descartados.add(claveAviso(f));
       guardarDescartados(descartados, vigentes);
@@ -489,12 +506,14 @@ async function cargarResumen() {
   // En la barra lateral, en corto: cuántas fuentes van bien. El detalle de cada una, al
   // pasar el ratón, que es donde cabe; los fallos ya los cuenta en rojo `#avisos`.
   const fuentes = d.fuentes || [];
-  const rotas = fuentes.filter((f) => !f.ok && !f.en_curso).length;
+  // Un fallo o una fuente parada; una búsqueda que no trae nada no cuenta.
+  const rotas = fuentes.filter((f) => f.aviso && !f.en_curso).length;
   $('salud').textContent = !fuentes.length ? 'Sin búsquedas todavía'
-    : rotas ? `Fuentes: ${rotas} con error de ${fuentes.length}`
+    : rotas ? `Fuentes: ${rotas} con problemas de ${fuentes.length}`
     : `Fuentes: las ${fuentes.length} al día`;
   $('salud').title = fuentes.map((f) =>
-    `${f.fuente}: ${f.ok ? `${f.vistos.toLocaleString('es-ES')} vistas, ${f.nuevos} nuevas` : 'error'}`
+    `${f.nombre || f.fuente}: ${f.aviso ? f.aviso
+      : `${f.vistos.toLocaleString('es-ES')} vistas, ${f.nuevos} nuevas`}`
   ).join('\n');
   $('cuenta-bandeja').textContent = d.sin_revisar ? d.sin_revisar.toLocaleString('es-ES') : '';
   $('cuenta-siguiendo').textContent =
@@ -671,6 +690,8 @@ function tarjeta(it) {
   const el = document.createElement('article');
   el.className = `tarjeta rev-${it.estado_revision}`;
   el.dataset.id = it.id;
+  // Para repintarla en su sitio tras el triaje (`aplicarTriajeEnListas`).
+  el._it = it;
   // El andamio, sin un solo dato dentro: los datos se meten abajo, uno a uno.
   el.innerHTML = `
     <div class="principal">
@@ -825,21 +846,33 @@ function tarjeta(it) {
   return el;
 }
 
+// Con «Cargar más» pulsado dos veces, o un filtro tocado mientras llegaba la página
+// siguiente, la respuesta vieja se añadía al final de la lista nueva: tarjetas repetidas
+// o de otro filtro. Se descarta la que llega cuando ya no es la de ahora.
+let cargandoMas = false;
+
 async function cargarLista(reset = true) {
   // Sin `reset` esto es «Cargar más»: añade al final, así que no se vacía nada ni se
   // avisa de carga; lo que hay en pantalla sigue siendo válido.
+  if (!reset && cargandoMas) return;
   const carga = reset ? empezarCarga('lista') : null;
+  const pasada = pasadas.get('lista');
   if (reset) offset = 0;
+  else cargandoMas = true;
 
   let d;
   try {
     const r = await fetch('/api/bandeja?' + query({ limite: POR_PAGINA, offset }));
     d = await r.json();
   } catch {
-    if (!carga || carga.terminar()) $('contador').textContent = 'No se pudo cargar la lista.';
+    if (carga ? carga.terminar() : pasadas.get('lista') === pasada) {
+      $('contador').textContent = 'No se pudo cargar la lista.';
+    }
     return;
+  } finally {
+    if (!reset) cargandoMas = false;
   }
-  if (carga && !carga.terminar()) return;
+  if (carga ? !carga.terminar() : pasadas.get('lista') !== pasada) return;
 
   if (d.error) {
     $('contador').textContent = d.error;
@@ -848,16 +881,12 @@ async function cargarLista(reset = true) {
   }
 
   ultimoTotal = d.total;
+  ultimoTotalSinFiltros = d.total_sin_filtros;
   const frag = document.createDocumentFragment();
   for (const it of d.items) frag.appendChild(tarjeta(it));
   $('lista').appendChild(frag);
 
-  // "57 de 668 coincidencias" en lugar de "57 licitaciones": responde solo a la
-  // pregunta de por qué no salen todas.
-  const totalTxt = d.total.toLocaleString('es-ES');
-  $('contador').textContent = d.total === d.total_sin_filtros
-    ? `${totalTxt} ${d.total === 1 ? 'coincidencia' : 'coincidencias'}`
-    : `${totalTxt} de ${d.total_sin_filtros.toLocaleString('es-ES')} coincidencias`;
+  pintarContador();
 
   const activos = describirFiltros();
   const fa = $('filtros-activos');
@@ -916,6 +945,18 @@ async function cargarLista(reset = true) {
 
 const TEMAS_OTRAS = 'temas-otras';
 let otrasOffset = 0;
+let otrasTotal = 0;
+
+function pintarContadorOtras() {
+  const total = otrasTotal.toLocaleString('es-ES');
+  const partes = [];
+  if (otrasTemas.size) partes.push([...otrasTemas].map(nombreTema).join(' + '));
+  if ($('otras-vivas').checked) partes.push('solo abiertas');
+  if ($('otras-descartadas').checked) partes.push('descartadas');
+  $('otras-contador').textContent =
+    `${total} ${otrasTotal === 1 ? 'licitación' : 'licitaciones'} fuera de tus perfiles` +
+    (partes.length ? ` · ${partes.join(' · ')}` : '');
+}
 let otrasTemas = new Set();
 let otrasTemasDeFabrica = true;
 try {
@@ -988,23 +1029,33 @@ function queryOtras(extra = {}) {
   return p.toString();
 }
 
+let cargandoMasOtras = false;
+
 async function cargarOtras(reset = true) {
+  // Ver `cargandoMas`: lo mismo para «Cargar más» de esta pestaña.
+  if (!reset && cargandoMasOtras) return;
   const carga = reset
     ? empezarCarga('otras-lista', $('otras-vivas').checked
         ? 'Cargando…'
         : 'Cargando… con las cerradas son cientos de miles y puede tardar unos segundos')
     : null;
+  const pasada = pasadas.get('otras-lista');
   if (reset) otrasOffset = 0;
+  else cargandoMasOtras = true;
 
   let d;
   try {
     const r = await fetch('/api/otras?' + queryOtras({ limite: POR_PAGINA, offset: otrasOffset }));
     d = await r.json();
   } catch {
-    if (!carga || carga.terminar()) $('otras-contador').textContent = 'No se pudo cargar la lista.';
+    if (carga ? carga.terminar() : pasadas.get('otras-lista') === pasada) {
+      $('otras-contador').textContent = 'No se pudo cargar la lista.';
+    }
     return;
+  } finally {
+    if (!reset) cargandoMasOtras = false;
   }
-  if (carga && !carga.terminar()) return;
+  if (carga ? !carga.terminar() : pasadas.get('otras-lista') !== pasada) return;
 
   if (d.error) {
     $('otras-contador').textContent = d.error;
@@ -1028,14 +1079,8 @@ async function cargarOtras(reset = true) {
   for (const it of d.items) frag.appendChild(tarjeta(it));
   $('otras-lista').appendChild(frag);
 
-  const total = d.total.toLocaleString('es-ES');
-  const partes = [];
-  if (otrasTemas.size) partes.push([...otrasTemas].map(nombreTema).join(' + '));
-  if ($('otras-vivas').checked) partes.push('solo abiertas');
-  if ($('otras-descartadas').checked) partes.push('descartadas');
-  $('otras-contador').textContent =
-    `${total} ${d.total === 1 ? 'licitación' : 'licitaciones'} fuera de tus perfiles` +
-    (partes.length ? ` · ${partes.join(' · ')}` : '');
+  otrasTotal = d.total;
+  pintarContadorOtras();
 
   $('otras-vacio').hidden = d.total !== 0;
   if (d.total === 0) {
@@ -1391,17 +1436,53 @@ function cerrarArranque() {
 // - cada licitación que sigues o en la que te has presentado y tiene adjudicatario
 //   nuevo: quién ganó y por cuánto (ver `radar/avisos_adjudicacion.py`);
 // - las relicitaciones esperadas cuya ventana se abre: el momento de llamar al cliente
-//   antes de que salga el pliego (ver `radar/relicitacion.py`).
+//   antes de que salga el pliego (ver `radar/relicitacion.py`);
+// - lo que sigues y ha cambiado: plazo ampliado o adelantado, documentos nuevos,
+//   rectificación de TED o anulación (ver `radar/avisos_cambios.py`).
 // Solo se quita con «OK», que apunta lo enseñado en el servidor para no volver a avisar.
+// Pulsar un elemento con ficha hace lo mismo que «OK» y abre esa ficha.
 
 // Lo que hay en pantalla, para apuntarlo al pulsar «OK»; null si no está abierto.
 let avisosEnPantalla = null;
 
-function itemAviso(que, quien, linea, clase = 'gano') {
+function itemAviso(que, quien, linea, clase = 'gano', id = null) {
   const li = document.createElement('li');
   li.append(crear('span', 'que', que || 'Licitación sin título'),
             crear('span', 'quien', quien || ''), crear('span', clase, linea));
+  if (id != null) {
+    li.classList.add('con-ficha');
+    li.tabIndex = 0;
+    li.title = 'Abrir la ficha (cierra el aviso, como «OK»)';
+    const abrir = () => { cerrarAdjudicaciones(); abrirPanel(id); };
+    li.addEventListener('click', abrir);
+    li.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); abrir(); }
+    });
+  }
   return li;
+}
+
+// Lo que ha cambiado de un expediente que sigues, en una línea.
+function textoCambios(cambios) {
+  return cambios.map((c) => {
+    if (c.tipo === 'anulada') return 'Anulada o desistida';
+    if (c.tipo === 'plazo_ampliado') {
+      return `Plazo ampliado: del ${fmtFecha(c.antes)} al ${fmtFecha(c.ahora)}`;
+    }
+    if (c.tipo === 'plazo_adelantado') {
+      return `Plazo adelantado: del ${fmtFecha(c.antes)} al ${fmtFecha(c.ahora)}`;
+    }
+    if (c.tipo === 'plazo_publicado') return `Ya tiene fin de plazo: ${fmtFecha(c.ahora)}`;
+    if (c.tipo === 'documentos') {
+      return c.n === 1 ? 'Un documento nuevo en los pliegos'
+        : `${c.n} documentos nuevos en los pliegos`;
+    }
+    if (c.tipo === 'rectificacion') {
+      return c.n === 1 ? 'Rectificación publicada en TED'
+        : `${c.n} rectificaciones publicadas en TED`;
+    }
+    return '';
+  }).filter(Boolean).join(' · ');
 }
 
 async function avisarAdjudicaciones() {
@@ -1414,11 +1495,17 @@ async function avisarAdjudicaciones() {
   }
   const adj = (r && r.adjudicaciones) || [];
   const reli = (r && r.relicitaciones) || [];
+  const camb = (r && r.cambios) || [];
   // Dos llamadas casi a la vez (entrar y terminar la búsqueda): solo pinta la primera.
-  if ((!adj.length && !reli.length) || avisosEnPantalla || enArranque) return;
+  if ((!adj.length && !reli.length && !camb.length) || avisosEnPantalla || enArranque) return;
   avisosEnPantalla = { adjudicaciones: adj.map((a) => a.clave),
-                       relicitaciones: reli.map((a) => a.clave) };
+                       relicitaciones: reli.map((a) => a.clave),
+                       cambios: camb.map((a) => a.clave) };
   const titulos = [];
+  if (camb.length) {
+    titulos.push(camb.length === 1 ? 'Ha cambiado algo que sigues'
+      : `Han cambiado ${camb.length} licitaciones que sigues`);
+  }
   if (adj.length) {
     titulos.push(adj.length === 1 ? 'Se ha adjudicado algo que sigues'
       : `Se han adjudicado ${adj.length} licitaciones que sigues`);
@@ -1430,14 +1517,20 @@ async function avisarAdjudicaciones() {
   $('adjudicadas-titulo').textContent = titulos.join(' · ');
   const lista = $('adjudicadas-lista');
   lista.textContent = '';
-  const dos = adj.length && reli.length;
-  if (dos) lista.appendChild(crear('li', 'seccion', 'Adjudicaciones'));
+  // Con más de un tipo de aviso, cada uno con su encabezado.
+  const varios = [adj, reli, camb].filter((l) => l.length).length > 1;
+  // Primero lo que cambia en lo que sigues: un plazo que se mueve es lo más urgente.
+  if (camb.length && varios) lista.appendChild(crear('li', 'seccion', 'Cambios en lo que sigues'));
+  for (const c of camb) {
+    lista.appendChild(itemAviso(c.objeto, c.organo, textoCambios(c.cambios), 'cambio', c.id));
+  }
+  if (adj.length && varios) lista.appendChild(crear('li', 'seccion', 'Adjudicaciones'));
   for (const a of adj) {
     lista.appendChild(itemAviso(a.objeto, a.organo, `Ganó ${a.adjudicatario}`
       + (a.importe_adjudicacion != null ? ` por ${fmtImporte(a.importe_adjudicacion)}` : '')
-      + (a.fecha_adjudicacion ? ` · ${fmtFecha(a.fecha_adjudicacion)}` : '')));
+      + (a.fecha_adjudicacion ? ` · ${fmtFecha(a.fecha_adjudicacion)}` : ''), 'gano', a.id));
   }
-  if (dos) lista.appendChild(crear('li', 'seccion', 'Relicitaciones que se acercan'));
+  if (reli.length && varios) lista.appendChild(crear('li', 'seccion', 'Relicitaciones que se acercan'));
   for (const a of reli) {
     const cuando = a.abierta ? `Debería salir ya (${a.texto})`
       : `Debería salir en ${a.texto}`;
@@ -2221,7 +2314,7 @@ function textoFallos(r) {
   const fallos = (r.busqueda && r.busqueda.fallos) || [];
   if (!fallos.length) return '';
   const cortadas = fallos.filter((f) => (f.error || '').startsWith('atascada'));
-  const nombres = [...new Set(fallos.map((f) => f.fuente))].join(', ');
+  const nombres = [...new Set(fallos.map((f) => f.nombre || f.fuente))].join(', ');
   return (cortadas.length
     ? `Se ha cortado alguna fuente por llevar demasiado sin avanzar (${nombres}).`
     : `Alguna fuente no ha respondido bien (${nombres}).`) +
@@ -4118,8 +4211,9 @@ async function decidirEquipo(accion) {
   }
   if (accion === 'aplicar') {
     await cargarAjustes();
-    $('ajustes-aviso').textContent =
-      `Términos del equipo aplicados · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
+    $('ajustes-aviso').textContent = d.pendiente
+      ? 'Términos del equipo guardados · se aplicarán en cuanto termine la búsqueda en curso'
+      : `Términos del equipo aplicados · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
     await cargarResumen();
     await cargarLista();
     return;
@@ -4217,8 +4311,11 @@ async function guardarAjustes() {
     $('ajustes-aviso').textContent = d.error;
     return;
   }
-  $('ajustes-aviso').textContent =
-    `Guardado · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
+  // Con una búsqueda en marcha el servidor guarda pero no reevalúa: lo hace la propia
+  // búsqueda al terminar, con estos términos (ver `/api/perfiles`).
+  $('ajustes-aviso').textContent = d.pendiente
+    ? 'Guardado · se aplicará en cuanto termine la búsqueda en curso'
+    : `Guardado · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
   perfilesOriginales = JSON.parse(JSON.stringify(perfiles));
   await cargarResumen();
   // Y la lista, no solo los contadores: «Guardar y aplicar» acaba de reevaluar todo lo
@@ -4284,7 +4381,11 @@ FICHA_FLOTANTE.addEventListener('change', () => {
   if (!$('panel').hidden) $('panel-fondo').hidden = !fichaFlotante();
 });
 
-function cerrarCajon() {
+async function cerrarCajon() {
+  // Si la nota no se ha podido guardar, la ficha se queda abierta con el texto (y el
+  // aviso de abajo lo dice): cerrarla era perderla. Sin cambios, cierra sin esperar.
+  if (!(await guardarNotasPendientes())) return;
+  notasFicha = null;
   $('panel').hidden = true;
   $('panel-fondo').hidden = true;
   marcarSeleccionada(null);
@@ -4498,10 +4599,23 @@ function pedirMotivoDescarte() {
   });
 }
 
+// Dos clics seguidos en tarjetas distintas: si la primera ficha llegaba después que la
+// segunda, se pintaba encima y se veía una ficha que no era la pulsada.
+let pasadaPanel = 0;
+
 async function abrirPanel(id) {
-  const r = await fetch('/api/licitacion/' + id);
-  const d = await r.json();
-  if (d.error) return;
+  const mia = ++pasadaPanel;
+  // Lo escrito en la ficha que se deja, antes de pedir la nueva (si es la misma, para
+  // que no vuelva con las notas de antes). Si no se ha podido guardar, no se cambia de
+  // ficha: el texto sigue ahí para volver a intentarlo.
+  if (!(await guardarNotasPendientes())) return;
+  let d;
+  try {
+    d = await (await fetch('/api/licitacion/' + id)).json();
+  } catch {
+    return;
+  }
+  if (mia !== pasadaPanel || d.error) return;
   marcarSeleccionada(id);
 
   const campos = [
@@ -4631,23 +4745,52 @@ async function abrirPanel(id) {
         if (motivo === null) return;
         cambios.motivo_descarte = motivo;
       }
-      await guardar(id, cambios);
+      // La nota a medio escribir va con el triaje: la ficha se repinta justo después.
+      const notas = $('p-notas').value;
+      if (notasFicha && notasFicha.id === id && notas !== notasFicha.guardadas) {
+        cambios.notas = notas;
+      }
+      const hecho = await guardar(id, cambios);
+      if (!hecho) return;
+      if (cambios.notas !== undefined && notasFicha && notasFicha.id === id) {
+        notasFicha.guardadas = cambios.notas;
+      }
       abrirPanel(id);
-      cargarLista();
+      // Las tarjetas del expediente, en su sitio: ni se recarga la lista ni se pierde
+      // por dónde ibas. Lo que deja de salir con el filtro de ahora se quita, y el
+      // contador y «Cargar más» se ajustan (una tarjeta es un expediente).
+      const quitadas = aplicarTriajeEnListas(hecho.ids || [id], cambios.estado);
+      if (d.perfil && (actual === 'descartado') !== (cambios.estado === 'descartado')) {
+        // Sin filtros cuenta lo que no está descartado.
+        ultimoTotalSinFiltros += cambios.estado === 'descartado' ? -1 : 1;
+      }
+      offset -= quitadas.lista;
+      ultimoTotal -= quitadas.lista;
+      // Sin la tarjeta en la Bandeja no se sabe si ahora debe salir (seguir algo de
+      // «Otras» la pasa a la Bandeja): se rehace, que no es la lista que se está mirando.
+      // Y si se ha quedado vacía, también, para que diga por qué.
+      if (!quitadas.encontradas || ultimoTotal <= 0) cargarLista();
+      else pintarContador();
+      otrasOffset -= quitadas['otras-lista'];
+      otrasTotal -= quitadas['otras-lista'];
+      if (otrasTotal <= 0 && vistaActual === 'otras') cargarOtras();
+      else if (quitadas['otras-lista']) pintarContadorOtras();
       cargarResumen();
-      // Desde «Otras», seguir o descartar saca la ficha de esa lista —seguirla la pasa a
-      // la Bandeja—, así que hay que rehacerla también. Y en «Siguiendo», dejar de
-      // seguirla la saca de allí.
-      if (vistaActual === 'otras') cargarOtras();
+      // En «Siguiendo», dejar de seguirla la saca de allí; son pocas y se rehace.
       if (vistaActual === 'siguiendo') cargarSiguiendo();
     });
   }
 
   $('p-notas').value = d.notas || '';
+  notasFicha = { id, guardadas: d.notas || '' };
+  // Al salir del campo se guarda solo; el botón sigue para quien lo busque.
+  $('p-notas').addEventListener('blur', async () => {
+    const habia = notasFicha && notasFicha.id === id
+      && $('p-notas').value !== notasFicha.guardadas;
+    if (habia && await guardarNotasPendientes()) avisarNotasGuardadas();
+  });
   $('p-guardar').addEventListener('click', async () => {
-    await guardar(id, { notas: $('p-notas').value });
-    $('p-ok').textContent = 'guardado';
-    setTimeout(() => ($('p-ok').textContent = ''), 1800);
+    if (await guardarNotasPendientes()) avisarNotasGuardadas();
   });
 
   const enlaces = [];
@@ -4887,12 +5030,97 @@ function filaEnlace(c, { nivel, detalle, palabras, decidir }) {
   return fila;
 }
 
+// Devuelve la respuesta (`{ ok, ids }`) o null si no se ha guardado, y en ese caso lo
+// dice. Antes no se miraba la respuesta: con la base ocupada por una búsqueda, o el radar
+// cerrado, la pantalla daba la nota o el descarte por hechos y se perdían al recargar.
 async function guardar(id, cambios) {
-  await fetch('/api/revision', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ licitacion_id: id, ...cambios }),
-  });
+  let r, d;
+  try {
+    r = await fetch('/api/revision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ licitacion_id: id, ...cambios }),
+    });
+    d = await r.json();
+  } catch {
+    d = { error: 'No hay conexión con el radar.' };
+  }
+  if (r && r.ok && d.ok) return d;
+  avisarLote(`No se ha guardado: ${d.error || 'el radar no ha respondido'}`, false);
+  return null;
+}
+
+// --- Notas de la ficha -------------------------------------------------------
+//
+// Las notas se perdían al pulsar Seguir o Descartar (la ficha se repinta con lo guardado),
+// con Escape, y al abrir otra ficha o cerrarla sin haber pulsado «Guardar notas». Ahora se
+// guardan solas al salir del campo, van con el triaje, y se guardan antes de abrir otra
+// ficha o cerrar esta. `notasFicha` es lo que hay guardado de la ficha abierta.
+let notasFicha = null;
+
+async function guardarNotasPendientes() {
+  const caja = $('p-notas');
+  if (!notasFicha || !caja) return true;
+  // El texto se lee ANTES de esperar a nada: quien llama puede repintar o cerrar la ficha
+  // en cuanto esto empieza.
+  const { id } = notasFicha;
+  const texto = caja.value;
+  if (texto === notasFicha.guardadas) return true;
+  const r = await guardar(id, { notas: texto });
+  if (!r) return false;
+  if (notasFicha && notasFicha.id === id) notasFicha.guardadas = texto;
+  return true;
+}
+
+function avisarNotasGuardadas() {
+  const ok = $('p-ok');
+  if (!ok) return;
+  ok.textContent = 'guardado';
+  setTimeout(() => { ok.textContent = ''; }, 1800);
+}
+
+// --- Triaje sin recargar la lista ---------------------------------------------
+//
+// Seguir, descartar o marcar como vista recargaba la Bandeja entera: la lista volvía
+// arriba y se perdía el sitio. Ahora las tarjetas del expediente se repintan o se quitan
+// donde están, según si con los filtros de ahora seguirían saliendo.
+
+function sigueEnLista(idLista, estado) {
+  if (idLista === 'otras-lista') {
+    // «Otras» no enseña lo que sigues ni lo presentado: eso está en la Bandeja.
+    if (estado === 'siguiendo' || estado === 'presentada') return false;
+    return $('otras-descartadas').checked ? estado === 'descartado' : estado !== 'descartado';
+  }
+  const filtro = filtros().estado;
+  return filtro ? estado === filtro : estado !== 'descartado';
+}
+
+function aplicarTriajeEnListas(ids, estado) {
+  // `vistas` cuenta las tarjetas encontradas: si la Bandeja no tenía ninguna (se ha triado
+  // desde otra pestaña o desde un aviso), quien llama la rehace.
+  const quitadas = { lista: 0, 'otras-lista': 0, encontradas: 0 };
+  for (const idLista of ['lista', 'otras-lista']) {
+    const cont = $(idLista);
+    // Una tarjeta por expediente: si varios ids del grupo estuvieran en pantalla, que
+    // no se cuente dos veces el mismo.
+    const vistas = new Set();
+    for (const id of ids) {
+      for (const el of cont.querySelectorAll(`.tarjeta[data-id="${Number(id)}"]`)) {
+        if (!el._it || vistas.has(el)) continue;
+        vistas.add(el);
+        if (idLista === 'lista') quitadas.encontradas += 1;
+        if (sigueEnLista(idLista, estado)) {
+          const nueva = tarjeta({ ...el._it, estado_revision: estado });
+          nueva.classList.toggle('seleccionada', el.classList.contains('seleccionada'));
+          el.replaceWith(nueva);
+        } else {
+          el.remove();
+          quitadas[idLista] += 1;
+        }
+      }
+    }
+  }
+  return quitadas;
 }
 
 // --- Eventos ---------------------------------------------------------------
@@ -5037,7 +5265,16 @@ $('tab-novedades').addEventListener('click', async () => {
   }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') cerrarCajon();
+  if (e.key === 'Escape') {
+    // Escribiendo una nota, Escape sale del campo (y se guarda al salir) en vez de
+    // cerrar la ficha; con el aviso de adjudicaciones delante, es de ese aviso.
+    const t = e.target;
+    if (t && (t.tagName === 'TEXTAREA' || t.isContentEditable)) {
+      t.blur();
+    } else if (!$('adjudicadas') || $('adjudicadas').hidden) {
+      cerrarCajon();
+    }
+  }
   // ⌘[ es «Atrás» en todas las apps de Mac. En la ventana nativa lo sirve el menú Ver
   // (`Radar.swift`), que llama a `volverAtras`; esto es para el navegador y las ventanas
   // de antes de la 2.4.1.

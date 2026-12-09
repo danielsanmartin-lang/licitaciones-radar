@@ -245,7 +245,10 @@ def _primera_carga(args) -> int:
         # Incremental, porque cada etapa solo tiene que mirar lo que ella misma acaba de
         # traer: lo de las etapas anteriores ya está evaluado. Evaluándolo todo, la
         # cuarta etapa recorría por cuarta vez la base entera para no cambiar nada.
-        _evaluar_perfiles(con, perfiles, incremental=True)
+        #
+        # Releyendo el fichero, no con los cargados al empezar: si se guardaron otros
+        # mientras tanto, el servidor no los aplicó para no pisarse con esta búsqueda.
+        _evaluar_perfiles(con, cargar_perfiles(args.perfiles), incremental=True)
 
         # Con una fuente caída la etapa sigue pendiente: el histórico de un ZIP que no
         # bajó no lo va a traer ninguna búsqueda diaria, así que se repite la etapa
@@ -283,8 +286,10 @@ def _ingest(args) -> int:
         con, fuentes, anios=anios, reiniciar_cursor=args.reiniciar_cursor
     )
 
-    # Incremental: esto se ejecuta cada mañana sobre una base que casi no cambia.
-    _evaluar_perfiles(con, perfiles, incremental=True)
+    # Incremental: esto se ejecuta cada mañana sobre una base que casi no cambia. Con el
+    # fichero releído: si se guardaron términos durante la búsqueda, el servidor no los
+    # aplicó para no pisarse con ella (ver `/api/perfiles`), y se aplican aquí.
+    _evaluar_perfiles(con, cargar_perfiles(args.perfiles), incremental=True)
     return _aviso_fallidas([f for f, r in resumen.items() if r["error"]])
 
 

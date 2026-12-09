@@ -188,6 +188,31 @@ def _dias_desde(publicacion: str | None) -> int | None:
     return None if fecha is None else (date.today() - fecha).days
 
 
+_RE_PALABRA = re.compile(r"\w+", re.UNICODE)
+
+
+def consulta_fts(texto: str | None) -> str | None:
+    """Lo escrito en la caja de búsqueda, convertido en una consulta FTS5 que no falla.
+
+    Antes iba tal cual a `MATCH`, y FTS5 lo leía como su propio lenguaje: «S.L.»,
+    «Ayto. de Madrid» o un expediente como «EXP-2024/001» —justo lo que sugiere la caja—
+    daban «Búsqueda no válida: fts5: syntax error», y «ciber-seguridad», «no such column».
+
+    Cada trozo separado por espacios es una frase con sus palabras (así «EXP-2024/001»
+    busca «exp 2024 001» seguidas, como las parte el índice), todas obligatorias, y la
+    última palabra de cada trozo vale como prefijo: «ciber» encuentra «ciberseguridad»
+    mientras se escribe. None si no queda ninguna palabra.
+    """
+    if not texto:
+        return None
+    frases = []
+    for trozo in texto.split():
+        palabras = _RE_PALABRA.findall(trozo)
+        if palabras:
+            frases.append('"' + " ".join(palabras) + '"*')
+    return " ".join(frases) or None
+
+
 def _condiciones(
     con: sqlite3.Connection,
     *,
@@ -278,11 +303,12 @@ def _condiciones(
     if importe_min:
         where.append(f"{importe} >= ?")
         params.append(importe_min)
-    if busqueda:
+    consulta = consulta_fts(busqueda)
+    if consulta:
         where.append(
             "l.id IN (SELECT rowid FROM licitaciones_fts WHERE licitaciones_fts MATCH ?)"
         )
-        params.append(busqueda)
+        params.append(consulta)
     if solo_novedades:
         marca = _marca_visita(con)
         if marca is not None:
@@ -462,6 +488,16 @@ def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa,
 # marco con varias empresas). Para las sugerencias se separan; el filtro las encuentra
 # igual, porque busca dentro del nombre.
 _SEPARADORES_EMPRESAS = re.compile(r"\s*(?:\|\||\s·\s)\s*")
+
+
+def empresas_en(adjudicatario: str | None) -> list[str]:
+    """Las empresas de un campo `adjudicatario`, que puede traer varias.
+
+    Un expediente por lotes, o un acuerdo marco, se adjudica a varias: TED las une con
+    « · » y PLACSP también desde la 2.8.0 (antes se quedaba solo con la primera). Sin
+    partirlas, «A · B» contaba en los rankings como una empresa más, distinta de A y de B.
+    """
+    return [p.strip() for p in _SEPARADORES_EMPRESAS.split(adjudicatario or "") if p.strip()]
 
 
 def opciones_bandeja(con: sqlite3.Connection) -> dict:
@@ -1465,7 +1501,8 @@ def _fallos_de_busqueda(con, busqueda: dict) -> list[dict]:
             ORDER BY id""",
         (busqueda["iniciada"], busqueda["terminada"]),
     ).fetchall()
-    return [{"fuente": f["fuente"], "error": (f["error"] or "")[:300]} for f in filas]
+    return [{"fuente": f["fuente"], "nombre": nombre_fuente(f["fuente"]),
+             "error": (f["error"] or "")[:300]} for f in filas]
 
 
 def _ventana(con, periodo: str) -> dict:
@@ -1698,7 +1735,131 @@ def _resumen_de_ventana(con: sqlite3.Connection, v: dict, periodo: str | None, *
     return salida
 
 
+# Cómo se llama cada fuente en pantalla. El nombre técnico («placsp:agregadas») es el que
+# hay que poder buscar en el log; éste es el que lee quien abre la aplicación.
+NOMBRE_FUENTE = {
+    "placsp:licitaciones": "PLACSP",
+    "placsp:agregadas": "PLACSP (comunidades autónomas)",
+    "placsp:consultas_previas": "PLACSP (consultas preliminares)",
+    "ted": "TED (Unión Europea)",
+    "catalunya": "Cataluña",
+}
+
+
+def nombre_fuente(fuente: str) -> str:
+    return NOMBRE_FUENTE.get(fuente, fuente)
+
+
+# Del error crudo de una ingesta a lo que le ha pasado, dicho para quien no lo programó.
+# El orden importa: lo más concreto primero, y el «no se pudo conectar» genérico de
+# `ErrorRed` al final, porque todos los fallos de red llevan esa etiqueta delante.
+_RE_HTTP = re.compile(r"(?:-> HTTP|HTTP Error) (\d{3})")
+_MOTIVOS = (
+    (("nodename nor servname", "name or service not known", "getaddrinfo",
+      "temporary failure in name resolution", "no address associated",
+      "network is unreachable", "no route to host"),
+     "no hay conexión a internet o no se encuentra el servidor"),
+    (("timed out", "timeout"), "el servidor no respondió a tiempo"),
+    (("certificate_verify_failed", "sslerror", "[ssl"),
+     "no se pudo verificar la conexión segura con el servidor"),
+    (("connection refused", "connection reset", "connection aborted",
+      "remotedisconnected", "incompleteread", "broken pipe"),
+     "el servidor cortó la conexión"),
+    (("jsondecodeerror", "parseerror", "badzipfile", "unicodedecodeerror"),
+     "el servidor devolvió datos que no se pueden leer"),
+    (("errorred",), "no se pudo conectar con el servidor"),
+)
+
+
+def explicar_fallo(error: str | None) -> str:
+    """Por qué falló una ingesta, en media frase.
+
+    El error crudo empieza por la URL pedida, y la de Cataluña mide unos 7.000
+    caracteres: la bandeja lo cortaba a los 180 y el motivo, que va al final, no se
+    llegaba a ver nunca. Sin `error` es que la fila se quedó abierta: el proceso murió a
+    mitad de la descarga.
+    """
+    if not error:
+        return "la búsqueda se interrumpió antes de terminar"
+    if error.startswith("atascada"):
+        return "la descarga se quedó parada y se cortó"
+    m = _RE_HTTP.search(error)
+    if m:
+        codigo = int(m.group(1))
+        if codigo == 429:
+            return "el servidor pidió esperar por exceso de peticiones (HTTP 429)"
+        if codigo >= 500:
+            return f"el servidor de la fuente está dando errores (HTTP {codigo})"
+        return f"el servidor rechazó la consulta (HTTP {codigo})"
+    bajo = error.lower()
+    for patrones, motivo in _MOTIVOS:
+        if any(p in bajo for p in patrones):
+            return motivo
+    return "falló la descarga"
+
+
+# Cuántos días puede pasar una fuente sin publicar NADA (sin filtrar por nuestros términos)
+# antes de que eso sea un problema y no un fin de semana. Medido sobre la base real de
+# junio de 2025 a noviembre de 2026: el feed nacional de PLACSP nunca pasó de 2 días sin
+# datos; el de comunidades autónomas y las consultas previas llegaron a 7; Socrata carga
+# Cataluña una vez al día. Una fuente que no está aquí (TED) no se comprueba.
+UMBRAL_DIAS_PARADA = {
+    "placsp:licitaciones": 3,
+    "placsp:agregadas": 8,
+    "placsp:consultas_previas": 10,
+    "catalunya": 4,
+}
+
+_MESES_CORTOS = ("ene", "feb", "mar", "abr", "may", "jun",
+                 "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def _instante(texto: str | None) -> datetime | None:
+    """Un instante ISO de cualquier fuente, con zona: «…+01:00», «…Z» o sin zona (UTC)."""
+    if not texto:
+        return None
+    from datetime import timezone
+    t = texto.strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        valor = datetime.fromisoformat(t)
+    except ValueError:
+        try:
+            valor = datetime.fromisoformat(t[:10])
+        except ValueError:
+            return None
+    return valor if valor.tzinfo else valor.replace(tzinfo=timezone.utc)
+
+
+def _parada(fuente: str, frescura: str | None, comprobado_en: str | None) -> dict | None:
+    """Si la fuente lleva más de su umbral sin publicar nada, cuánto y desde cuándo.
+
+    Se mide contra el momento en que se le preguntó, no contra ahora: si nadie abre la
+    aplicación en una semana, la fuente no tiene la culpa.
+    """
+    umbral = UMBRAL_DIAS_PARADA.get(fuente)
+    ultimo, cuando = _instante(frescura), _instante(comprobado_en)
+    if umbral is None or ultimo is None or cuando is None:
+        return None
+    dias = (cuando - ultimo).total_seconds() / 86400
+    if dias <= umbral:
+        return None
+    return {"desde": f"{ultimo.day} {_MESES_CORTOS[ultimo.month - 1]}", "dias": int(dias)}
+
+
 def salud(con, en_marcha: bool = False) -> list[dict]:
+    # La última medida de frescura de cada fuente. Va aparte de la última ingesta porque
+    # una carga de histórico no la mide, y no por eso la fuente deja de estar parada.
+    frescuras = {
+        f["fuente"]: (f["frescura"], f["terminado_en"])
+        for f in con.execute(
+            """SELECT l.fuente, l.frescura, l.terminado_en
+                 FROM ingest_log l
+                 JOIN (SELECT fuente, MAX(id) AS ult FROM ingest_log
+                        WHERE frescura IS NOT NULL GROUP BY fuente) u
+                   ON u.ult = l.id""")
+    }
     filas = con.execute(
         """SELECT l.fuente, l.iniciado_en, l.terminado_en, l.vistos, l.nuevos,
                   l.actualizados, l.ok, l.error
@@ -1710,23 +1871,43 @@ def salud(con, en_marcha: bool = False) -> list[dict]:
     salida = []
     for f in filas:
         d = dict(f)
-        # Una fuente que no trae nada y una fuente rota se ven igual si no se avisa.
+        d["nombre"] = nombre_fuente(d["fuente"])
+        # Solo se avisa de un fallo: no poder conectar, un error del servidor, una
+        # descarga cortada. Una ingesta que termina bien sin traer nada NO es un
+        # problema: Cataluña y TED filtran por los términos en su servidor y, con un
+        # fin de semana y un festivo por medio, es normal que en la ventana que piden
+        # no haya nada de ciberseguridad. Avisar de eso pintaba en rojo una fuente sana.
         #
-        # Pero mientras la ingesta corre su fila está abierta (`terminado_en` a NULL y
-        # `ok` a 0), y eso es indistinguible de un fallo si solo se mira `ok`. Sin
-        # `en_marcha`, una carga inicial en segundo plano pintaba «la última ingesta
-        # falló» en rojo durante las dos horas que dura.
-        #
-        # Hace falta el dato de fuera, no basta con `terminado_en`: una ingesta cortada
-        # a lo bruto deja la fila abierta para siempre, y ésa sí es un fallo que hay
-        # que contar.
+        # Mientras la ingesta corre su fila está abierta (`terminado_en` a NULL y `ok`
+        # a 0), y eso es indistinguible de un fallo si solo se mira `ok`. Sin
+        # `en_marcha`, una carga inicial en segundo plano salía como fallida durante
+        # las dos horas que dura. Hace falta el dato de fuera, no basta con
+        # `terminado_en`: una ingesta cortada a lo bruto deja la fila abierta para
+        # siempre, y ésa sí es un fallo que hay que contar.
         d["en_curso"] = d["terminado_en"] is None and en_marcha
         d["aviso"] = None
-        if not d["en_curso"]:
-            if not d["ok"]:
-                d["aviso"] = "la última ingesta falló"
-            elif d["vistos"] == 0:
-                d["aviso"] = "la última ingesta no trajo ningún registro"
+        d["problema"] = None
+        # Con qué se recuerda que se cerró el aviso. Un fallo, hasta la siguiente ingesta;
+        # una fuente parada, hasta que vuelva a publicar: si no, reaparecería cada dos horas
+        # diciendo lo mismo.
+        d["clave_aviso"] = f"{d['fuente']}|{d['iniciado_en']}"
+        if not d["en_curso"] and not d["ok"]:
+            d["problema"] = "fallo"
+            d["aviso"] = (explicar_fallo(None) if d["terminado_en"] is None
+                          else "falló la última búsqueda — " + explicar_fallo(d["error"]))
+        elif not d["en_curso"]:
+            # La otra cosa que sí es un problema: que la fuente misma no publique. El feed
+            # nacional de PLACSP se paró el 30-nov-2026 y cada búsqueda terminaba bien, con
+            # las mismas 183 fichas: sin esto, la aplicación decía «las 5 al día».
+            frescura, comprobado = frescuras.get(d["fuente"], (None, None))
+            parada = _parada(d["fuente"], frescura, comprobado)
+            if parada:
+                d["problema"] = "parada"
+                d["clave_aviso"] = f"{d['fuente']}|parada|{frescura}"
+                d["aviso"] = (
+                    f"no publica nada nuevo desde el {parada['desde']} (hace "
+                    f"{parada['dias']} días). Es la fuente la que está parada, no la "
+                    "aplicación: lo que publique se traerá en cuanto vuelva")
         salida.append(d)
     return salida
 
@@ -1831,32 +2012,38 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
     claves: dict[str, str | None] = {}
     agrupado: dict[str, dict] = {}
     for f in filas:
-        nombre = f["adjudicatario"]
-        if nombre not in claves:
-            # Memorizado: en toda la IT son decenas de miles de filas y unos pocos
-            # miles de nombres, y cada normalización son veinte expresiones regulares.
-            claves[nombre] = normalizar_empresa(nombre)
-        clave = claves[nombre]
-        if not clave:
-            continue
-        entrada = agrupado.setdefault(
-            clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
-                    "organos": set(), "variantes": set(), "_importes": {}}
-        )
+        partes = empresas_en(f["adjudicatario"])
+        # Con varias ganadoras, el contrato cuenta para cada una y el importe se reparte a
+        # partes iguales: la fila no dice cuánto se llevó cada cual, y dárselo entero a
+        # todas multiplicaría el mercado.
+        importe = (f["importe"] or 0) / len(partes) if partes else 0
         g = f["g"] if "g" in f.keys() else None
-        if g is None:
-            entrada["contratos"] += 1
-            entrada["importe"] += f["importe"] or 0
-        else:
-            # Por expediente: un contrato de ocho lotes ganados por la misma empresa es
-            # UN contrato, y su importe es el mayor publicado, no la suma de anuncios.
-            previo = entrada["_importes"].get(g)
-            if previo is None:
+        for nombre in partes:
+            if nombre not in claves:
+                # Memorizado: en toda la IT son decenas de miles de filas y unos pocos
+                # miles de nombres, y cada normalización son veinte expresiones regulares.
+                claves[nombre] = normalizar_empresa(nombre)
+            clave = claves[nombre]
+            if not clave:
+                continue
+            entrada = agrupado.setdefault(
+                clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
+                        "organos": set(), "variantes": set(), "_importes": {}}
+            )
+            if g is None:
                 entrada["contratos"] += 1
-            entrada["_importes"][g] = max(previo or 0, f["importe"] or 0)
-        if f["organo"]:
-            entrada["organos"].add(f["organo"])
-        entrada["variantes"].add(nombre)
+                entrada["importe"] += importe
+            else:
+                # Por expediente: un contrato de ocho lotes ganados por la misma empresa
+                # es UN contrato, y su importe es el mayor publicado, no la suma de
+                # anuncios.
+                previo = entrada["_importes"].get(g)
+                if previo is None:
+                    entrada["contratos"] += 1
+                entrada["_importes"][g] = max(previo or 0, importe)
+            if f["organo"]:
+                entrada["organos"].add(f["organo"])
+            entrada["variantes"].add(nombre)
 
     salida = []
     for datos in agrupado.values():
@@ -1956,7 +2143,8 @@ def contratos_de(con: sqlite3.Connection, empresa: str, *,
             ORDER BY l.fecha_adjudicacion DESC, l.id ASC""",
         params,
     ).fetchall()
-    salida = [dict(f) for f in filas if normalizar_empresa(f["adjudicatario"]) == clave]
+    salida = [dict(f) for f in filas
+              if any(normalizar_empresa(p) == clave for p in empresas_en(f["adjudicatario"]))]
     return salida[:limite]
 
 
@@ -3644,11 +3832,16 @@ def _filas_cuota(con, ambito) -> tuple[list, list]:
     for f in crudas:
         if f["anio"] not in validos:
             continue
-        if f["adjudicatario"] not in claves:
-            claves[f["adjudicatario"]] = normalizar_empresa(f["adjudicatario"])
-        clave = claves[f["adjudicatario"]]
-        if clave:
-            filas.append({**dict(f), "clave": clave})
+        # Con varias ganadoras, el expediente cuenta para cada una y el importe se reparte
+        # a partes iguales (ver `empresas_en` y `_ranking_empresas`).
+        partes = empresas_en(f["adjudicatario"])
+        for nombre in partes:
+            if nombre not in claves:
+                claves[nombre] = normalizar_empresa(nombre)
+            clave = claves[nombre]
+            if clave:
+                filas.append({**dict(f), "adjudicatario": nombre, "clave": clave,
+                              "imp": (f["imp"] or 0) / len(partes)})
     return anios, filas
 
 
@@ -4398,15 +4591,15 @@ def _ganadores(e: dict, normalizadas: dict | None = None) -> dict:
     """
     nombres: dict = {}
     for f in e["adjudicados"]:
-        if normalizadas is None:
-            clave = normalizar_empresa(f["adjudicatario"])
-        else:
-            if f["adjudicatario"] not in normalizadas:
-                normalizadas[f["adjudicatario"]] = normalizar_empresa(f["adjudicatario"])
-            clave = normalizadas[f["adjudicatario"]]
-        nombre = (f["adjudicatario"] or "").strip()
-        if clave and len(nombre) > len(nombres.get(clave, "")):
-            nombres[clave] = nombre
+        for nombre in empresas_en(f["adjudicatario"]):
+            if normalizadas is None:
+                clave = normalizar_empresa(nombre)
+            else:
+                if nombre not in normalizadas:
+                    normalizadas[nombre] = normalizar_empresa(nombre)
+                clave = normalizadas[nombre]
+            if clave and len(nombre) > len(nombres.get(clave, "")):
+                nombres[clave] = nombre
     return nombres
 
 
@@ -4739,7 +4932,9 @@ def _donde_te_gano(con, clave: str, expedientes_suyos: list[dict]) -> dict:
         item = {"id": ultimo["id"], "objeto": ultimo["objeto"], "organo": ultimo["organo"],
                 "fecha": (primero["fecha_publicacion"] or "")[:10] or None}
         if primero["estado"] == "presentada":
-            claves = {normalizar_empresa(f["adjudicatario"]) for f in anuncios if f["adjudicatario"]}
+            claves = {normalizar_empresa(n) for f in anuncios
+                      for n in empresas_en(f["adjudicatario"])}
+            claves.discard(None)
             if claves:
                 presentadas += 1
                 if clave in claves:

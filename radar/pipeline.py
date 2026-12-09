@@ -180,6 +180,7 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
         log_id = db.abrir_ingest(con, fuente.nombre)
         vistos = nuevos = actualizados = 0
         error = None
+        frescura = None
         try:
             if anios:
                 for i, anio in enumerate(anios, 1):
@@ -231,6 +232,10 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
                 nuevo_cursor = fuente.cursor_nuevo()
                 if nuevo_cursor:
                     db.escribir_cursor(con, fuente.nombre, nuevo_cursor)
+                # Lo más reciente que tiene la fuente, sin filtrar por nuestros términos:
+                # con eso `consultas.salud` sabe si la fuente está parada. TED no lo da.
+                medir = getattr(fuente, "frescura", None)
+                frescura = medir() if medir else None
         except Exception as exc:  # noqa: BLE001 - se aísla la fuente a propósito
             error = f"{type(exc).__name__}: {exc}"
             log.error("Fuente %s falló: %s", fuente.nombre, error)
@@ -244,7 +249,8 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
 
         con.commit()
         db.cerrar_ingest(
-            con, log_id, vistos=vistos, nuevos=nuevos, actualizados=actualizados, error=error
+            con, log_id, vistos=vistos, nuevos=nuevos, actualizados=actualizados, error=error,
+            frescura=frescura,
         )
         con.commit()
         resumen[fuente.nombre] = {
@@ -260,6 +266,17 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
     # siguiente ingesta.
     # No entra en `resumen`: quien lo consume espera una entrada por fuente con su
     # campo `error` (radar.py lo recorre para decidir el código de salida).
+    #
+    # Todo esto recorre la tabla entera (fusión de TED, SDA, fin por expediente, triaje
+    # heredado), y solo puede cambiar algo si ha entrado o cambiado alguna ficha. Antes
+    # corría siempre: 60-68 s de más en cada búsqueda sin novedades, con la escritura
+    # tomada, que es lo que hacía esperar a la bandeja.
+    if not any(r["nuevos"] or r["actualizados"] for r in resumen.values()):
+        log.info("%-28s sin fichas nuevas ni cambiadas: no hay nada que reagrupar",
+                 "post-proceso")
+        con.commit()
+        return resumen
+
     fusion = db.fusionar_grupos_ted(con)
     if fusion["anuncios_fusionados"]:
         log.info(
@@ -286,4 +303,8 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
             "triaje por expediente", heredados,
         )
 
+    # Sin esto, lo que escriben `propagar_sda` y `estimar_fin_por_expediente` quedaba en
+    # una transacción abierta hasta el final de la evaluación de perfiles, con la
+    # escritura tomada todo ese rato.
+    con.commit()
     return resumen

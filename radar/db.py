@@ -193,7 +193,11 @@ CREATE TABLE IF NOT EXISTS ingest_log (
     nuevos       INTEGER DEFAULT 0,
     actualizados INTEGER DEFAULT 0,
     ok           INTEGER DEFAULT 0,
-    error        TEXT
+    error        TEXT,
+    -- El dato más reciente que tenía la FUENTE (sin filtrar) cuando se le preguntó. Es lo
+    -- que distingue «hoy no hay nada de lo nuestro» de «la fuente está parada». Ver
+    -- `consultas.salud`.
+    frescura     TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_ingest_fuente ON ingest_log (fuente, iniciado_en DESC);
@@ -277,6 +281,17 @@ CREATE TABLE IF NOT EXISTS avisos_adjudicacion (
     clave         TEXT PRIMARY KEY,
     adjudicatario TEXT NOT NULL,
     visto_en      TEXT NOT NULL
+);
+
+-- La última foto enseñada de lo que sigues: plazo, documentos, rectificaciones y si está
+-- anulada (ver `avisos_cambios`). Si cambia, se avisa al abrir.
+CREATE TABLE IF NOT EXISTS avisos_cambios (
+    clave           TEXT PRIMARY KEY,
+    plazo           TEXT,
+    pliegos         TEXT NOT NULL DEFAULT '[]',
+    rectificaciones TEXT NOT NULL DEFAULT '[]',
+    anulada         INTEGER NOT NULL DEFAULT 0,
+    visto_en        TEXT NOT NULL
 );
 """
 
@@ -368,6 +383,10 @@ COLUMNAS_NUEVAS = {
     ],
     "licitaciones_versiones": [
         ("fecha_cambio", "TEXT"),
+    ],
+    # Ver el comentario de la columna en el esquema de `ingest_log`.
+    "ingest_log": [
+        ("frescura", "TEXT"),
     ],
 }
 
@@ -1170,12 +1189,25 @@ def guardar(con: sqlite3.Connection, lic) -> str:
         return "anterior"
 
     if prev["huella"] == fila["huella"]:
-        # `sda` también está fuera de la huella, pero con COALESCE: un «no lo sé» de esta
-        # ficha no borra la marca que le ha extendido otro anuncio del expediente.
+        # Todo con COALESCE: un «no lo sé» de esta ficha no borra lo que ya se sabía.
+        # `sda`, la marca que le ha extendido otro anuncio del expediente. El fin
+        # estimado, el que `estimar_fin_por_expediente` calculó con la duración de otro
+        # anuncio: antes se borraba cada vez que volvía a llegar el mismo anuncio, y por
+        # eso había que recalcularlo sobre toda la tabla en cada búsqueda. Los tres campos
+        # del fin van juntos para que no se mezclen la fecha de una estimación y el origen
+        # de otra.
+        e = fila["fecha_fin_estimada"]
         con.execute(
-            f"UPDATE licitaciones SET {', '.join(f'{c} = ?' for c in CAMPOS_FIN)},"
-            " sda = COALESCE(?, sda), visto_ultima_vez = ? WHERE id = ?",
-            [fila[c] for c in CAMPOS_FIN] + [fila["sda"], momento, lic_id])
+            """UPDATE licitaciones SET
+                   fecha_formalizacion = COALESCE(?, fecha_formalizacion),
+                   fecha_anuncio_adjudicacion = COALESCE(?, fecha_anuncio_adjudicacion),
+                   fecha_fin_estimada = COALESCE(?, fecha_fin_estimada),
+                   fin_origen = CASE WHEN ? IS NULL THEN fin_origen ELSE ? END,
+                   fin_base = CASE WHEN ? IS NULL THEN fin_base ELSE ? END,
+                   sda = COALESCE(?, sda), visto_ultima_vez = ?
+             WHERE id = ?""",
+            [fila["fecha_formalizacion"], fila["fecha_anuncio_adjudicacion"], e,
+             e, fila["fin_origen"], e, fila["fin_base"], fila["sda"], momento, lic_id])
         return "igual"
 
     asignaciones = ", ".join(f"{c} = ?" for c in CAMPOS)
@@ -1302,11 +1334,12 @@ def abrir_ingest(con, fuente: str) -> int:
     return cur.lastrowid
 
 
-def cerrar_ingest(con, log_id: int, *, vistos=0, nuevos=0, actualizados=0, error=None) -> None:
+def cerrar_ingest(con, log_id: int, *, vistos=0, nuevos=0, actualizados=0, error=None,
+                  frescura: str | None = None) -> None:
     con.execute(
         """UPDATE ingest_log SET terminado_en = ?, vistos = ?, nuevos = ?,
-                  actualizados = ?, ok = ?, error = ? WHERE id = ?""",
-        (ahora(), vistos, nuevos, actualizados, 0 if error else 1, error, log_id),
+                  actualizados = ?, ok = ?, error = ?, frescura = ? WHERE id = ?""",
+        (ahora(), vistos, nuevos, actualizados, 0 if error else 1, error, frescura, log_id),
     )
 
 
@@ -1450,9 +1483,10 @@ def estimar_fin_por_expediente(con) -> int:
 
     Se escribe en `fecha_fin_estimada` de la adjudicación, con el origen «estimada» y la
     duración en la base («adjudicacion:2025-03-01:24»), porque la fila no tiene
-    `duracion_meses` propio y la tarjeta tiene que poder explicarlo. La rama «igual» de
-    `guardar` lo borra cuando vuelve a llegar el mismo anuncio; por eso se repite
-    después de cada búsqueda (ver `pipeline`), como `propagar_sda`.
+    `duracion_meses` propio y la tarjeta tiene que poder explicarlo. Se repite después de
+    cada búsqueda que trae algo nuevo o cambiado (ver `pipeline`), como `propagar_sda`.
+    Hasta la 2.8.0 la rama «igual» de `guardar` lo borraba al volver a llegar el mismo
+    anuncio, y había que recalcularlo siempre, aunque no hubiera entrado nada.
     """
     from .model import ORIGEN_FIN_ESTIMADA, _sumar_meses
 

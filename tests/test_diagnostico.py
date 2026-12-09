@@ -495,3 +495,54 @@ class TestConjunto(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSaludDeLasFuentes(unittest.TestCase):
+    """Mismo criterio que la bandeja: solo es problema una fuente que falla."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.bd = Path(self.dir.name) / "t.db"
+        en_marcha = mock.patch.object(busqueda, "en_marcha", return_value=None)
+        en_marcha.start()
+        self.addCleanup(en_marcha.stop)
+
+    def _ingesta(self, fuente, *, vistos, error=None):
+        con = db.conectar(self.bd)
+        try:
+            db.cerrar_ingest(con, db.abrir_ingest(con, fuente), vistos=vistos, error=error)
+            con.commit()
+        finally:
+            con.close()
+
+    def test_una_fuente_sin_registros_no_es_un_aviso(self):
+        self._ingesta("ted", vistos=23)
+        self._ingesta("catalunya", vistos=0)
+        c = diagnostico.salud_de_las_fuentes(self.bd)
+        self.assertEqual(c.estado, "ok")
+
+    def test_una_fuente_que_falla_es_un_error_y_dice_por_que(self):
+        self._ingesta("ted", vistos=23)
+        self._ingesta("catalunya", vistos=0, error=(
+            "ErrorRed: https://x falló tras 4 intentos: <urlopen error [Errno 8] "
+            "nodename nor servname provided, or not known>"))
+        c = diagnostico.salud_de_las_fuentes(self.bd)
+        self.assertEqual(c.estado, "error")
+        self.assertIn("catalunya", c.mensaje)
+        self.assertIn("no hay conexión a internet", c.mensaje)
+
+    def test_una_fuente_parada_es_un_aviso_y_no_un_error(self):
+        """Es la fuente la que no publica: no hay nada que arreglar en la app."""
+        con = db.conectar(self.bd)
+        try:
+            log_id = db.abrir_ingest(con, "placsp:licitaciones")
+            db.cerrar_ingest(con, log_id, vistos=183,
+                             frescura="2026-11-30T20:15:26.312+01:00")
+            con.execute("UPDATE ingest_log SET terminado_en = '2026-12-09T11:19:12+00:00'")
+            con.commit()
+        finally:
+            con.close()
+        c = diagnostico.salud_de_las_fuentes(self.bd)
+        self.assertEqual(c.estado, "aviso")
+        self.assertIn("parada", c.mensaje)

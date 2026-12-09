@@ -413,20 +413,24 @@ def salud_de_las_fuentes(bd: Path | str | None = None) -> Comprobacion:
     if not fuentes:
         return Comprobacion("Fuentes", "aviso", "no se ha ejecutado ninguna ingesta",
                             "python3 radar.py ingest --primera-carga")
-    roto = [f["fuente"] for f in fuentes if f["aviso"] == "la última ingesta falló"]
-    vacio = [f["fuente"] for f in fuentes if f["aviso"] and f["fuente"] not in roto]
+    # Una ingesta que termina bien sin traer nada es normal (un fin de semana, un festivo)
+    # y no se cuenta. Sí se cuentan un fallo y una fuente que lleva días sin publicar.
+    roto = [f"{f['fuente']} ({f['aviso']})" for f in fuentes if f["problema"] == "fallo"]
+    parado = [f"{f['fuente']} ({f['aviso']})" for f in fuentes
+              if f["problema"] == "parada"]
     datos = {"fuentes": [{k: f[k] for k in ("fuente", "ok", "vistos", "nuevos",
-                                            "iniciado_en", "aviso")} for f in fuentes]}
+                                            "iniciado_en", "aviso", "problema")}
+                         for f in fuentes]}
     if roto:
         return Comprobacion(
             "Fuentes", "error", "la última ingesta falló en: " + ", ".join(roto),
             "El detalle está en: python3 radar.py estado", datos,
         )
-    if vacio:
+    if parado:
         return Comprobacion(
-            "Fuentes", "aviso", "sin registros en la última ingesta: " + ", ".join(vacio),
-            "Puede ser normal un día sin publicaciones; si se repite, mira "
-            "python3 radar.py estado", datos,
+            "Fuentes", "aviso", "fuente parada: " + "; ".join(parado),
+            "No hay nada que arreglar aquí: es la fuente la que no publica. Lo que publique "
+            "se traerá solo en cuanto vuelva.", datos,
         )
     return Comprobacion("Fuentes", "ok",
                         f"{len(fuentes)} fuentes, la última ingesta fue bien en todas",

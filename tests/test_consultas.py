@@ -548,18 +548,26 @@ class TestResumen(unittest.TestCase):
             self.assertNotIn(clave, r)
 
     def test_avisa_cuando_una_fuente_falla(self):
-        """Una fuente rota y una fuente sin novedades se ven igual si no se avisa."""
         log_id = db.abrir_ingest(self.con, "fuente_rota")
         db.cerrar_ingest(self.con, log_id, vistos=0, error="ErrorRed: timeout")
-        log_id2 = db.abrir_ingest(self.con, "fuente_vacia")
-        db.cerrar_ingest(self.con, log_id2, vistos=0)
         self.con.commit()
 
-        avisos = {f["fuente"]: f["aviso"] for f in consultas.resumen(self.con)["fuentes"]}
-        self.assertEqual(avisos["fuente_rota"], "la última ingesta falló")
-        self.assertEqual(
-            avisos["fuente_vacia"], "la última ingesta no trajo ningún registro"
-        )
+        (f,) = consultas.resumen(self.con)["fuentes"]
+        self.assertEqual(f["aviso"],
+                         "falló la última búsqueda — el servidor no respondió a tiempo")
+
+    def test_una_fuente_que_no_trae_nada_no_es_un_problema(self):
+        """Cataluña terminó bien tres veces seguidas con 0 registros: había un fin de
+        semana y el festivo del 8 de diciembre en la ventana que pide, y nada de
+        ciberseguridad publicado. Se pintaba en rojo como si no pudiera conectar."""
+        log_id = db.abrir_ingest(self.con, "catalunya")
+        db.cerrar_ingest(self.con, log_id, vistos=0)
+        self.con.commit()
+
+        (f,) = consultas.resumen(self.con)["fuentes"]
+        self.assertTrue(f["ok"])
+        self.assertIsNone(f["aviso"])
+        self.assertEqual(f["nombre"], "Cataluña")
 
     def test_una_fuente_descargando_ahora_no_es_una_fuente_rota(self):
         """Mientras la ingesta corre, su fila del registro está abierta: `terminado_en`
@@ -610,12 +618,147 @@ class TestResumen(unittest.TestCase):
 
         (f,) = consultas.resumen(self.con, en_marcha=False)["fuentes"]
         self.assertFalse(f["en_curso"])
-        self.assertEqual(f["aviso"], "la última ingesta falló")
+        self.assertEqual(f["aviso"], "la búsqueda se interrumpió antes de terminar")
+
+
+class TestFuenteParada(unittest.TestCase):
+    """El feed nacional de PLACSP se paró el 30-nov-2026 en el servidor de PLACSP. Cada
+    búsqueda terminaba bien con las mismas 183 fichas y la app decía «las 5 al día»."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.con = db.conectar(Path(self.dir.name) / "t.db")
+
+    def tearDown(self):
+        self.con.close()
+        self.dir.cleanup()
+
+    def _ingesta(self, fuente, frescura, terminado, *, error=None):
+        log_id = db.abrir_ingest(self.con, fuente)
+        db.cerrar_ingest(self.con, log_id, vistos=183, error=error, frescura=frescura)
+        self.con.execute("UPDATE ingest_log SET terminado_en = ? WHERE id = ?",
+                         (terminado, log_id))
+        self.con.commit()
+
+    def _fuente(self, nombre):
+        return {f["fuente"]: f for f in consultas.salud(self.con)}[nombre]
+
+    def test_feed_de_placsp_parado_nueve_dias_avisa(self):
+        self._ingesta("placsp:licitaciones", "2026-11-30T20:15:26.312+01:00",
+                      "2026-12-09T11:19:12+00:00")
+        f = self._fuente("placsp:licitaciones")
+        self.assertEqual(f["problema"], "parada")
+        self.assertIn("desde el 30 nov (hace 8 días)", f["aviso"])
+        self.assertEqual(f["clave_aviso"],
+                         "placsp:licitaciones|parada|2026-11-30T20:15:26.312+01:00",
+                         "cerrarlo dura hasta que la fuente vuelva a publicar")
+
+    def test_un_fin_de_semana_no_es_una_fuente_parada(self):
+        self._ingesta("placsp:licitaciones", "2026-12-06T20:00:00+01:00",
+                      "2026-12-09T08:00:00+00:00")
+        f = self._fuente("placsp:licitaciones")
+        self.assertIsNone(f["problema"])
+        self.assertIsNone(f["aviso"])
+
+    def test_cada_fuente_tiene_su_umbral(self):
+        """Las consultas previas llegaron a pasar 7 días sin nada: no es una avería."""
+        self._ingesta("placsp:consultas_previas", "2026-12-01T02:00:00+01:00",
+                      "2026-12-09T11:00:00+00:00")
+        self.assertIsNone(self._fuente("placsp:consultas_previas")["aviso"])
+
+    def test_cataluna_con_la_fecha_de_socrata(self):
+        self._ingesta("catalunya", "2026-12-01T09:00:17.007Z", "2026-12-09T11:00:00+00:00")
+        self.assertEqual(self._fuente("catalunya")["problema"], "parada")
+
+    def test_se_mide_contra_cuando_se_pregunto_no_contra_hoy(self):
+        """Si nadie abre la app en dos semanas, la fuente no tiene la culpa."""
+        self._ingesta("placsp:licitaciones", "2026-01-10T20:00:00+01:00",
+                      "2026-01-11T08:00:00+00:00")
+        self.assertIsNone(self._fuente("placsp:licitaciones")["aviso"])
+
+    def test_un_fallo_manda_sobre_la_parada(self):
+        self._ingesta("placsp:licitaciones", "2026-11-30T20:15:26+01:00",
+                      "2026-12-08T11:00:00+00:00")
+        self._ingesta("placsp:licitaciones", None, "2026-12-09T11:00:00+00:00",
+                      error="ErrorRed: timed out")
+        f = self._fuente("placsp:licitaciones")
+        self.assertEqual(f["problema"], "fallo")
+
+    def test_ted_no_se_comprueba(self):
+        self._ingesta("ted", "2026-11-01", "2026-12-09T11:00:00+00:00")
+        self.assertIsNone(self._fuente("ted")["aviso"])
+
+
+class TestExplicarFallo(unittest.TestCase):
+    """El error crudo empieza por la URL, y la de Cataluña mide miles de caracteres: el
+    aviso lo cortaba a los 180 y el motivo, al final, no se veía nunca."""
+
+    URL_LARGA = ("https://analisi.transparenciacatalunya.cat/resource/ybgg-dgi6.json?"
+                 + "%24where=" + "x" * 7000)
+
+    def test_sin_internet(self):
+        # Texto tal cual quedó en la base el 22 de noviembre.
+        error = (f"ErrorRed: {self.URL_LARGA} falló tras 4 intentos: <urlopen error "
+                 "[Errno 8] nodename nor servname provided, or not known>")
+        self.assertEqual(consultas.explicar_fallo(error),
+                         "no hay conexión a internet o no se encuentra el servidor")
+
+    def test_errores_http(self):
+        casos = {
+            f"ErrorRed: {self.URL_LARGA} -> HTTP 400 Bad Request\n  respuesta: {{}}":
+                "el servidor rechazó la consulta (HTTP 400)",
+            f"ErrorRed: {self.URL_LARGA} falló tras 4 intentos: HTTP Error 503: "
+            "Service Unavailable":
+                "el servidor de la fuente está dando errores (HTTP 503)",
+            "ErrorRed: https://api.ted.europa.eu falló tras 4 intentos: HTTP Error 429: "
+            "Too Many Requests":
+                "el servidor pidió esperar por exceso de peticiones (HTTP 429)",
+        }
+        for error, esperado in casos.items():
+            with self.subTest(esperado=esperado):
+                self.assertEqual(consultas.explicar_fallo(error), esperado)
+
+    def test_otros_motivos(self):
+        casos = {
+            "ErrorRed: https://x falló tras 4 intentos: <urlopen error timed out>":
+                "el servidor no respondió a tiempo",
+            "ErrorRed: https://x falló tras 4 intentos: <urlopen error [SSL: "
+            "CERTIFICATE_VERIFY_FAILED] certificate verify failed>":
+                "no se pudo verificar la conexión segura con el servidor",
+            "ErrorRed: https://x falló tras 4 intentos: [Errno 54] Connection reset by peer":
+                "el servidor cortó la conexión",
+            "JSONDecodeError: Expecting value: line 1 column 1 (char 0)":
+                "el servidor devolvió datos que no se pueden leer",
+            "atascada: 15 minutos sin avanzar":
+                "la descarga se quedó parada y se cortó",
+            "ErrorRed: https://x falló tras 4 intentos: algo raro":
+                "no se pudo conectar con el servidor",
+            "KeyError: 'id'": "falló la descarga",
+            None: "la búsqueda se interrumpió antes de terminar",
+        }
+        for error, esperado in casos.items():
+            with self.subTest(error=error):
+                self.assertEqual(consultas.explicar_fallo(error), esperado)
 
 
 class TestCompetencia(unittest.TestCase):
     """Agrupar variantes de razón social. Sin esto el ranking no sirve: el mismo
     proveedor aparecía tres veces por llevar la coma en distinto sitio."""
+
+    def test_varias_ganadoras_cuentan_para_cada_una(self):
+        """«A · B» (un expediente por lotes) contaba como una empresa más, distinta de A
+        y de B. El importe se reparte: la fila no dice cuánto se llevó cada una."""
+        filas = [
+            {"adjudicatario": "ACME, S.L. · Beta SA", "importe": 1000, "organo": "X"},
+            {"adjudicatario": "ACME SL", "importe": 300, "organo": "Y"},
+        ]
+        ranking, total = consultas._ranking_empresas(filas, 10)
+        por = {r["empresa"]: r for r in ranking}
+        self.assertEqual(total, 2)
+        self.assertEqual(por["ACME, S.L."]["contratos"], 2)
+        self.assertEqual(por["ACME, S.L."]["importe"], 800)
+        self.assertEqual(por["Beta SA"]["contratos"], 1)
+        self.assertEqual(por["Beta SA"]["importe"], 500)
 
     def test_variantes_de_la_misma_empresa_se_agrupan(self):
         variantes = [

@@ -328,10 +328,24 @@ shows a summary and waits for you to press **Continuar** (Continue).
   themes of «Otras licitaciones» (Cybersecurity, Cloud…). It counts case files, not
   notices: a TED notice that joins a case file you already had is not a new tender.
 - **The version**, and whether it is the latest one published on GitHub.
-- If a source failed or was cut off, it says so too.
+- If a source failed or was cut off, it says so too, with the reason in plain words
+  ("the platform is not answering", "no connection"…). A weekend or bank holiday with
+  nothing published is not a failure and is not reported.
+
+Once inside, above the Bandeja, it also warns if a source **has published nothing for
+days** (the PLACSP feed or the Catalan data), as a "stalled source": it is the source that
+is not publishing, not the app, and whatever it publishes will be fetched as soon as it is
+back. The warning can be closed and does not come back until the source moves and stalls
+again.
 
 **Alerts on opening.** After the summary, if there is something to tell, a window comes
-up that you dismiss with **OK**:
+up that you dismiss with **OK** (clicking an alert does the same and opens its record):
+
+- **Changes in what you follow** or bid on: **deadline extended or brought forward**,
+  **new documents** in the tender files, a **correction** published in TED, or an
+  **annulment**. It compares with what was there the last time it was shown (or when you
+  started following it), so each change is announced once. A change that only moves the
+  time of day of the deadline is not announced.
 
 - **Awards** of what you follow or bid on: who won it and for how much. Each procurement
   file is announced once, and again if the winner changes (a correction, an annulled
