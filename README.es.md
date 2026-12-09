@@ -764,10 +764,14 @@ compra licencias a precio de catálogo y adjudica consultoría con un 25 % de ba
 un 12 % que no sirve para ninguna de las dos ofertas. Este bloque la separa por temática
 (desarrollo, licencias, consultoría, ciberseguridad…), con la del mercado al lado, que es
 la pregunta al preparar el precio: «¿este organismo aprieta más o menos que el resto en
-lo mío?». Las mismas reglas que la Analítica —mediana, por expediente, fuera lo que no es
-una baja— y una más: fuera los anuncios de PLACSP con varios lotes, que comparan el
-importe del primer lote con el presupuesto de todos (medido: el 62 % de esos pares daba
-más de un 50 % de baja).
+lo mío?». Las mismas reglas que la Analítica y las fichas —mediana, por expediente, fuera
+lo que no es una baja—, incluida la de los lotes: un anuncio de PLACSP con varios lotes
+solo cuenta si trae el importe de cada uno. Antes de la 2.9.0 se guardaba solo el del primero,
+y compararlo con el presupuesto de todos inventaba bajas (medido: el 62 % de esos pares
+daba más de un 50 %). Con el detalle por lote, si están todos adjudicados se compara el
+total; si alguno quedó desierto, solo los adjudicados contra su propio presupuesto. Lo
+descargado antes de la 2.9.0 no trae ese detalle, así que sus anuncios con varios lotes
+se quedan fuera hasta que se vuelva a procesar ese histórico.
 
 **Cómo se sabe qué contrato renueva a cuál.** La fuente no lo dice, así que se deduce: el
 mismo órgano, publicado al menos tres meses después y con un objeto parecido (palabras en
@@ -928,8 +932,9 @@ Y hay tres cosas que esta pestaña **no** hace, todas por el mismo motivo:
   contratos son la mitad del total. Esos cinco salen con nombre y órgano, y ahí se ve que
   tres son el mismo acuerdo marco repetido.
 - **No esconde lo que descarta.** En la baja de adjudicación, la mitad de la muestra no
-  sirve —la fuente repitió el presupuesto en lugar del precio, o compara un lote contra el
-  total del marco— y sale en pantalla con su recuento, no en un asterisco.
+  sirve —la fuente repitió el presupuesto en lugar del precio, compara un lote contra el
+  total del marco o tiene varios lotes sin el importe de cada uno— y sale en pantalla con
+  su recuento, no en un asterisco.
 
 Cada bloque tiene además un mínimo por debajo del cual no se pinta: una mediana de doce
 casos presentada como una mediana es peor que un hueco.
@@ -967,6 +972,7 @@ python3 radar.py export salida.csv            # exporta a CSV
 python3 radar.py programar                    # descarga automática cada mañana
 python3 radar.py estado                       # cifras y salud de las fuentes
 python3 radar.py doctor                       # ¿está todo en su sitio?
+python3 radar.py compactar                    # devuelve al disco lo que la base ocupa sin usar
 python3 radar.py actualizar --solo-comprobar  # ¿hay una versión nueva del programa?
 python3 radar.py actualizar                   # la instala
 ```
@@ -974,7 +980,18 @@ python3 radar.py actualizar                   # la instala
 `ingest` solo reevalúa los perfiles sobre lo que acaba de traer, que es lo que hace que
 la descarga de cada mañana termine en segundos en vez de repasar las 673.755 fichas de
 la base. Si cambias los términos de búsqueda, lo detecta y repasa todo igualmente; y
-`match` siempre lo mira todo, para eso está.
+`match` siempre lo mira todo, para eso está. Esa pasada completa confirma lote a lote, así
+que mientras dura puedes seguir triando y escribiendo notas: antes tenía la base tomada
+todo el rato y lo que guardaras acababa en «la base de datos está ocupada».
+
+`compactar` es para de vez en cuando. SQLite no encoge el fichero cuando una ficha se
+reescribe, y con las republicaciones de PLACSP el espacio sin usar se acumula; además
+pasa la base a páginas de 16 KB, que con fichas de más de un KB desperdician mucho menos
+que las de 4. Medido en una base de 4,18 GB: queda en 3,54 GB, en un par de minutos. Pide
+el doble del tamaño de la base libre en disco y, mientras corre, la aplicación no puede
+guardar nada, así que mejor con ella cerrada (abierta compacta igual, pero sin cambiar el
+tamaño de página). `doctor` avisa cuando una base grande lleva más de tres meses sin
+compactar.
 
 ### Historial de versiones
 
@@ -1025,8 +1042,12 @@ Cómo se instala depende de qué copia sea:
 
 - **Copia de trabajo** (esta carpeta, clonada del repositorio): se descarga el zip que
   GitHub genera del tag y se sustituye el código —`radar/`, `web/`, `radar.py`,
-  `start.command`, `macos/` y los certificados—, guardando lo anterior al lado como
-  `.anterior` para poder volver atrás. Después se reinicia el servidor y, si estás en
+  `start.command`, `macos/` y los certificados—, apartando lo anterior en
+  `data/actualizacion/anterior/` para poder volver atrás. Ese respaldo se borra solo en
+  cuanto la versión nueva arranca bien (abre la base y la pone al día); si no llegara a
+  arrancar, sigue ahí para devolverlo a su sitio a mano. Hasta la 2.9.0 se guardaba al
+  lado del código como `radar.anterior/`, `web.anterior/`…: la 2.10.0 los borra al
+  arrancar. Después se reinicia el servidor y, si estás en
   `Radar de Licitaciones.app`, la ventana se rehace con
   `herramientas/construir_app.py --forzar` y se vuelve a abrir. En el navegador
   (`start.command`) se recarga la página.
@@ -1420,7 +1441,8 @@ radar/
   model.py            el modelo común al que traducen todas las fuentes
   db.py               SQLite: esquema, migraciones, dedup e historial
   matching.py         el motor de reglas
-  consultas.py        las consultas de las vistas, la analítica y el CSV
+  consultas/          las consultas de las vistas, la analítica y el CSV, por vistas y en
+                      capas (`consultas/__init__.py` cuenta cuáles)
   pipeline.py         orquesta la ingesta: qué fuentes, en qué orden, por etapas
   server.py           servidor local (solo 127.0.0.1)
   busqueda.py         lanza la ingesta en segundo plano y su cerrojo
@@ -1432,7 +1454,8 @@ radar/
 config/perfiles.json  tus búsquedas guardadas — esto es lo que se edita (no se versiona)
 config/perfiles.equipo.json  los términos del equipo: viajan en la app (`radar.py compartir-perfiles`)
 config/perfiles.ejemplo.json  la plantilla genérica de la que se crea el anterior
-web/                  la interfaz
+web/                  la interfaz: index.html, styles.css y js/
+web/js/               trece scripts clásicos, sin compilar; inicio.js, el que arranca, va el último
 macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas

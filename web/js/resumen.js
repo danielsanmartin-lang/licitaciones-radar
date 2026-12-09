@@ -1,0 +1,245 @@
+'use strict';
+
+// --- Resumen de lo nuevo ------------------------------------------------------
+//
+// Lo mismo en tres sitios —la pantalla de arranque, el aviso de la cabecera cuando una
+// búsqueda termina por detrás y la pestaña «Resumen»— y con la misma consulta
+// (`consultas.resumen_novedades`), para que no puedan dar cifras distintas.
+
+// Los dos primeros cuentan lo que ha ENTRADO en el radar; los tres de calendario, lo
+// PUBLICADO en ese plazo. La etiqueta larga es la que lo dice.
+const PERIODOS = [
+  { clave: 'busqueda', etiqueta: 'Última búsqueda' },
+  { clave: 'visita', etiqueta: 'Desde la última vez' },
+  { clave: 'semana', etiqueta: 'Última semana' },
+  { clave: 'mes', etiqueta: 'Último mes' },
+  { clave: 'trimestre', etiqueta: 'Último trimestre' },
+];
+let periodoResumen = 'busqueda';
+
+// Lo que contestó GitHub en el paso 1 del arranque. La pestaña lo reutiliza para su pie
+// en lugar de volver a preguntar.
+let infoVersion = null;
+
+function cuantas(n) {
+  return n === 1 ? '1 licitación nueva' : `${n.toLocaleString('es-ES')} licitaciones nuevas`;
+}
+
+function sinV(version) {
+  return String(version || '').replace(/^v/i, '');
+}
+
+// En qué versión estás y si es la última. `n` es lo de /api/novedades al abrir (puede no
+// estar); `infoVersion`, lo que dijo GitHub.
+function textoVersion(n) {
+  const actual = sinV((infoVersion && infoVersion.version_actual) ||
+                      (n && (n.hasta || n.version)));
+  if (!actual) return '';
+  // La que corre es más nueva que la última de GitHub: una versión montada desde la copia
+  // de trabajo antes de publicarla. Decir «es la última publicada» sería mentir.
+  const publicada = infoVersion && !infoVersion.error && sinV(infoVersion.version_nueva);
+  if (publicada && publicada !== actual && !infoVersion.hay_nueva) {
+    return `Versión ${actual}, todavía sin publicar en GitHub (allí la última es la ${publicada}).`;
+  }
+  if (n && n.actualizada) return `Versión ${actual}: recién instalada, es la última publicada.`;
+  if (!infoVersion) return `Versión ${actual}.`;
+  if (infoVersion.error) {
+    return `Versión ${actual}. No se ha podido comprobar si hay otra más nueva: ` +
+      `${infoVersion.error}`;
+  }
+  if (infoVersion.hay_nueva) {
+    return `Versión ${actual}. Hay una más nueva, la ${sinV(infoVersion.version_nueva)}, ` +
+      'que no se ha podido instalar; se volverá a intentar la próxima vez que abras la ' +
+      'aplicación.';
+  }
+  return `Versión ${actual} · es la última publicada (comprobado en GitHub).`;
+}
+
+// De cuándo es lo que se cuenta, en una línea.
+function cuandoResumen(r) {
+  if (r.periodo === 'busqueda') {
+    if (!r.busqueda) return '';
+    const que = r.busqueda.primera_carga ? 'en la carga del histórico' : 'en la búsqueda';
+    return `${que} que terminó el ${fmtFechaHora(r.busqueda.terminada)}`;
+  }
+  if (r.periodo === 'visita') {
+    return r.desde ? `desde que entraste el ${fmtFechaHora(r.desde)}` : 'desde la última vez';
+  }
+  return `publicadas desde el ${fmtFecha(r.desde)}`;
+}
+
+function textoFallos(r) {
+  const fallos = (r.busqueda && r.busqueda.fallos) || [];
+  if (!fallos.length) return '';
+  const cortadas = fallos.filter((f) => (f.error || '').startsWith('atascada'));
+  const nombres = [...new Set(fallos.map((f) => f.nombre || f.fuente))].join(', ');
+  return (cortadas.length
+    ? `Se ha cortado alguna fuente por llevar demasiado sin avanzar (${nombres}).`
+    : `Alguna fuente no ha respondido bien (${nombres}).`) +
+    ' Lo que falte se pedirá en la próxima búsqueda.';
+}
+
+// El bloque con las cifras. `compacto` es para la pantalla de arranque, donde no cabe
+// más que lo esencial; la pestaña añade debajo la lista de expedientes.
+function bloqueResumen(r, { compacto = false } = {}) {
+  const caja = document.createElement('div');
+  caja.className = compacto ? 'resumen compacto' : 'resumen';
+
+  const total = document.createElement('p');
+  total.className = 'resumen-total';
+  if (r.sin_datos) {
+    total.textContent = r.periodo === 'busqueda'
+      ? 'Todavía no hay ninguna búsqueda apuntada.'
+      : 'Todavía no hay una visita anterior apuntada.';
+    caja.appendChild(total);
+    const p = document.createElement('p');
+    p.className = 'pista';
+    p.textContent = r.periodo === 'busqueda'
+      ? 'Aparecerá aquí en cuanto termine la próxima.'
+      : 'Desde la próxima vez que abras el radar, aquí verás lo que ha entrado entretanto.';
+    caja.appendChild(p);
+    return caja;
+  }
+  const n = document.createElement('strong');
+  n.textContent = r.total ? cuantas(r.total) : 'Ninguna licitación nueva';
+  total.appendChild(n);
+  caja.appendChild(total);
+
+  const cuando = cuandoResumen(r);
+  if (cuando) {
+    const p = document.createElement('p');
+    p.className = 'pista resumen-cuando';
+    p.textContent = cuando + (r.total ? ', en tu bandeja:' : '.');
+    caja.appendChild(p);
+  }
+  // Con algo al lado se lee mejor: «12 esta semana» dice poco si no se sabe si es mucho.
+  if (r.anterior) {
+    caja.appendChild(crear('p', 'pista resumen-cuando',
+      `Un año antes, en las mismas fechas: ${r.anterior.total.toLocaleString('es-ES')}.`));
+  }
+
+  if (r.total) {
+    const ul = document.createElement('ul');
+    ul.className = 'resumen-perfiles';
+    for (const pf of r.por_perfil) {
+      const li = document.createElement('li');
+      if (!pf.total) li.className = 'cero';
+      const nom = document.createElement('span');
+      nom.textContent = pf.perfil;
+      const cif = document.createElement('strong');
+      cif.textContent = pf.total.toLocaleString('es-ES');
+      li.append(nom, cif);
+      ul.appendChild(li);
+    }
+    caja.appendChild(ul);
+  }
+
+  const temas = (r.por_tematica || []).filter((t) => t.total);
+  const pt = document.createElement('p');
+  pt.className = 'pista resumen-temas';
+  pt.textContent = temas.length
+    ? 'En «Otras licitaciones»: ' +
+      temas.map((t) => `${t.nombre} ${t.total.toLocaleString('es-ES')}`).join(' · ')
+    : 'Nada nuevo en las temáticas IT de «Otras licitaciones».';
+  caja.appendChild(pt);
+
+  const fallos = textoFallos(r);
+  if (fallos) {
+    const pf = document.createElement('p');
+    pf.className = 'resumen-fallos';
+    pf.textContent = fallos;
+    caja.appendChild(pf);
+  }
+  return caja;
+}
+
+// La búsqueda ha terminado con la aplicación abierta: se dice arriba qué ha traído.
+async function avisarBusquedaTerminada() {
+  let r;
+  try {
+    r = await pedirJSON('/api/resumen-novedades?periodo=busqueda');
+  } catch {
+    return;
+  }
+  if (!r || r.error || r.sin_datos) return;
+  $('terminada-titulo').textContent = r.total
+    ? `Búsqueda terminada: ${cuantas(r.total)}`
+    : 'Búsqueda terminada: no hay licitaciones nuevas en tu bandeja';
+  const perfiles = r.por_perfil.filter((p) => p.total)
+    .map((p) => `${p.perfil} ${p.total.toLocaleString('es-ES')}`).join(' · ');
+  const temas = (r.por_tematica || []).some((t) => t.total);
+  let detalle = perfiles;
+  if (temas) {
+    detalle += (detalle ? '; también hay novedades' : 'Hay novedades') +
+      ' en «Otras licitaciones»';
+  }
+  if (detalle) detalle += '.';
+  $('terminada-detalle').textContent = [detalle, textoFallos(r)].filter(Boolean).join(' ');
+  $('busqueda-terminada').hidden = false;
+  avisarAdjudicaciones();
+}
+
+function pintarPeriodos() {
+  const cont = $('resumen-periodos');
+  cont.textContent = '';
+  for (const per of PERIODOS) {
+    const b = document.createElement('button');
+    b.className = 'ventana' + (per.clave === periodoResumen ? ' activa' : '');
+    const t = document.createElement('div');
+    t.className = 't';
+    t.textContent = per.etiqueta;
+    b.appendChild(t);
+    b.addEventListener('click', () => {
+      periodoResumen = per.clave;
+      cargarResumenVista();
+    });
+    cont.appendChild(b);
+  }
+}
+
+async function cargarResumenVista() {
+  pintarPeriodos();
+  $('resumen-lista').textContent = '';
+  const carga = empezarCarga('resumen-cuerpo');
+  let r;
+  try {
+    r = await pedirJSON('/api/resumen-novedades?periodo=' + periodoResumen);
+  } catch {
+    if (carga.terminar()) {
+      $('resumen-cuerpo').innerHTML = '<p class="vacio">No se ha podido cargar el resumen.</p>';
+    }
+    return;
+  }
+  if (!carga.terminar()) return;
+  if (r.error) {
+    const p = document.createElement('p');
+    p.className = 'vacio';
+    p.textContent = r.error;
+    $('resumen-cuerpo').appendChild(p);
+    return;
+  }
+  $('resumen-cuerpo').appendChild(bloqueResumen(r));
+
+  const frag = document.createDocumentFragment();
+  for (const it of r.items || []) frag.appendChild(tarjeta(it));
+  $('resumen-lista').appendChild(frag);
+  if (r.total > (r.items || []).length) {
+    const p = document.createElement('p');
+    p.className = 'pista';
+    p.textContent = `Se enseñan las ${r.items.length} más recientes de ${r.total.toLocaleString('es-ES')}; ` +
+      'el resto, en la Bandeja.';
+    $('resumen-lista').appendChild(p);
+  }
+  pintarVersionPie();
+}
+
+// La versión, también aquí: es lo otro que se enseña al abrir, y quien entró sin esperar
+// no lo ha visto. Una sola pregunta a GitHub por sesión.
+async function pintarVersionPie() {
+  if (!infoVersion) {
+    try {
+      infoVersion = await pedirJSON('/api/actualizacion');
+    } catch { /* sin respuesta se dice solo la versión */ }
+  }
+  $('resumen-version').textContent = textoVersion(novedadesArranque);
+}

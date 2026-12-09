@@ -13,6 +13,7 @@ que se salte algo deja la bandeja mintiendo en silencio, y eso es mucho peor que
 mirarlo todo aunque se haya pedido lo contrario.
 """
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -462,6 +463,76 @@ class TestEscrituras(Base):
         )
 
 
+class OtraConexionIntenta(EspiaSQL):
+    """Antes de cada escritura en bloque, otra conexión intenta escribir sin esperar.
+
+    Es lo que hace la aplicación cuando se guarda una nota mientras corre una pasada
+    completa: si la pasada tiene tomada la escritura, la nota falla. Con `timeout=0` no
+    hay espera que disimule nada: o la escritura está libre en ese momento o no.
+    """
+
+    def __init__(self, con, ruta):
+        super().__init__(con)
+        self.otra = sqlite3.connect(str(ruta), timeout=0)
+        self.exitos = 0
+
+    def executemany(self, sql, seq):
+        try:
+            self.otra.execute("INSERT OR REPLACE INTO preferencias (clave, valor) "
+                              "VALUES ('prueba-otra-conexion', ?)", (str(self.exitos),))
+            self.otra.commit()
+            self.exitos += 1
+        except sqlite3.OperationalError:
+            self.otra.rollback()
+        return super().executemany(sql, seq)
+
+
+class TestLaPasadaCompletaSueltaLaEscritura(Base):
+    """`reevaluar` completo retenía la escritura ~40 s sobre la base real: empezaba con
+    `DELETE FROM categorias` y no confirmaba hasta el final, así que guardar un triaje
+    mientras tanto acababa en «database is locked». Ahora confirma lote a lote."""
+
+    def guardar_varias(self):
+        objetos = ["Servicio de simulación de phishing", "Licencias de Microsoft 365",
+                   "Obras de urbanización de la calle Mayor", "Limpieza de edificios"]
+        for i in range(12):
+            self.guardar(i, objeto=objetos[i % len(objetos)])
+
+    def tematicas(self) -> set:
+        return {tuple(f) for f in self.con.execute(
+            "SELECT licitacion_id, categoria FROM categorias")}
+
+    def test_otra_conexion_puede_escribir_entre_lotes(self):
+        self.guardar_varias()
+        espia = OtraConexionIntenta(self.con, Path(self.dir.name) / "t.db")
+        self.addCleanup(espia.otra.close)
+        with mock.patch.object(matching, "LOTE", 2):
+            matching.reevaluar(espia, [perfil(nombre="Otro")])
+        self.assertGreaterEqual(espia.exitos, 3)
+
+    def test_las_tematicas_quedan_igual_que_con_una_sola_escritura(self):
+        self.guardar_varias()
+        matching.reevaluar(self.con, [perfil()])
+        antes = self.tematicas()
+        self.assertEqual({lid for lid, _ in antes},
+                         {f[0] for f in self.con.execute("SELECT id FROM licitaciones")})
+        with mock.patch.object(matching, "LOTE", 2):
+            matching.reevaluar(self.con, [perfil(nombre="Otro")])
+        self.assertEqual(self.tematicas(), antes)
+
+    def test_clasificar_todo_tambien_confirma_por_lotes(self):
+        from radar import categorias
+        self.guardar_varias()
+        matching.reevaluar(self.con, [perfil()])
+        antes = self.tematicas()
+        espia = OtraConexionIntenta(self.con, Path(self.dir.name) / "t.db")
+        self.addCleanup(espia.otra.close)
+        with mock.patch.object(categorias, "LOTE", 2):
+            categorias.clasificar_todo(espia)
+        self.assertGreaterEqual(espia.exitos, 3)
+        self.assertEqual(self.tematicas(), antes)
+
+
 class TestEstadisticas(Base):
     def test_las_estadisticas_dicen_el_total_y_no_lo_de_esta_pasada(self):
         """La cifra que se enseña —en la terminal y en «Guardado · N coincidencias»—
@@ -500,6 +571,13 @@ class TestPlanDeConsulta(Base):
     def test_la_seleccion_de_pendientes_usa_el_indice_parcial(self):
         plan = self._plan(matching._SELECT_EVAL + matching._PENDIENTES)
         self.assertIn("idx_lic_pendientes", plan, plan)
+
+    def test_la_pagina_de_pendientes_tambien(self):
+        """`reevaluar` lee por páginas (`id > ? ORDER BY id LIMIT ?`) para poder confirmar
+        entre una y otra; la condición extra no puede costar el índice."""
+        plan = self._plan(matching._PAGINA_PENDIENTES.replace("?", "0"))
+        self.assertIn("idx_lic_pendientes", plan, plan)
+        self.assertNotIn("TEMP B-TREE", plan, plan)
 
     def test_el_marcado_de_evaluadas_tambien(self):
         plan = self._plan(

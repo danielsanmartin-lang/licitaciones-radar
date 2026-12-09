@@ -11,13 +11,14 @@ de búsqueda que cada uno ha ido afinando).
 """
 
 import json
+import sqlite3
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest import mock
 
-from radar import actualizacion, net
+from radar import actualizacion, db, net
 
 
 def zip_de_release(destino: Path, version: str, sin=(), extra=None) -> Path:
@@ -59,8 +60,10 @@ class Base(unittest.TestCase):
         (self.raiz / "data" / "radar.db").write_text("mi base de 3 GB")
 
         self.zip = Path(self.dir.name) / "release.zip"
+        self.respaldo = self.raiz / "data" / "actualizacion" / "anterior"
         parches = [
             mock.patch.object(actualizacion, "RAIZ", self.raiz),
+            mock.patch.object(actualizacion, "RESPALDO", self.respaldo),
             mock.patch.object(actualizacion, "__version__", "1.0.0"),
             # Que no haya ninguna ingesta en marcha: eso tiene su propia prueba.
             mock.patch("radar.busqueda.en_marcha", return_value=None),
@@ -152,8 +155,48 @@ class TestAplicar(Base):
         self.assertTrue(r["ok"], r["mensaje"])
         self.assertEqual((self.raiz / "radar" / "db.py").read_text(), "# nuevo\n")
         self.assertEqual((self.raiz / "web" / "app.js").read_text(), "// nuevo\n")
-        # Poder volver atrás importa más que ahorrar 600 kB.
-        self.assertEqual((self.raiz / "radar.anterior" / "db.py").read_text(), "# viejo\n")
+        # Poder volver atrás importa más que ahorrar 600 kB. Pero en `data/`, no
+        # sembrando la raíz del proyecto de `*.anterior`.
+        self.assertEqual((self.respaldo / "radar" / "db.py").read_text(), "# viejo\n")
+        self.assertEqual((self.respaldo / "web" / "app.js").read_text(), "// viejo\n")
+        self.assertEqual([p.name for p in self.raiz.iterdir() if p.name.endswith(".anterior")],
+                         [])
+
+    def test_el_respaldo_se_borra_cuando_la_version_nueva_arranca(self):
+        self.assertTrue(self._aplicar(self._release("1.1.0"))["ok"])
+        con = db.conectar(Path(self.dir.name) / "t.db")
+        self.addCleanup(con.close)
+        with mock.patch.object(actualizacion, "__version__", "1.1.0"):
+            self.assertTrue(actualizacion.limpiar_respaldo(con))
+        self.assertFalse(self.respaldo.exists())
+        self.assertEqual(db.leer_preferencia(con, actualizacion.CLAVE_VERSION_ANTERIOR),
+                         "1.0.0", "«Novedades» necesita saber desde qué versión se viene")
+        self.assertFalse(actualizacion.limpiar_respaldo(con), "sin respaldo, nada que hacer")
+
+    def test_tambien_se_lleva_los_anterior_de_versiones_viejas(self):
+        (self.raiz / "radar.anterior").mkdir()
+        (self.raiz / "radar.anterior" / "__init__.py").write_text('__version__ = "0.9.0"\n')
+        (self.raiz / "web.anterior").mkdir()
+        (self.raiz / "README.md.anterior").write_text("viejo")
+        (self.raiz / "config" / "certs.anterior").mkdir()
+        (self.raiz / "otra.anterior").write_text("no es del actualizador")
+        con = db.conectar(Path(self.dir.name) / "t.db")
+        self.addCleanup(con.close)
+        self.assertTrue(actualizacion.limpiar_respaldo(con))
+        quedan = sorted(str(p.relative_to(self.raiz)) for p in self.raiz.rglob("*.anterior"))
+        self.assertEqual(quedan, ["otra.anterior"])
+        self.assertEqual(db.leer_preferencia(con, actualizacion.CLAVE_VERSION_ANTERIOR),
+                         "0.9.0")
+
+    def test_con_la_base_ocupada_no_se_borra_nada(self):
+        """Sin apuntar desde qué versión se viene, borrar el respaldo perdería el dato."""
+        self.assertTrue(self._aplicar(self._release("1.1.0"))["ok"])
+        con = mock.Mock()
+        con.execute.side_effect = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(actualizacion, "__version__", "1.1.0"), \
+             self.assertRaises(sqlite3.OperationalError):
+            actualizacion.limpiar_respaldo(con)
+        self.assertTrue((self.respaldo / "radar" / "db.py").exists())
 
     def test_no_toca_la_base_ni_el_triaje(self):
         self._aplicar()
@@ -266,7 +309,7 @@ class TestAplicar(Base):
         self.assertIn("como estaba", r["mensaje"])
         self.assertEqual((self.raiz / "radar" / "db.py").read_text(), "# viejo\n")
         self.assertEqual((self.raiz / "web" / "app.js").read_text(), "// viejo\n")
-        self.assertFalse((self.raiz / "radar.anterior").exists(),
+        self.assertFalse((self.respaldo / "radar").exists(),
                          "el respaldo tiene que volver a su sitio, no quedarse suelto")
 
 

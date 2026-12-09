@@ -7,13 +7,11 @@ temáticas de `radar/categorias.py` y al lado de la del mercado en esa misma tem
 que es la pregunta que se hace uno al preparar el precio: «¿este organismo aprieta más
 o menos que el resto en lo mío?».
 
-Las mismas reglas que la Analítica y las fichas (`consultas._clasificar_bajas`): la
-mediana y nunca la media, y fuera los pares que no son una baja (adjudicado = licitado,
-sobrecostes, y más de un 50 %, que suelen ser precios unitarios o un lote contra el
-total). Y una más, que aquí pesa: fuera los anuncios de PLACSP con varios lotes. PLACSP
-guarda una fila por licitación y de ella solo el ganador y el importe del PRIMER lote, que
-se compararía con el presupuesto de todos: medido sobre la base, el 62 % de esos pares
-daba más de un 50 % de baja, y los que no, una baja inflada que sí pasaba el filtro.
+Las mismas reglas que la Analítica y las fichas: la mediana y nunca la media; fuera los
+pares que no son una baja (adjudicado = licitado, sobrecostes, y más de un 50 %, que suelen
+ser precios unitarios o un lote contra el total; `consultas._clasificar_bajas`); y los
+anuncios de PLACSP con varios lotes solo cuentan si traen el importe de cada lote, que
+antes de la 2.9.0 no se guardaba (`consultas._par_de_baja`, donde está el porqué).
 
 Por expediente, como todo lo demás: de cada uno, el par de la adjudicación más reciente
 (la misma elección que `consultas._por_expediente`), y cuenta en cada temática que tenga
@@ -29,10 +27,10 @@ from __future__ import annotations
 import threading
 
 from . import categorias
-from .consultas import _clasificar_bajas, _mediana_redondeada
+from .consultas import _RAW_SI_LOTES, _clasificar_bajas, _mediana_redondeada, _par_de_baja
 
 # Con menos expedientes que esto no se da mediana: con dos, la «mediana» es la media de
-# dos contratos. El mismo umbral que la ficha (MINIMO_MEDIANA_FICHA en app.js).
+# dos contratos. El mismo umbral que la ficha (MINIMO_MEDIANA_FICHA en web/js/fichas.js).
 MINIMO_COMPARABLES = 3
 TODA_LA_IT = categorias.TODA_LA_IT
 
@@ -51,19 +49,20 @@ def _firma(con) -> tuple:
 
 
 def _pares(con) -> dict:
-    """{expediente: (organo, {temáticas}, (presupuesto, adjudicación))}."""
+    """{expediente: (organo, {temáticas}, (presupuesto, adjudicación, raw_lotes))}.
+
+    `raw_lotes` solo viene en los anuncios con varios lotes, y lo resuelve `_calcular`."""
     claves = list(categorias.POR_CLAVE)
     marcas = ", ".join("?" * len(claves))
     expedientes: dict = {}
     elegido: dict = {}
-    for g, lid, organo, cat, pres, adj, fecha in con.execute(
+    for g, lid, organo, cat, pres, adj, fecha, raw_lotes in con.execute(
         f"""SELECT COALESCE(l.clave_grupo, CAST(l.id AS TEXT)), l.id, l.organo,
                    c.categoria, l.importe_sin_iva, l.importe_adjudicacion,
-                   l.fecha_adjudicacion
+                   l.fecha_adjudicacion, {_RAW_SI_LOTES}
               FROM categorias c JOIN licitaciones l ON l.id = c.licitacion_id
              WHERE c.categoria IN ({marcas})
-               AND l.importe_sin_iva > 0 AND l.importe_adjudicacion > 0
-               AND COALESCE(json_array_length(l.raw, '$.lotes'), 0) <= 1""",
+               AND l.importe_sin_iva > 0 AND l.importe_adjudicacion > 0""",
         claves,
     ):
         organo_actual, cats, par = expedientes.get(g, (organo, set(), None))
@@ -71,7 +70,7 @@ def _pares(con) -> dict:
         orden = (fecha or "", -lid)
         if par is None or orden > elegido[g]:
             elegido[g] = orden
-            organo_actual, par = organo, (pres, adj)
+            organo_actual, par = organo, (pres, adj, raw_lotes)
         expedientes[g] = (organo_actual, cats, par)
     return expedientes
 
@@ -85,7 +84,10 @@ def _resumen(pares: list) -> dict:
 def _calcular(con) -> dict:
     mercado: dict = {}
     organismos: dict = {}
-    for organo, cats, par in _pares(con).values():
+    for organo, cats, crudo in _pares(con).values():
+        par = _par_de_baja(*crudo)
+        if par is None:
+            continue
         de_organo = organismos.setdefault(organo, {})
         for clave in (TODA_LA_IT, *cats):
             mercado.setdefault(clave, []).append(par)

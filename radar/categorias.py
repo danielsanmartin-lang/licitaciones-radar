@@ -333,20 +333,29 @@ def clasificar_todo(con: sqlite3.Connection) -> dict:
     """
     progreso.fuente("clasificando por temática")
     progreso.fase("aplicando las temáticas")
-    con.execute("DELETE FROM categorias")
-    lote: list[tuple[int, str]] = []
+    # Lote a lote y confirmando cada uno, no `DELETE FROM categorias` y un solo commit al
+    # final: eso retenía la escritura el minuto entero y cualquier triaje que se guardara
+    # mientras tanto acababa en «database is locked». Ver `matching.reevaluar`.
     vistas = 0
-    for fila in con.execute(
-        "SELECT id, COALESCE(texto_reglas_norm, '') AS texto, cpv FROM licitaciones"
-    ):
-        vistas += 1
-        progreso.fichas(vistas)
-        lote.extend((fila["id"], c)
-                    for c in clasificar_ficha(fila["texto"], (fila["cpv"] or "").split()))
-        if len(lote) >= LOTE:
-            escribir(con, lote)
-            lote.clear()
-    escribir(con, lote)
+    ultimo = -1
+    while True:
+        # Página a página, sin dejar ningún cursor abierto mientras se confirma: ver
+        # `matching._paginas`, que explica por qué eso acaba en «database is locked».
+        filas = con.execute(
+            "SELECT id, COALESCE(texto_reglas_norm, '') AS texto, cpv FROM licitaciones"
+            " WHERE id > ? ORDER BY id LIMIT ?", (ultimo, LOTE)).fetchall()
+        if not filas:
+            break
+        ultimo = filas[-1]["id"]
+        lote: list[tuple[int, str]] = []
+        for fila in filas:
+            vistas += 1
+            progreso.fichas(vistas)
+            lote.extend((fila["id"], c)
+                        for c in clasificar_ficha(fila["texto"], (fila["cpv"] or "").split()))
+        borrar(con, [f["id"] for f in filas])
+        escribir(con, lote)
+        con.commit()
     escribir_preferencia(con, CLAVE_VERSION, VERSION_CATEGORIAS)
     con.commit()
     return {"clasificadas": vistas, "por_categoria": recuento(con)}

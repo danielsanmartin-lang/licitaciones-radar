@@ -454,6 +454,44 @@ class TestVersionPublicada(unittest.TestCase):
         self.assertIn("radar.py actualizar", c.remedio)
 
 
+class TestCompactacion(Base):
+    def _con_edad(self, visto, ultima=None):
+        con = db.conectar(self.bd)
+        db.guardar(con, lic())
+        con.execute("UPDATE licitaciones SET visto_primera_vez = ?", (visto,))
+        if ultima:
+            db.escribir_preferencia(con, db.CLAVE_ULTIMA_COMPACTACION, ultima)
+        con.commit()
+        con.close()
+
+    def test_una_base_pequena_no_lo_necesita(self):
+        self._con_edad("2025-01-01T00:00:00+00:00")
+        self.assertEqual(diagnostico.compactacion(self.bd).estado, "ok")
+
+    def test_una_base_grande_y_vieja_sin_compactar_lo_sugiere(self):
+        self._con_edad("2025-01-01T00:00:00+00:00")
+        with mock.patch.object(diagnostico, "MB_PARA_COMPACTAR", 0):
+            c = diagnostico.compactacion(self.bd)
+        self.assertEqual(c.estado, "aviso")
+        self.assertIn("radar.py compactar", c.remedio)
+
+    def test_compactada_hace_poco_no(self):
+        hace_poco = diagnostico.datetime.now(diagnostico.timezone.utc).isoformat()
+        self._con_edad("2025-01-01T00:00:00+00:00", ultima=hace_poco)
+        with mock.patch.object(diagnostico, "MB_PARA_COMPACTAR", 0):
+            self.assertEqual(diagnostico.compactacion(self.bd).estado, "ok")
+
+    def test_recien_construida_no(self):
+        """La primera carga deja la base prieta: sugerirlo ahí sería ruido."""
+        self._con_edad(diagnostico.datetime.now(diagnostico.timezone.utc).isoformat())
+        with mock.patch.object(diagnostico, "MB_PARA_COMPACTAR", 0):
+            self.assertEqual(diagnostico.compactacion(self.bd).estado, "ok")
+
+    def test_no_crea_la_base(self):
+        self.assertEqual(diagnostico.compactacion(self.bd).estado, "omitida")
+        self.assertFalse(self.bd.exists())
+
+
 class TestConjunto(Base):
     def test_toda_comprobacion_que_no_esta_en_ok_trae_remedio(self):
         """Es la invariante que hace útil el comando: decir «algo va mal» y dejar al

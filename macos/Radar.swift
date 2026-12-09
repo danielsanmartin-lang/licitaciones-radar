@@ -694,7 +694,7 @@ final class Delegado: NSObject, NSApplicationDelegate, WKNavigationDelegate,
 
     @objc private func recargar() { web.reload() }
     /// La pantalla anterior, como «‹» en la cabecera de la página: el historial lo lleva
-    /// la web (`volverAtras` en `app.js`).
+    /// la web (`volverAtras` en `web/js/panel.js`).
     @objc private func atras() {
         web.evaluateJavaScript("window.volverAtras && window.volverAtras()")
     }

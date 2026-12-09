@@ -14,7 +14,7 @@
 </head>
 <body>
   <!-- Los iconos, dibujados una sola vez. Se usan con &lt;use href="#ico-bandeja"&gt;, que es un
-       elemento que `app.js` puede crear sin meter nada en `innerHTML` que venga de un
+       elemento que la interfaz (`js/`) puede crear sin meter nada en `innerHTML` que venga de un
        pliego. Sin build step no hay otra manera de no repetir el path en cada una de
        las cien tarjetas de la lista. Heredan el color con `currentColor`, así que los
        dos temas y los estados salen gratis. -->
@@ -97,7 +97,7 @@
        Hay dos salidas manuales y las dos nacen ocultas: `#arranque-lenta`, cuando la
        búsqueda pasa de un par de minutos (avanza, pero va despacio), y
        `#arranque-colgado`, cuando deja de dar señales de vida (ver `vigilarCuelgue()`
-       en app.js). Antes solo existía la segunda, y una búsqueda lenta pero viva dejaba
+       en js/). Antes solo existía la segunda, y una búsqueda lenta pero viva dejaba
        la pantalla puesta durante horas.
 
        No hay barra de etapas como en `#carga`: una búsqueda normal no las tiene, y de la
@@ -192,7 +192,7 @@
        dentro de `.cuerpo` y no en la página: la barra lateral y la cabecera de la vista se
        quedan quietas mientras se recorre la lista, como en cualquier app de macOS.
 
-       Los ids son los de siempre. `app.js` los busca por id y no por posición, así que
+       Los ids son los de siempre. La interfaz los busca por id y no por posición, así que
        moverlos de sitio no le cambia nada; lo comprueba `tests/test_interfaz.py`. -->
   <div class="app" id="app">
     <nav class="lateral" aria-label="Vistas del radar">
@@ -746,6 +746,22 @@
     <button id="lote-cerrar" class="lote-cerrar" aria-label="Cerrar">×</button>
   </div>
 
-  <script src="/app.js"></script>
+  <!-- La interfaz, en scripts clásicos (sin módulos ni paso de compilación) que comparten
+       el ámbito global: una función de un fichero ve las de los demás. Se cargan en orden y
+       sin `defer`; ninguno ejecuta nada al cargar que dependa de uno posterior, y el que
+       engancha los eventos y arranca la pantalla, `inicio.js`, va el último. -->
+  <script src="/js/comun.js"></script>
+  <script src="/js/bandeja.js"></script>
+  <script src="/js/otras.js"></script>
+  <script src="/js/busqueda.js"></script>
+  <script src="/js/arranque.js"></script>
+  <script src="/js/resumen.js"></script>
+  <script src="/js/vencimientos.js"></script>
+  <script src="/js/fichas.js"></script>
+  <script src="/js/ajustes.js"></script>
+  <script src="/js/panel.js"></script>
+  <script src="/js/graficos.js"></script>
+  <script src="/js/analitica.js"></script>
+  <script src="/js/inicio.js"></script>
 </body>
 </html>

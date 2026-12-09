@@ -24,7 +24,7 @@ STDLIB_PERMITIDA = {
     "ssl", "sys", "tempfile", "threading", "time", "typing", "unicodedata",
     "unittest", "urllib", "webbrowser", "xml", "zipfile", "collections",
     "functools", "itertools", "shutil", "textwrap", "plistlib", "subprocess",
-    "getpass", "signal", "importlib", "math", "contextlib",
+    "getpass", "signal", "importlib", "math", "contextlib", "errno", "builtins", "types",
     # Solo en las pruebas: la base variada de `test_desglose`, con semilla fija.
     "random",
 }
@@ -37,7 +37,7 @@ def ficheros(*patrones):
     salida = []
     for patron in patrones:
         for p in RAIZ.glob(patron):
-            if "__pycache__" in p.parts or "data" in p.parts:
+            if "__pycache__" in p.parts or "data" in p.parts or p.is_dir():
                 continue
             salida.append(p)
     return salida
@@ -45,7 +45,7 @@ def ficheros(*patrones):
 
 class TestSinAtaduras(unittest.TestCase):
     def test_no_referencia_el_sistema_personal(self):
-        for fichero in ficheros("*.py", "radar/**/*.py", "web/*", "config/perfiles.json",
+        for fichero in ficheros("*.py", "radar/**/*.py", "web/**/*", "config/perfiles.json",
                                "*.command", "*.md"):
             texto = fichero.read_text(encoding="utf-8", errors="replace")
             for n, linea in enumerate(texto.splitlines(), 1):

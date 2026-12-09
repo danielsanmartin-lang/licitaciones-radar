@@ -43,6 +43,25 @@ TIPOS = {
     ".ico": "image/x-icon",
 }
 
+# El cuerpo más grande que se acepta en un POST. Lo más grande que manda la interfaz es
+# `perfiles.json` entero (unos 11 KB) o la lista de ids de «Limpiar sin revisar» al
+# deshacer (unos miles de ids, 10–25 KB): un mega deja cuarenta veces de margen. Sin
+# tope, un `Content-Length` enorme hacía que `rfile.read()` intentara reservarlo entero,
+# y uno negativo leía hasta que se cerrara la conexión.
+MAXIMO_CUERPO = 1_000_000
+
+
+def _es_bloqueo(exc: sqlite3.OperationalError) -> bool:
+    """¿Es «la base está ocupada» y no un error de la consulta?
+
+    Las rutas que buscan con FTS5 capturan `OperationalError` para decir «búsqueda no
+    válida» cuando la sintaxis no cuadra, pero «database is locked» también lo es, y
+    salía como un 400 que culpaba a lo escrito en la caja. Ese se deja subir hasta
+    `_atender`, que responde 503 y la interfaz sabe reintentar.
+    """
+    texto = str(exc).lower()
+    return "locked" in texto or "busy" in texto
+
 
 def _perfiles_activos() -> list[str]:
     """Los nombres de los perfiles marcados como activos, o [] si no se pueden leer.
@@ -257,11 +276,11 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Type", TIPOS.get(destino.suffix, "application/octet-stream"))
         self.send_header("Content-Length", str(len(cuerpo)))
         # `no-store` también aquí, y no solo en las respuestas JSON. Sin ninguna cabecera
-        # de caché el navegador aplica su heurística y se queda con el `app.js` viejo: el
+        # de caché el navegador aplica su heurística y se queda con los scripts viejos: el
         # día que alguien pulsa «Actualizar ahora», el código nuevo entra en disco, el
         # servidor arranca con él y la pantalla sigue siendo la de antes. Actualizar y no
-        # notarlo es peor que no actualizar. Son cuatro ficheros de 80 kB servidos desde
-        # el propio equipo, así que releerlos no cuesta nada medible.
+        # notarlo es peor que no actualizar. Son unos pocos ficheros pequeños servidos
+        # desde el propio equipo, así que releerlos no cuesta nada medible.
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(cuerpo)
@@ -339,6 +358,8 @@ class Manejador(BaseHTTPRequestHandler):
                     offset=int(params.get("offset", 0)),
                 ))
             except sqlite3.OperationalError as exc:
+                if _es_bloqueo(exc):
+                    raise
                 # Típico: sintaxis de FTS5 inválida en la caja de búsqueda.
                 self._error(f"Búsqueda no válida: {exc}")
             except ValueError as exc:
@@ -378,6 +399,8 @@ class Manejador(BaseHTTPRequestHandler):
                     offset=int(params.get("offset", 0)),
                 ))
             except sqlite3.OperationalError as exc:
+                if _es_bloqueo(exc):
+                    raise
                 self._error(f"Búsqueda no válida: {exc}")
             except ValueError as exc:
                 self._error(str(exc))
@@ -720,6 +743,8 @@ class Manejador(BaseHTTPRequestHandler):
             try:
                 columnas, filas = consultas.para_csv(self.con, **_filtros_bandeja(params))
             except sqlite3.OperationalError as exc:
+                if _es_bloqueo(exc):
+                    raise
                 return self._error(f"Búsqueda no válida: {exc}")
             except ValueError as exc:
                 return self._error(str(exc))
@@ -729,6 +754,8 @@ class Manejador(BaseHTTPRequestHandler):
             try:
                 cuerpo = consultas.bandeja_excel(self.con, **_filtros_bandeja(params))
             except sqlite3.OperationalError as exc:
+                if _es_bloqueo(exc):
+                    raise
                 return self._error(f"Búsqueda no válida: {exc}")
             except ValueError as exc:
                 return self._error(str(exc))
@@ -782,6 +809,18 @@ class Manejador(BaseHTTPRequestHandler):
         partes = urlparse(self.path)
         try:
             longitud = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._error("Content-Length no válido")
+        if longitud < 0:
+            return self._error("Content-Length no válido")
+        if longitud > MAXIMO_CUERPO:
+            # Sin leerlo: lo que se quiere evitar es precisamente cargarlo en memoria. Y se
+            # cierra la conexión, porque lo que no se ha leído sigue en el socket.
+            self.close_connection = True
+            return self._error(
+                f"La petición es demasiado grande ({longitud:,} bytes; el máximo es "
+                f"{MAXIMO_CUERPO:,}).".replace(",", "."), 413)
+        try:
             cuerpo = json.loads(self.rfile.read(longitud) or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self._error("JSON no válido")
@@ -1058,6 +1097,16 @@ def arrancar(puerto: int = 8811, ruta_bd: Path | None = None) -> ThreadingHTTPSe
         avisos_adjudicacion.preparar(con)
         # Y de los cambios: la foto de lo seguido que todavía no tiene ninguna.
         avisos_cambios.preparar(con)
+        # Si se viene de instalar una versión, ya ha demostrado que arranca: fuera el
+        # respaldo. Solo con la base de esta instalación —la de las pruebas, o una abierta
+        # con `--bd`, no son dueñas de lo que haya apartado el actualizador— y sin que un
+        # fallo aquí impida abrir la aplicación: se reintenta en el siguiente arranque.
+        if Path(Manejador.ruta_bd).resolve() == Path(db.BD_POR_DEFECTO).resolve():
+            from . import actualizacion
+            try:
+                actualizacion.limpiar_respaldo(con)
+            except (OSError, sqlite3.Error) as exc:
+                log.warning("No se ha podido limpiar el respaldo de la actualización: %s", exc)
     finally:
         con.close()
     servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)

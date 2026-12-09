@@ -12,10 +12,10 @@
  *
  * Dos reglas de la casa que conviene no romper:
  *
- *   - Los nombres de clase son una API. `app.js` los genera por `innerHTML` en las
- *     tarjetas, las píldoras y los bloques de la Analítica, así que renombrar una clase
- *     aquí y no allí no da error: deja de aplicar en silencio. `tests/test_interfaz.py`
- *     comprueba que las que genera `app.js` tengan su regla aquí.
+ *   - Los nombres de clase son una API. Los scripts de `js/` los generan por `innerHTML`
+ *     en las tarjetas, las píldoras y los bloques de la Analítica, así que renombrar una
+ *     clase aquí y no allí no da error: deja de aplicar en silencio.
+ *     `tests/test_interfaz.py` comprueba que las que generan tengan su regla aquí.
  *   - Toda cifra va en texto al lado de su barra. Las barras son `div` y no SVG a
  *     propósito (ver «Analítica» al final del fichero).
  */
@@ -23,7 +23,7 @@
 /* --- Tokens ---------------------------------------------------------------
  *
  * Claro primero, como Zepo Desk, y el oscuro navy redefine lo que cambia. Los nombres
- * son los de siempre (`--fondo`, `--panel`, `--texto`…): `app.js` escribe alguno en
+ * son los de siempre (`--fondo`, `--panel`, `--texto`…): los scripts de `js/` escriben alguno en
  * línea, y renombrarlos los dejaría sin color sin avisar.
  *
  * Correspondencia con Zepo Desk: fondo=bg, lateral=sidebar, panel=raised (lo que se
@@ -240,7 +240,7 @@
 /* En la app de macOS la barra de título va integrada, como en Zepo Desk: la barra lateral
    y la cabecera suben hasta arriba y los botones de la ventana quedan encima. Esa franja
    no puede tener nada que pulsar, porque la ventana la usa para arrastrarse (ver
-   `ZonaArrastre` en `macos/Radar.swift`). La clase la pone `app.js` al arrancar. */
+   `ZonaArrastre` en `macos/Radar.swift`). La clase la pone `js/inicio.js` al arrancar. */
 html.nativa { --franja: 52px; }
 
 * { box-sizing: border-box; }
@@ -1153,7 +1153,7 @@ progress:not([value]) { opacity: .7; }
 .pill.cerrada:focus-visible { outline: 2px solid var(--acento); }
 /* La única píldora rellena de la fila: tiene que verse al pasar la vista sin leerla. */
 .pill.nueva { background: var(--acento); color: #fff; font-weight: 600; }
-/* Consulta previa ↔ pliego (ver `pintarEnlacesConsulta` en app.js). «Ya licitada» en
+/* Consulta previa ↔ pliego (ver `pintarEnlacesConsulta` en js/panel.js). «Ya licitada» en
    verde porque es la noticia que se esperaba; «posible», en gris, porque está por
    confirmar. */
 .pill.licitada { background: var(--verde-tenue); color: var(--verde); font-weight: 600; }
@@ -1295,7 +1295,7 @@ progress:not([value]) { opacity: .7; }
  * La tercera columna de la aplicación, como el panel de detalle de Zepo Desk: la lista se
  * estrecha para dejarle sitio y la fila abierta queda marcada. Cuando la ventana no da
  * para las tres columnas, flota encima con su fondo (ver la consulta de abajo; el mismo
- * corte está en `app.js`, en `fichaFlotante()`).
+ * corte está en `js/panel.js`, en `fichaFlotante()`).
  */
 .panel {
   position: relative;

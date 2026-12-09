@@ -43,21 +43,16 @@ PAGINA_RELEASES = f"https://github.com/{REPO}/releases"
 MAXIMO_VERSIONES = 6
 
 
-def _version_anterior_en_disco() -> str | None:
-    """La versión que había antes, leída de la copia que guarda el actualizador.
+def _version_anterior(con: sqlite3.Connection) -> str | None:
+    """La versión que había antes, según la dejó el actualizador.
 
-    Solo existe en la copia de trabajo, que aparta el código viejo como `radar.anterior/`
-    antes de poner el nuevo. La app empaquetada cambia el bundle entero y no deja nada.
+    Solo se sabe en la copia de trabajo, que aparta el código viejo antes de poner el
+    nuevo (la app empaquetada cambia el bundle entero y no deja nada). El respaldo se
+    borra en cuanto la versión nueva arranca, así que primero se mira lo que se apuntó
+    antes de borrarlo, y después el respaldo por si todavía está.
     """
-    anterior = actualizacion.RAIZ / "radar.anterior" / "__init__.py"
-    try:
-        texto = anterior.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    for linea in texto.splitlines():
-        if linea.startswith("__version__"):
-            return linea.split("=", 1)[1].strip().strip("\"'") or None
-    return None
+    return (leer_preferencia(con, actualizacion.CLAVE_VERSION_ANTERIOR)
+            or actualizacion.version_del_respaldo())
 
 
 def recien_actualizada(con: sqlite3.Connection) -> dict | None:
@@ -79,7 +74,7 @@ def recien_actualizada(con: sqlite3.Connection) -> dict | None:
     if (resultado and resultado.get("ok") and not resultado.get("sin_cambios")
             and resultado.get("version_nueva")
             and _tupla(resultado["version_nueva"]) == _tupla(__version__)):
-        return {"desde": _version_anterior_en_disco(), "hasta": __version__}
+        return {"desde": _version_anterior(con), "hasta": __version__}
 
     # Lo segundo: quien acaba de descargarla de GitHub. Antes no se le contaba nada, y la
     # pantalla de arranque se pasaba los minutos de la primera carga sin decir qué hace

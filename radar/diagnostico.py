@@ -15,7 +15,7 @@ Dos reglas que dan forma a este módulo:
 2. **Toda comprobación que no sale «ok» trae remedio.** Un diagnóstico que dice «algo va
    mal» y deja al usuario buscando en el README no vale para nada.
 
-La lógica vive aquí y no en `radar.py` por el mismo motivo que `consultas.py` está
+La lógica vive aquí y no en `radar.py` por el mismo motivo que `consultas` está
 separado de `server.py`: para poder probarla sin montar el andamio. El CLI, además, no se
 puede importar desde los tests, porque `import radar` choca con el paquete `radar/`.
 """
@@ -30,6 +30,7 @@ import sqlite3
 import sys
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import busqueda, categorias, consultas, db, matching, net, programar, rutas
@@ -50,6 +51,8 @@ GB_MINIMO_LIBRE = 1.0        # por debajo de esto SQLite no puede ni escribir el
 GB_PARA_CARGA_INICIAL = 10.0  # medido aquí: 5,3 GB de ZIP en la caché + 3,3 GB de base
 MB_MAXIMO_LOG = 50           # launchd abre ingest.log en append y nadie lo rota
 CA_MINIMAS = 80              # el bundle completo trae más de 140; con menos está recortado
+MB_PARA_COMPACTAR = 500      # por debajo, lo que se recupera no compensa los minutos
+DIAS_ENTRE_COMPACTACIONES = 90
 
 
 @dataclass
@@ -465,6 +468,61 @@ def ingesta_en_marcha() -> Comprobacion:
                         datos={"en_marcha": False})
 
 
+def compactacion(bd: Path | str | None = None, *, hoy: datetime | None = None) -> Comprobacion:
+    """¿Toca `radar.py compactar`?
+
+    Solo se sugiere en una base grande que lleve tiempo sin compactar: la que acaba de
+    construir la primera carga ya está prieta, y lo que se va quedando sin usar viene de
+    meses de republicaciones. La edad se mide por la primera ficha que se vio.
+    """
+    bd = Path(bd) if bd else db.BD_POR_DEFECTO
+    if not bd.exists():
+        return Comprobacion("Compactación", "omitida", "no hay base todavía")
+    hoy = hoy or datetime.now(timezone.utc)
+    try:
+        con = _abrir_solo_lectura(bd)
+        try:
+            tamano = db.tamano_en_disco(con)
+            libres = con.execute("PRAGMA freelist_count").fetchone()[0] * \
+                con.execute("PRAGMA page_size").fetchone()[0]
+            ultima = db.leer_preferencia(con, db.CLAVE_ULTIMA_COMPACTACION)
+            primera = con.execute(
+                "SELECT MIN(visto_primera_vez) FROM licitaciones").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return Comprobacion("Compactación", "omitida", f"no se puede leer: {exc}")
+
+    datos = {"bytes": tamano, "paginas_libres_bytes": libres, "ultima": ultima}
+    if tamano < MB_PARA_COMPACTAR * 1e6:
+        return Comprobacion("Compactación", "ok", f"no hace falta ({_mb(tamano)})", datos=datos)
+
+    def dias_desde(iso: str | None) -> float | None:
+        try:
+            momento = datetime.fromisoformat(iso)
+        except (TypeError, ValueError):
+            return None
+        if momento.tzinfo is None:
+            momento = momento.replace(tzinfo=timezone.utc)
+        return (hoy - momento).total_seconds() / 86400
+
+    desde_ultima = dias_desde(ultima)
+    if desde_ultima is not None and desde_ultima < DIAS_ENTRE_COMPACTACIONES:
+        return Comprobacion("Compactación", "ok",
+                            f"compactada hace {desde_ultima:.0f} días", datos=datos)
+    edad = dias_desde(primera)
+    if desde_ultima is None and (edad is None or edad < DIAS_ENTRE_COMPACTACIONES):
+        return Comprobacion("Compactación", "ok", "base reciente, no hace falta", datos=datos)
+    cuando = (f"sin compactar desde hace {desde_ultima:.0f} días" if desde_ultima is not None
+              else "nunca se ha compactado")
+    return Comprobacion(
+        "Compactación", "aviso",
+        f"{_gb(tamano)}, {cuando}: lo que las republicaciones dejan sin usar se acumula",
+        "python3 radar.py compactar (unos minutos, mejor con la aplicación cerrada)",
+        datos,
+    )
+
+
 def cache_de_historicos(dir_cache: Path | None = None) -> Comprobacion:
     """Los ZIP del histórico: cuánto ocupan y si alguno no sirve.
 
@@ -644,6 +702,7 @@ def diagnosticar(*, bd: Path | str | None = None, perfiles: Path | str | None = 
         base_de_datos(bd),
         integridad_de_la_base(bd, ejecutar=integridad),
         migraciones_pendientes(bd),
+        compactacion(bd),
         terminos_de_busqueda(perfiles),
         salud_de_las_fuentes(bd),
         ingesta_en_marcha(),

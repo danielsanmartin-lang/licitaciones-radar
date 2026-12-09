@@ -1,0 +1,1442 @@
+"""La Analítica: cada bloque de la pestaña y `analitica()`, que los junta."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date
+
+from .. import db
+from ..model import ESTADO_PREVIO
+from ._comun import (_codigos_cpv, _condicion_viva, _divisiones_cpv, _entrada_expedientes,
+                     _firma_de_la_base, _GRUPO, _mediana, _mediana_redondeada, _MEMO,
+                     _MEMO_MAXIMO, _nombre_procedimiento, _par_de_baja, _RAW_SI_LOTES,
+                     Ambito, CPV_DEL_PRODUCTO, DIVISIONES_CPV, empresas_en,
+                     normalizar_empresa)
+from ._bandeja import _tarjetas, fase_de, FASES_CARTERA
+from ._empresas import _ranking_empresas
+from ._vencimientos import EN_VENTANA, vencimientos_por_mes
+from ._quien_repite import bloque_incumbentes
+
+
+# --- Analítica -------------------------------------------------------------
+#
+# Los bloques de la pestaña «Analítica». No responden a «qué hay hoy» —eso es la
+# bandeja— sino a las preguntas de patrón: cuándo publica este mercado, a cuánto cierra,
+# cuánto tarda en decidirse. Salen del histórico.
+#
+# Tres decisiones gobiernan todo lo que hay aquí abajo, y las tres se pagaron midiendo:
+#
+# 1. **La entrada por `matches` se escribe, no se confía al planificador.** Con un filtro
+#    de fecha en el WHERE, SQLite prefiere `idx_lic_pub` y recorre las 673.755 filas: 40
+#    ms frente a 5 ms, y 486 frente a 335 en frío. Por eso todos los bloques arrancan en
+#    `_entrada_expedientes()` y el filtro de perfil va DENTRO del subquery de `matches`,
+#    donde usa `idx_match_perfil` (5 ms -> 1 ms).
+# 2. **Ninguna cifra de dinero total.** `clave_grupo` no deduplica entre fuentes: medido,
+#    126 expedientes (4,6%) están repetidos entre PLACSP y TED y arrastran 1.038 M€, un
+#    9,7% de la suma. Y los cinco mayores importes son el 52,4% del total. Cualquier
+#    «importe del mercado» sería un número inventado con cara de dato, así que aquí solo
+#    hay medianas, tramos y recuentos.
+# 3. **Los tramos y las medianas se calculan en Python** sobre la lista de valores que
+#    devuelve UNA consulta, no con una consulta por tramo. Es la misma lección que
+#    las ventanas de Vencimientos (una pasada en vez de cuatro), y entrando por `matches` la
+#    lista son unos miles de filas: la parte caliente es el disco, no el bucle.
+
+
+# Por debajo de estos mínimos un bloque NO se pinta: en su lugar la pestaña dice qué
+# hacer para tener datos. Una mediana de doce casos presentada como una mediana es peor
+# que un hueco, y esa es la doctrina del proyecto (ver `vencimientos`).
+MINIMO_MESES_CALENDARIO = 12
+MINIMO_COMPARABLES_BAJA = 50
+MINIMO_EXPEDIENTES_CICLO = 50
+
+# Tramos de importe del expediente, en euros. Los cortes no son redondos por gusto:
+# sobre la base real el 54% de los expedientes cae entre 25.000 y 500.000, que es el
+# tamaño de operación que este producto pelea de verdad.
+TRAMOS_IMPORTE = (25_000, 100_000, 500_000, 1_000_000)
+
+# Tramos de baja de adjudicación (%) y de días de publicación a adjudicación.
+TRAMOS_BAJA = (5, 15, 30, 50)
+TRAMOS_CICLO = (30, 60, 90, 180)
+
+# Una baja por encima de esto no es una baja: son escalas distintas comparadas entre sí
+# —un lote contra el total del acuerdo marco, una anualidad contra tres años—. Medido:
+# 262 de 1.739 expedientes con los dos importes caen aquí, y su mediana es del 78%.
+BAJA_MAXIMA_CREIBLE = 50.0
+
+# Fronteras de puntuación. La moda de la base es 3,5 con el 41% de las coincidencias, así
+# que 5,0 es la única frontera que separa algo: por encima quedan 77 expedientes, que es
+# una lista corta que alguien se puede leer.
+PUNTUACION_LISTA_CORTA = 5.0
+PUNTUACION_INTERMEDIA = 4.0
+
+MESES_RENOVACION = 6
+
+# Por encima de esto no es un contrato, es un continente: sistemas dinámicos de
+# adquisición y acuerdos marco de los que solo se gana un lote suelto. Medido sobre la
+# base real: el mayor de los expedientes vivos son 2.646 M€ de un sistema dinámico de
+# Racionalización y Centralización, el 86% de todo el dinero abierto de Madrid. Con él
+# dentro del gráfico, diecisiete comunidades pintan una barra de un píxel y el reparto
+# territorial deja de decir nada. Se dejan fuera de las barras y se enseñan con nombre
+# —y con el total de su comunidad—, que es lo mismo que hace el bloque de importes con
+# los cinco mayores: el outlier se ve, no se esconde.
+IMPORTE_MAXIMO_COMPARABLE = 50_000_000
+
+# Días entre la publicación y el cierre del plazo. Los cortes salen de la propia base:
+# la mediana son 20 días y la mitad de los expedientes caen entre 15 y 31, así que un
+# corte en 10 y otro en 20 son los que separan «no me da tiempo» de «me da».
+TRAMOS_PLAZO = (10, 20, 30, 45)
+MINIMO_EXPEDIENTES_PLAZO = 50
+
+# Un plazo de más de un año no es un plazo de presentación: son anuncios previos con la
+# fecha del contrato futuro, o erratas de la fuente. Medido: 11 de 1.876.
+PLAZO_MAXIMO_CREIBLE = 400
+
+# Cuántas filas se pintan en los dos bloques de nombres propios. Ocho órganos caben en
+# una tarjeta sin que haya que hacer scroll dentro de ella.
+TOP_ORGANOS = 8
+TOP_PROCEDIMIENTOS = 7
+TOP_ADJUDICATARIOS = 10
+
+
+def _rango(desde: str | None, hasta: str | None) -> tuple[str, list]:
+    """El HAVING que acota por el mes de PRIMERA publicación del expediente.
+
+    Va en HAVING y no en WHERE porque el mes del expediente es un agregado: un
+    expediente «sale» cuando aparece su primer anuncio, no cuando se publica su
+    adjudicación. Y de paso fija la semántica del filtro temporal de la pestaña:
+    «expedientes que aparecieron por primera vez dentro del rango».
+
+    Acepta también días, 'AAAA-MM-DD', para la comparación con el año anterior: «lo que
+    va de año» tiene que medirse contra la misma ventana de días, no contra el año entero.
+    """
+    trozos, params = [], []
+    for valor, operador in ((desde, ">="), (hasta, "<=")):
+        if valor:
+            trozos.append(f"{'dia' if len(valor) == 10 else 'mes'} {operador} ?")
+            params.append(valor)
+    return (" HAVING " + " AND ".join(trozos)) if trozos else "", params
+
+
+def _expedientes(ambito: "Ambito | None", desde: str | None, hasta: str | None,
+                 columnas: str = "") -> tuple[str, list]:
+    """Un expediente por fila, con su mes, su importe y su puntuación.
+
+    El importe del expediente es el MAYOR de sus anuncios, no el del anuncio más reciente
+    que muestra la bandeja. Comparadas las dos opciones sobre los 483 expedientes con más
+    de un anuncio, el último anuncio falla en la dirección peligrosa: en un acuerdo marco
+    de ocho lotes que va de 195.000 € a 61,2 M€ dejaría pintados 195.000 y el comercial
+    no lo abre. El MAX falla en la dirección segura —enseña el total cuando el hueco real
+    es un lote— y entonces sí lo abre. El coste de esa decisión es que el euro de este
+    bloque no coincide con el de la tarjeta, y por eso la métrica se etiqueta «el mayor
+    importe publicado del expediente». Por lo mismo, el desglose de un tramo (ver
+    `radar/desglose.py`) pone ese importe al lado de cada tarjeta: sin él, una tarjeta de
+    195.000 € dentro del tramo «más de un millón» parecería un error.
+    """
+    entrada, params = _entrada_expedientes(ambito)
+    having, p_rango = _rango(desde, hasta)
+    extra = f", {columnas}" if columnas else ""
+    sql = (
+        f"SELECT {_GRUPO} AS g,"
+        " MIN(substr(l.fecha_publicacion, 1, 7)) AS mes,"
+        " MIN(substr(l.fecha_publicacion, 1, 10)) AS dia,"
+        " MAX(COALESCE(l.importe_adjudicacion, l.importe_referencia)) AS imp,"
+        " MAX(mm.punt) AS punt"
+        f"{extra}"
+        f"{entrada} GROUP BY g{having}"
+    )
+    return sql, params + p_rango
+
+
+def _solo_en_rango(ambito: "Ambito | None", desde: str | None,
+                   hasta: str | None) -> tuple[str, list]:
+    """Acota una consulta por FILAS a los expedientes que están en el rango temporal.
+
+    Los bloques que necesitan dos columnas del mismo anuncio (la baja) o una tabla
+    distinta (el ciclo) no pueden agrupar por expediente y filtrar por el `MIN` a la vez,
+    así que preguntan por los grupos que sí están dentro. Cuando no hay rango no se añade
+    nada: el filtro más barato es el que no se escribe.
+    """
+    if not desde and not hasta:
+        return "", []
+    base, params = _expedientes(ambito, desde, hasta)
+    return f" AND {_GRUPO} IN (SELECT g FROM ({base}))", params
+
+
+def _percentil(valores: list, p: int) -> float | None:
+    """El percentil `p` de una lista ya ordenada, por el método más simple que hay.
+
+    Sin interpolación a propósito: con dos mil valores la diferencia es de céntimos y un
+    percentil interpolado invita a leer precisión que el dato no tiene.
+    """
+    if not valores:
+        return None
+    i = min(len(valores) - 1, max(0, int(round(p / 100 * (len(valores) - 1)))))
+    return float(valores[i])
+
+
+def _tramos(valores: list, cortes: tuple) -> list[dict]:
+    """Reparte una lista ordenada en tramos. Es una PARTICIÓN: ni pierde ni duplica.
+
+    En un solo recorrido y no con una consulta por tramo, que es la lección de las
+    ventanas de Vencimientos (19,2 s -> 0,04 s con cuatro consultas en una).
+    """
+    salida = [{"desde": 0 if i == 0 else cortes[i - 1],
+               "hasta": corte, "expedientes": 0}
+              for i, corte in enumerate(cortes)]
+    salida.append({"desde": cortes[-1], "hasta": None, "expedientes": 0})
+    for v in valores:
+        salida[_tramo_de(v, cortes)]["expedientes"] += 1
+    return salida
+
+
+def _tramo_de(v, cortes: tuple) -> int:
+    """En qué tramo de `_tramos` cae `v`: el primero cuyo límite superior lo supera, o el
+    último, que no tiene límite. Es la regla que comparten la columna y su desglose
+    (`radar/desglose.py`): si cada uno repartiera a su manera, pulsar una columna de 12
+    podría enseñar 11."""
+    for i, corte in enumerate(cortes):
+        if v < corte:
+            return i
+    return len(cortes)
+
+
+def _corte_de_datos(con) -> str | None:
+    """Hasta qué día llegan los datos: la publicación más reciente de TODA la base.
+
+    De toda la base y no de lo que casa con los perfiles, que es lo que hacía antes: el 7
+    de noviembre, con la base al día, el calendario decía «oct en curso, datos hasta el 14
+    oct», porque lo último que había casado era del 14. Eso no es cuánto mes falta por
+    descargar sino cuánto hace que no sale nada de lo tuyo, y dos meses que mezclan las
+    dos cosas no se pueden comparar. Lo descargado llega hasta donde llega para todos los
+    ámbitos a la vez.
+
+    Lo que viene con fecha de más allá de mañana se ignora: sería una errata de la fuente,
+    y una sola bastaría para dar por «en curso» un mes que no ha empezado. Entra por el
+    índice de `fecha_publicacion`, así que no cuesta nada.
+    """
+    return con.execute(
+        "SELECT MAX(fecha_publicacion) FROM licitaciones"
+        " WHERE fecha_publicacion <= date('now', '+1 day')").fetchone()[0]
+
+
+def _filas_calendario(con, ambito, desde, hasta) -> list:
+    """Cada expediente con el mes de su primera publicación: lo que cuenta el calendario y
+    lo que enseña el desglose de una de sus columnas."""
+    base, params = _expedientes(ambito, desde, hasta)
+    return con.execute(
+        f"SELECT g, mes FROM ({base}) WHERE mes IS NOT NULL", params).fetchall()
+
+
+def _bloque_calendario(con, ambito, desde, hasta) -> dict:
+    """En qué meses sale el trabajo. El bloque más sólido de la pestaña.
+
+    Medido sobre la base real: diciembre publica 2,4 veces más que agosto (97,5 contra 41
+    expedientes de media). Eso es lo que decide cuándo hay que estar preparado, y sale
+    del mes de PRIMERA publicación del expediente, no del último anuncio.
+
+    El corte de cobertura sale de `_corte_de_datos` y NO de `date('now')`: si el usuario no
+    ingesta durante una semana, el número de días con datos baja solo y la pestaña lo
+    confiesa sin que nadie tenga que programarlo.
+    """
+    cuenta: dict = {}
+    for f in _filas_calendario(con, ambito, desde, hasta):
+        cuenta[f["mes"]] = cuenta.get(f["mes"], 0) + 1
+    meses = [{"mes": m, "expedientes": n} for m, n in sorted(cuenta.items())]
+    corte = _corte_de_datos(con)
+
+    por_anio: dict = {}
+    for m in meses:
+        por_anio.setdefault(m["mes"][:4], {})[m["mes"][5:7]] = m["expedientes"]
+
+    # Un año cuenta para la media solo si están sus doce meses Y no es el año en curso:
+    # promediar un diciembre a medias hundiría justo el mes más fuerte.
+    anio_en_curso = corte[:4] if corte else None
+    completos = sorted(a for a, ms in por_anio.items()
+                       if len(ms) == 12 and a != anio_en_curso)
+    media = [
+        {"mes": f"{i:02d}",
+         "media": round(sum(por_anio[a].get(f"{i:02d}", 0) for a in completos)
+                        / len(completos), 1)}
+        for i in range(1, 13)
+    ] if completos else []
+
+    dias_del_mes = dias_con_datos = None
+    if corte:
+        anio, mes = int(corte[:4]), int(corte[5:7])
+        primero = date(anio, mes, 1)
+        siguiente = date(anio + 1, 1, 1) if mes == 12 else date(anio, mes + 1, 1)
+        dias_del_mes = (siguiente - primero).days
+        dias_con_datos = int(corte[8:10])
+
+    return {
+        "meses": meses,
+        "media_por_mes": media,
+        "anios_completos": completos,
+        "anio_en_curso": anio_en_curso,
+        "mes_en_curso": corte[:7] if corte else None,
+        "corte": corte,
+        "dias_con_datos": dias_con_datos,
+        "dias_del_mes": dias_del_mes,
+        "suficiente": len(meses) >= MINIMO_MESES_CALENDARIO,
+        "minimo_meses": MINIMO_MESES_CALENDARIO,
+    }
+
+
+def _filas_importes(con, ambito, desde, hasta) -> list:
+    """Cada expediente con importe y su mayor importe publicado, de menor a mayor."""
+    base, params = _expedientes(ambito, desde, hasta)
+    return con.execute(
+        f"SELECT g, imp FROM ({base}) WHERE imp IS NOT NULL ORDER BY imp", params).fetchall()
+
+
+def _bloque_importes(con, ambito, desde, hasta) -> dict:
+    """De qué tamaño son estas operaciones de verdad.
+
+    Mediana y tramos, nunca media ni suma: la media son 4.052.863 € contra una mediana de
+    169.288 —veinticuatro veces— porque cinco contratos son el 52,4% del total. Y de esos
+    cinco, tres son el mismo acuerdo marco repetido en dos fuentes, que es por lo que
+    tampoco hay ninguna cifra de dinero agregada en toda la pestaña.
+
+    Los cinco mayores se devuelven CON NOMBRE. Una nota que diga «cuidado, hay outliers»
+    no sirve de nada; una lista donde se ve que el 3.º, el 4.º y el 5.º son el mismo
+    contrato enseña a desconfiar de las sumas para siempre.
+    """
+    base, params = _expedientes(ambito, desde, hasta)
+    valores = [f["imp"] for f in _filas_importes(con, ambito, desde, hasta)]
+    total = con.execute(f"SELECT COUNT(*) FROM ({base})", params).fetchone()[0]
+
+    # Los cinco mayores, a nivel de anuncio y quedándose el primero de cada expediente:
+    # así el que se enseña es exactamente el anuncio del que sale el importe del bloque.
+    # El LIMIT holgado es el colchón para los expedientes con varios anuncios.
+    entrada, p_entrada = _entrada_expedientes(ambito)
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    vistos, mayores = set(), []
+    for f in con.execute(
+        f"SELECT {_GRUPO} AS g, l.id, l.organo, l.objeto, l.fuente,"
+        " COALESCE(l.importe_adjudicacion, l.importe_referencia) AS imp"
+        f"{entrada}{filtro}"
+        " AND COALESCE(l.importe_adjudicacion, l.importe_referencia) IS NOT NULL"
+        " ORDER BY imp DESC, l.id LIMIT 60", p_entrada + p_rango
+    ):
+        if f["g"] in vistos:
+            continue
+        vistos.add(f["g"])
+        mayores.append({k: f[k] for k in ("id", "organo", "objeto", "fuente", "imp")})
+        if len(mayores) == 5:
+            break
+
+    return {
+        "expedientes": total,
+        "con_importe": len(valores),
+        "sin_importe": total - len(valores),
+        "mediana": _mediana(valores),
+        "p25": _percentil(valores, 25),
+        "p75": _percentil(valores, 75),
+        "tramos": _tramos(valores, TRAMOS_IMPORTE),
+        "mayores": mayores,
+    }
+
+
+def _bloque_baja(con, ambito, desde, hasta) -> dict:
+    """Cuánto por debajo del presupuesto se están cerrando estos contratos.
+
+    Se compara contra `importe_sin_iva` —el presupuesto base de licitación— y NO contra
+    `importe_referencia`, que es una propiedad calculada que prefiere el valor estimado
+    (ver `model.Licitacion.importe_referencia`). El valor estimado incluye prórrogas y
+    modificaciones: su p90 es 2,65 veces el presupuesto base, así que compararlo con la
+    adjudicación inventa bajas. Medido: daba una baja mediana del 30,0% donde la real es
+    del 15,0%, y un comercial que fuera con ese 30% en la cabeza perdería margen.
+
+    Los dos importes salen SIEMPRE del mismo anuncio. Cruzar el presupuesto de uno con la
+    adjudicación de otro es la fábrica de bajas del 90%.
+
+    Y casi la mitad de la muestra no sirve, así que se dice: 346 expedientes repiten el
+    presupuesto como precio de adjudicación —la fuente no publicó la cifra— y 262 comparan
+    escalas distintas (un lote contra el total, una anualidad contra tres años). Los de
+    varios lotes sin el detalle de cada uno se apartan antes (ver `_par_de_baja`).
+    """
+    filas, por_lotes = _filas_baja_y_descartes(con, ambito, desde, hasta)
+    bajas, repetido, escalas, sobrecoste = _clasificar_bajas(
+        (f["pres"], f["adj"]) for f in filas)
+
+    def pct(v):
+        # Un decimal: la baja se lee «un 14%», no «un 13,884186928780824%».
+        return round(v, 1) if v is not None else None
+
+    return {
+        "con_ambos_importes": len(filas) + por_lotes,
+        "comparables": len(bajas),
+        "mediana": pct(_mediana(bajas)),
+        "p25": pct(_percentil(bajas, 25)),
+        "p75": pct(_percentil(bajas, 75)),
+        "tramos": _tramos(bajas, TRAMOS_BAJA),
+        "excluidos": [
+            {"motivo": "la fuente repitió el presupuesto como precio",
+             "expedientes": repetido},
+            {"motivo": f"escalas no comparables (baja mayor del "
+                       f"{BAJA_MAXIMA_CREIBLE:.0f}%)", "expedientes": escalas},
+            {"motivo": "varios lotes sin el importe de cada uno", "expedientes": por_lotes},
+            {"motivo": "adjudicado por encima del presupuesto", "expedientes": sobrecoste},
+        ],
+        "suficiente": len(bajas) >= MINIMO_COMPARABLES_BAJA,
+        "minimo_comparables": MINIMO_COMPARABLES_BAJA,
+    }
+
+
+def _filas_baja(con, ambito, desde, hasta) -> list:
+    """Cada expediente con un par (presupuesto, adjudicación) comparable, los dos del MISMO
+    anuncio: el de la adjudicación más reciente (ver `_bloque_baja`). Los de varios lotes
+    sin el detalle de cada uno no están (ver `_par_de_baja`)."""
+    return _filas_baja_y_descartes(con, ambito, desde, hasta)[0]
+
+
+def _filas_baja_y_descartes(con, ambito, desde, hasta) -> tuple[list, int]:
+    """`_filas_baja` y cuántos expedientes con los dos importes se han apartado por los
+    lotes, que la Analítica enseña junto a los demás motivos."""
+    entrada, params = _entrada_expedientes(ambito)
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    filas, por_lotes = [], 0
+    for f in con.execute(
+        "SELECT g, pres, adj, raw_lotes FROM ("
+        f"  SELECT {_GRUPO} AS g, l.importe_sin_iva AS pres, l.importe_adjudicacion AS adj,"
+        f"         {_RAW_SI_LOTES} AS raw_lotes,"
+        f"         ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
+        "                             ORDER BY l.fecha_adjudicacion DESC, l.id DESC) AS rn"
+        f"  {entrada}{filtro}"
+        "    AND l.importe_sin_iva > 0 AND l.importe_adjudicacion > 0"
+        ") WHERE rn = 1", params + p_rango
+    ):
+        par = _par_de_baja(f["pres"], f["adj"], f["raw_lotes"])
+        if par is None:
+            por_lotes += 1
+        else:
+            filas.append({"g": f["g"], "pres": par[0], "adj": par[1]})
+    return filas, por_lotes
+
+
+def _baja_de(pres, adj) -> tuple:
+    """La baja (%) de un par (presupuesto, adjudicación), o None y el motivo por el que no
+    se cuenta: `repetido`, `sobrecoste` o `escalas`."""
+    if adj == pres:
+        return None, "repetido"
+    baja = 100.0 * (pres - adj) / pres
+    if baja < 0:
+        return None, "sobrecoste"
+    if baja > BAJA_MAXIMA_CREIBLE:
+        return None, "escalas"
+    return baja, None
+
+
+def _clasificar_bajas(pares) -> tuple[list, int, int, int]:
+    """Las bajas creíbles de unos pares (presupuesto, adjudicación), ordenadas, y cuántos
+    se han apartado por cada motivo. Lo comparten la Analítica y las fichas, para que la
+    baja de un organismo se mida igual que la del mercado."""
+    apartados = {"repetido": 0, "escalas": 0, "sobrecoste": 0}
+    bajas = []
+    for pres, adj in pares:
+        baja, motivo = _baja_de(pres, adj)
+        if motivo:
+            apartados[motivo] += 1
+        else:
+            bajas.append(baja)
+    bajas.sort()
+    return bajas, apartados["repetido"], apartados["escalas"], apartados["sobrecoste"]
+
+
+def _bloque_renovaciones(con, ambito) -> dict:
+    """Cuántos contratos se acaban antes de que salga el pliego nuevo.
+
+    Es el momento comercial bueno: cuando el contrato del incumbente se está acabando y
+    todavía no hay pliego que discutir. Aquí solo va el RECUENTO —la lista ya existe en la
+    pestaña Vencimientos, con su tarjeta y sus botones de ventana—: la Analítica dice
+    cuánto hay, Vencimientos dice cuáles.
+
+    Sin importe a propósito: es una suma, y las sumas de esta base arrastran un 10% de
+    duplicados entre fuentes. Lo que cuenta aquí son puertas a las que llamar.
+
+    Ignora el rango temporal de la pestaña, porque «vence en seis meses» es de AHORA:
+    filtrarlo por «publicados en 2024» daría un número que no significa nada.
+    """
+    entrada, params = _entrada_expedientes(ambito)
+    f = con.execute(
+        "SELECT COUNT(*) AS expedientes, COUNT(inc) AS con_incumbente FROM ("
+        f"  SELECT {_GRUPO} AS g, MAX(l.adjudicatario) AS inc"
+        f"  {entrada} AND {EN_VENTANA}"
+        "   GROUP BY g)", params + [f"+{MESES_RENOVACION} months"]
+    ).fetchone()
+    return {"expedientes": f["expedientes"], "con_incumbente": f["con_incumbente"],
+            "meses": MESES_RENOVACION, "siempre_a_fecha_de_hoy": True,
+            "por_mes": vencimientos_por_mes(con, ambito)}
+
+
+def _bloque_ciclo(con, ambito, desde, hasta) -> dict:
+    """Cuánto tarda una licitación en decidirse, para saber cuándo entra en el forecast.
+
+    Se mide sobre `licitaciones_versiones.fecha_cambio` y NUNCA sobre `detectado_en`: las
+    1,5 millones de versiones de esta base tienen todas la misma fecha, porque el
+    histórico entró en una sola carga (está explicado en el esquema, `db.ESQUEMA`).
+
+    Tampoco se mide restando las columnas de `licitaciones`: en PLACSP el anuncio de
+    adjudicación es una fila propia con su propia `fecha_publicacion`, así que esa resta
+    sale negativa en el 38% de los casos.
+
+    La adjudicación tiene que ser una TRANSICIÓN (`estado_anterior IS NOT NULL`) y no
+    cualquier versión adjudicada. La diferencia es enorme y medida: aceptando cualquiera,
+    el 45,3% de los expedientes salía con cero o menos días, porque una ficha que nace ya
+    adjudicada —el anuncio de adjudicación publicado como ficha propia— no recorrió nada y
+    su primera versión lleva la fecha de la adjudicación. Exigiendo la transición se cae al
+    0,1% (1 caso de 981) y la mediana queda en 78 días. Lo que se mide es un recorrido
+    observado, no la resta de dos fichas que no se hablan.
+    """
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    filas = _recorridos(con, ambito, filtro, p_rango)
+    dias = sorted(f["dias"] for f in filas if f["dias"] is not None and f["dias"] > 0)
+    return {
+        "expedientes": len(dias),
+        "descartados_sin_recorrido": len(filas) - len(dias),
+        "mediana_dias": round(_mediana(dias)) if dias else None,
+        "p25": round(_percentil(dias, 25)) if dias else None,
+        "p75": round(_percentil(dias, 75)) if dias else None,
+        "tramos": _tramos(dias, TRAMOS_CICLO),
+        "suficiente": len(dias) >= MINIMO_EXPEDIENTES_CICLO,
+        "minimo_expedientes": MINIMO_EXPEDIENTES_CICLO,
+    }
+
+
+def _recorridos(con, ambito, filtro: str = "", p_filtro: list | None = None) -> list:
+    """Días de la publicación a la adjudicación de cada expediente, con las reglas de
+    `_bloque_ciclo`. `filtro` acota por filas (un rango, un órgano). La usa también la
+    ficha de organismo («Cómo compra»)."""
+    entrada, params = _entrada_expedientes(
+        ambito, joins=" JOIN licitaciones_versiones v ON v.licitacion_id = l.id")
+    return con.execute(
+        "SELECT g, CAST(julianday(substr(adj, 1, 10))"
+        "          - julianday(substr(pub, 1, 10)) AS INTEGER) AS dias FROM ("
+        f"  SELECT {_GRUPO} AS g,"
+        "          MIN(CASE WHEN v.estado_anterior IS NULL THEN v.fecha_cambio END) AS pub,"
+        "          MIN(CASE WHEN v.estado = 'adjudicada'"
+        "                    AND v.estado_anterior IS NOT NULL"
+        "                   THEN v.fecha_cambio END) AS adj"
+        f"  {entrada}{filtro} AND v.fecha_cambio IS NOT NULL"
+        "   GROUP BY g"
+        ") WHERE pub IS NOT NULL AND adj IS NOT NULL"
+        " ORDER BY dias", params + (p_filtro or [])
+    ).fetchall()
+
+
+def _cpv_por_expediente(con, ambito, desde, hasta) -> list:
+    """[(g, {códigos CPV de todos sus anuncios})], uno por expediente del rango."""
+    base, params = _expedientes(ambito, desde, hasta,
+                               columnas="GROUP_CONCAT(l.cpv, ' ') AS cpvs")
+    return [(f["g"], {c for c in (f["cpvs"] or "").split() if c})
+            for f in con.execute(f"SELECT g, cpvs FROM ({base})", params)]
+
+
+def _bloque_cpv(con, ambito, desde, hasta) -> dict:
+    """En qué epígrafes cae esto, y cuáles son literalmente el producto.
+
+    Es el único bloque que produce una acción sobre la configuración y no sobre un
+    cliente: los tres CPV de `CPV_DEL_PRODUCTO` son los que merece la pena vigilar en los
+    términos de búsqueda.
+
+    Recuentos absolutos y NINGÚN porcentaje: un expediente tiene 2,05 códigos de media, así
+    que los porcentajes sumarían más de 100 y no se pueden apilar en una tarta. El `set`
+    por expediente es lo que evita contar tres veces el mismo código cuando el expediente
+    tiene tres anuncios.
+    """
+    divisiones: dict = {}
+    codigos: dict = {}
+    con_cpv = total = 0
+    for _, propios in _cpv_por_expediente(con, ambito, desde, hasta):
+        total += 1
+        if not propios:
+            continue
+        con_cpv += 1
+        for division in _divisiones_cpv(propios):
+            divisiones[division] = divisiones.get(division, 0) + 1
+        for codigo in _codigos_cpv(propios):
+            codigos[codigo] = codigos.get(codigo, 0) + 1
+
+    return {
+        "expedientes": total,
+        "con_cpv": con_cpv,
+        "sin_cpv": total - con_cpv,
+        "divisiones": [
+            {"division": d, "nombre": DIVISIONES_CPV.get(d, "otros"), "expedientes": n}
+            for d, n in sorted(divisiones.items(), key=lambda x: -x[1])[:6]
+        ],
+        # Los tres códigos del producto solo tienen sentido mirando los perfiles: en
+        # una temática del mercado no son «lo tuyo», y en la de redes saldrían a cero.
+        "del_producto": [] if ambito and ambito.mercado else [
+            {"codigo": c, "nombre": nombre, "expedientes": codigos.get(c, 0)}
+            for c, nombre in CPV_DEL_PRODUCTO.items()
+        ],
+    }
+
+
+def _bloque_cartera(con, ambito) -> dict:
+    """Si esto es un pipeline o un archivo histórico. Va último, y es el que más importa.
+
+    Un tablero que enseña 2.716 coincidencias y no dice que solo 45 tienen plazo abierto
+    es un tablero que engaña. Que lo diga el propio producto es lo que compra credibilidad
+    para los otros seis bloques.
+
+    `con_plazo_abierto` usa exactamente las mismas dos condiciones que `_condiciones` con
+    `solo_vivas` —estado vivo Y plazo sin vencer— para que cuadre al expediente con el
+    contador «abiertas» de la cabecera. Si se separan, la pestaña y la bandeja empiezan a
+    contar cosas distintas, que es el fallo que `_condiciones` existe para no repetir.
+
+    Ignora el rango temporal: «con plazo abierto» es de ahora, no de 2024.
+    """
+    entrada, params = _entrada_expedientes(ambito)
+    viva, p_viva = _condicion_viva()
+    f = con.execute(
+        "SELECT COUNT(*) AS expedientes,"
+        "       COUNT(CASE WHEN punt > ? THEN 1 END) AS lista_corta,"
+        "       COUNT(CASE WHEN punt > ? AND punt <= ? THEN 1 END) AS intermedios,"
+        "       COUNT(CASE WHEN punt <= ? THEN 1 END) AS resto,"
+        "       COUNT(CASE WHEN abierta = 1 THEN 1 END) AS con_plazo_abierto,"
+        "       COUNT(CASE WHEN abierta = 0 THEN 1 END) AS sin_plazo_abierto,"
+        "       COUNT(CASE WHEN consulta = 1 AND imp IS NULL THEN 1 END)"
+        "           AS consultas_previas_sin_importe"
+        "  FROM ("
+        f"   SELECT {_GRUPO} AS g, MAX(mm.punt) AS punt,"
+        "          MAX(COALESCE(l.importe_adjudicacion, l.importe_referencia)) AS imp,"
+        f"         MAX(CASE WHEN {viva} THEN 1 ELSE 0 END) AS abierta,"
+        "          MIN(CASE WHEN l.fuente = 'placsp:consultas_previas' THEN 1 ELSE 0 END)"
+        "              AS consulta"
+        f"  {entrada} GROUP BY g)",
+        # El orden es el de APARICIÓN en el texto, no el lógico: las cuatro fronteras de
+        # puntuación del SELECT de fuera, luego los estados vivos —que van dentro del
+        # subquery, en la columna `abierta`— y al final el perfil, que entra con `entrada`.
+        [PUNTUACION_LISTA_CORTA, PUNTUACION_INTERMEDIA, PUNTUACION_LISTA_CORTA,
+         PUNTUACION_INTERMEDIA] + p_viva + params
+    ).fetchone()
+
+    # El estado del anuncio más reciente de cada expediente, el mismo criterio que la
+    # tarjeta de la bandeja: si se contaran todos los anuncios, un expediente adjudicado
+    # aparecería también como publicado.
+    estados = [
+        {"estado": e["estado"], "expedientes": e["expedientes"]}
+        for e in con.execute(
+            "SELECT estado, COUNT(*) AS expedientes FROM ("
+            "  SELECT l.estado AS estado,"
+            f"        ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
+            f"                            ORDER BY l.estado = '{ESTADO_PREVIO}',"
+            "                                     l.fecha_publicacion DESC, l.id DESC) AS rn"
+            f"  {entrada}"
+            ") WHERE rn = 1 GROUP BY estado ORDER BY expedientes DESC", params)
+    ]
+
+    datos = {k: f[k] for k in f.keys()}
+    datos["estados"] = estados
+    # Los tramos de la barra, sumados aquí y no en la interfaz, con el mismo reparto que
+    # el filtro `fase` de la bandeja: si cada lado agrupara por su cuenta, pulsar un
+    # tramo podría dar otro número.
+    fases = {clave: 0 for clave in FASES_CARTERA}
+    for e in estados:
+        fases[fase_de(e["estado"])] += e["expedientes"]
+    datos["fases"] = [{"clave": c, "expedientes": n} for c, n in fases.items()]
+    datos["puntuacion_lista_corta"] = PUNTUACION_LISTA_CORTA
+    datos["siempre_a_fecha_de_hoy"] = True
+    # La frase sale del dato y no escrita a mano: el día que el usuario ingeste a diario
+    # durante meses, «esto es un archivo» dejará de ser verdad y tiene que dejar de decirse.
+    abiertas = datos["con_plazo_abierto"]
+    total = datos["expedientes"] or 1
+    datos["es_archivo_historico"] = abiertas / total < 0.05
+    return datos
+
+
+def _reparto_por_comunidad(filas: list, campo: str) -> dict:
+    """Reparte una lista de expedientes por comunidad, apartando los macro-contratos.
+
+    Devuelve las dos lecturas a la vez, y a propósito: las barras con los contratos
+    comparables, y al pie el total CON los grandes dentro. Dar solo lo primero escondería
+    que en los expedientes vivos el 96% del dinero está en cuatro operaciones; dar solo
+    lo segundo pintaría un gráfico de una sola barra. Las dos cifras juntas son el dato.
+    """
+    con_comunidad = [f for f in filas if f["ccaa"]]
+    dentro = [f for f in con_comunidad if f[campo] <= IMPORTE_MAXIMO_COMPARABLE]
+    fuera = [f for f in con_comunidad if f[campo] > IMPORTE_MAXIMO_COMPARABLE]
+
+    por: dict = {}
+    for f in dentro:
+        d = por.setdefault(f["ccaa"], {"importe": 0.0, "expedientes": 0})
+        d["importe"] += f[campo]
+        d["expedientes"] += 1
+
+    # El total de verdad de cada comunidad afectada, macro-contratos incluidos. Va en la
+    # tabla de excluidos porque es la cifra que cambia la lectura del gráfico: Madrid
+    # pasa de 70,6 M€ en la barra a 3.070,1 M€ reales.
+    total_real = {c: v["importe"] for c, v in por.items()}
+    for f in fuera:
+        total_real[f["ccaa"]] = total_real.get(f["ccaa"], 0.0) + f[campo]
+
+    # El recuento va aparte y SIN umbral. Un recuento no lo distorsiona un contrato
+    # grande, así que apartarlo solo escondería licitaciones que existen y a las que se
+    # puede ir. Es la diferencia que hace que Madrid diga 14 aquí y 12 en las barras de
+    # dinero, y por eso el bloque de número lo explica al pie en lugar de disimularlo.
+    cuantos: dict = {}
+    for f in con_comunidad:
+        cuantos[f["ccaa"]] = cuantos.get(f["ccaa"], 0) + 1
+
+    en_barras = sum(v["importe"] for v in por.values())
+    excluido = sum(f[campo] for f in fuera)
+    return {
+        "recuento": [
+            {"ccaa": c, "expedientes": n}
+            for c, n in sorted(cuantos.items(), key=lambda x: (-x[1], x[0]))
+        ],
+        "expedientes_contados": len(con_comunidad),
+        "comunidades": [
+            {"ccaa": c, "importe": v["importe"], "expedientes": v["expedientes"]}
+            for c, v in sorted(por.items(), key=lambda x: -x[1]["importe"])
+        ],
+        "expedientes": len(dentro),
+        "sin_comunidad": len(filas) - len(con_comunidad),
+        "excluidos": [
+            {"id": f["id"], "ccaa": f["ccaa"], "organo": f["organo"], "objeto": f["objeto"],
+             "importe": f[campo], "total_de_su_comunidad": total_real[f["ccaa"]]}
+            for f in sorted(fuera, key=lambda x: -x[campo])
+        ],
+        "importe_maximo": IMPORTE_MAXIMO_COMPARABLE,
+        "importe_en_barras": en_barras,
+        "importe_excluido": excluido,
+        "importe_con_excluidos": en_barras + excluido,
+    }
+
+
+def _bloque_comunidades(con, ambito, desde, hasta) -> dict:
+    """Dónde se adjudica el dinero, y dónde hay dinero vivo ahora mismo.
+
+    Es el ÚNICO sitio de la pestaña donde se suman importes, y hace falta explicar por
+    qué no contradice a los otros bloques. La suma del mercado sería un número inventado
+    porque `clave_grupo` no cruza fuentes: 126 expedientes están repetidos entre PLACSP y
+    TED. Pero TED no publica región —no expone ningún campo de territorio usable—, así
+    que de cada pareja duplicada la copia de TED cae en «sin comunidad» y no en el total
+    de ninguna comunidad. El reparto territorial es, justamente, el único corte de esta
+    base que se puede sumar sin contar dos veces lo mismo.
+
+    Lo que sí rompía el gráfico eran los macro-contratos, y de eso se encarga
+    `_reparto_por_comunidad` con `IMPORTE_MAXIMO_COMPARABLE`.
+
+    **El importe se agrega en dos niveles, y esto no es un capricho.** Las fuentes no
+    publican igual: PLACSP emite una fila por licitación y Cataluña una fila POR LOTE
+    (`catalunya.py`, `id_externo = f"{interno}#{lote}"`). Con un `MAX` a secas, de un
+    contrato catalán de ocho lotes se cuenta el lote mayor y se tiran los otros siete.
+    Medido: Cataluña es la ÚNICA comunidad donde `MAX` y suma difieren —51,9 M€ contra
+    61,7 M€, un 19%— y por eso salía cuarta cuando por actividad es la segunda. Pero
+    sumar en bruto tampoco vale: hay 59 pares (expediente, lote) con más de un anuncio,
+    que son republicaciones del mismo lote, y sumarlas daría 76,7 M€. Así que `MAX`
+    dentro de cada lote —mata la republicación— y `SUMA` entre lotes —recompone el
+    contrato—. Las demás comunidades no se mueven ni un céntimo.
+
+    Una sola consulta para las dos vistas, y el reparto en Python, como todo lo demás
+    aquí. El rango temporal se aplica en Python y no con un HAVING porque las dos vistas
+    no lo quieren igual: las adjudicaciones son historia y se acotan, y las activas son
+    de hoy —un pliego abierto publicado en 2024 sigue abierto hoy— y lo ignoran, igual
+    que la cartera y las renovaciones.
+    """
+    adjudicadas, activas = _filas_comunidades(con, ambito, desde, hasta)
+    datos = {
+        "adjudicadas": _reparto_por_comunidad(adjudicadas, "adj"),
+        "activas": _reparto_por_comunidad(activas, "pres"),
+    }
+    datos["activas"]["siempre_a_fecha_de_hoy"] = True
+    return datos
+
+
+def _filas_comunidades(con, ambito, desde, hasta) -> tuple[list, list]:
+    """Los expedientes de los dos repartos territoriales: los adjudicados del rango y los
+    que tienen dinero en juego hoy. Las reglas están en `_bloque_comunidades`; aquí van
+    aparte para que el desglose de una baldosa enseñe exactamente estas filas."""
+    entrada, params = _entrada_expedientes(ambito)
+    viva, p_viva = _condicion_viva()
+    # El orden de los parámetros es el de APARICIÓN en el texto: `viva` va en el SELECT,
+    # que se escribe antes del FROM donde entra el perfil. La misma trampa que ya
+    # documenta `_bloque_cartera`.
+    por_lote = (
+        f"SELECT {_GRUPO} AS g, COALESCE(l.lote_num, '') AS lote,"
+        " MIN(substr(l.fecha_publicacion, 1, 7)) AS mes,"
+        " MAX(l.ccaa) AS ccaa,"
+        " MAX(l.importe_adjudicacion) AS adj,"
+        " MAX(l.importe_referencia) AS pres,"
+        " MAX(l.organo) AS organo,"
+        " MAX(l.objeto) AS objeto,"
+        " MAX(l.id) AS id,"
+        f" MAX(CASE WHEN {viva} THEN 1 ELSE 0 END) AS abierta,"
+        " MAX(CASE WHEN l.importe_adjudicacion IS NOT NULL THEN 1 ELSE 0 END) AS adjudicada"
+        f"{entrada} GROUP BY g, lote"
+    )
+    filas = list(con.execute(
+        "SELECT g, MIN(mes) AS mes, MAX(ccaa) AS ccaa,"
+        " SUM(adj) AS adj, SUM(pres) AS pres,"
+        " MAX(organo) AS organo, MAX(objeto) AS objeto, MAX(id) AS id,"
+        " MAX(abierta) AS abierta, MAX(adjudicada) AS adjudicada"
+        f" FROM ({por_lote}) GROUP BY g",
+        p_viva + params,
+    ))
+
+    def en_rango(f) -> bool:
+        """Lo mismo que el HAVING de `_rango`, incluido que un mes NULL no pasa el filtro."""
+        if f["mes"] is None:
+            return not desde and not hasta
+        if desde and f["mes"] < desde:
+            return False
+        if hasta and f["mes"] > hasta:
+            return False
+        return True
+
+    adjudicadas = [f for f in filas
+                   if f["adjudicada"] and f["adj"] is not None and en_rango(f)]
+    # «No adjudicada» además de «en plazo»: la fuente a veces deja el estado en vivo
+    # después de publicar la adjudicación, y ese dinero ya no está en juego.
+    activas = [f for f in filas
+               if f["abierta"] and not f["adjudicada"] and f["pres"] is not None]
+    return adjudicadas, activas
+
+
+def _bloque_plazo(con, ambito, desde, hasta) -> dict:
+    """Cuántos días hay desde que sale el anuncio hasta que se cierra el plazo.
+
+    No es lo mismo que el ciclo: aquél mide cuándo se DECIDE —para el forecast— y éste
+    mide cuánto tiempo hay para ESCRIBIR la oferta, que es lo que decide si un expediente
+    se puede pelear o ya nació perdido. Medido: la mediana son 20 días.
+
+    Las dos fechas salen del MISMO anuncio, el primero del expediente, por el mismo
+    motivo que en la baja: cruzar la publicación de uno con el plazo de otro fabrica
+    plazos que nadie tuvo. Aun así quedan 159 expedientes con el plazo antes de la
+    publicación —anuncios que repiten un plazo ya vencido— y se cuentan aparte en vez de
+    colarlos como ceros, que hundirían la mediana.
+    """
+    filas = _filas_plazo(con, ambito, desde, hasta)
+    dias, ya_vencido, disparatado, ilegible = _clasificar_plazos(
+        (f["pub"], f["lim"]) for f in filas)
+
+    excluidos = [
+        {"motivo": "el plazo ya estaba vencido al publicarse", "expedientes": ya_vencido},
+        {"motivo": f"más de {PLAZO_MAXIMO_CREIBLE} días (anuncios previos)",
+         "expedientes": disparatado},
+    ]
+    if ilegible:
+        excluidos.append({"motivo": "fecha ilegible", "expedientes": ilegible})
+
+    return {
+        "con_ambas_fechas": len(filas),
+        "expedientes": len(dias),
+        "mediana_dias": round(_mediana(dias)) if dias else None,
+        "p25": round(_percentil(dias, 25)) if dias else None,
+        "p75": round(_percentil(dias, 75)) if dias else None,
+        "tramos": _tramos(dias, TRAMOS_PLAZO),
+        "excluidos": excluidos,
+        "suficiente": len(dias) >= MINIMO_EXPEDIENTES_PLAZO,
+        "minimo_expedientes": MINIMO_EXPEDIENTES_PLAZO,
+    }
+
+
+def _procedimientos_por_expediente(con, ambito, desde, hasta) -> list:
+    """[(g, procedimiento en castellano o None)], uno por expediente del rango."""
+    base, params = _expedientes(ambito, desde, hasta,
+                                columnas="MAX(l.procedimiento) AS proc")
+    return [(f["g"], _nombre_procedimiento(f["proc"]))
+            for f in con.execute(f"SELECT g, proc FROM ({base})", params)]
+
+
+def _orden_procedimientos(cuenta: dict) -> list:
+    """De más a menos expedientes; a igualdad, por nombre. Fija qué cae en «el resto»."""
+    return sorted(cuenta.items(), key=lambda x: (-x[1], x[0]))
+
+
+def _bloque_procedimiento(con, ambito, desde, hasta) -> dict:
+    """Por qué puerta se entra: abierto, simplificado, restringido o por invitación.
+
+    Importa porque no todas se pueden pelear igual. En un negociado sin publicidad no se
+    puja: o te han invitado o no existes, y verlo contado es lo que dice cuánta parte de
+    este mercado no se gana con una oferta sino antes.
+
+    Los nombres se normalizan al castellano porque la fuente catalana publica en catalán
+    y «Obert» y «Abierto» son el mismo procedimiento partido en dos barras.
+    """
+    cuenta: dict = {}
+    total = sin_dato = 0
+    for _, nombre in _procedimientos_por_expediente(con, ambito, desde, hasta):
+        total += 1
+        if not nombre:
+            sin_dato += 1
+            continue
+        cuenta[nombre] = cuenta.get(nombre, 0) + 1
+
+    orden = _orden_procedimientos(cuenta)
+    procedimientos = [{"procedimiento": k, "expedientes": n}
+                      for k, n in orden[:TOP_PROCEDIMIENTOS]]
+    cola = orden[TOP_PROCEDIMIENTOS:]
+    if cola:
+        # «el resto» y no «otros»: «Otros» es un valor que la propia fuente publica, y
+        # dos filas con el mismo nombre y distinto significado no las distingue nadie.
+        procedimientos.append({"procedimiento": "el resto",
+                               "expedientes": sum(n for _, n in cola)})
+
+    return {
+        "expedientes": total,
+        "sin_dato": sin_dato,
+        "distintos": len(cuenta),
+        "procedimientos": procedimientos,
+    }
+
+
+def _filas_plazo(con, ambito, desde, hasta) -> list:
+    """Cada expediente con la publicación y la fecha límite de su PRIMER anuncio."""
+    entrada, params = _entrada_expedientes(ambito)
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    return con.execute(
+        "SELECT g, pub, lim FROM ("
+        f"  SELECT {_GRUPO} AS g, l.fecha_publicacion AS pub,"
+        "          l.fecha_limite_presentacion AS lim,"
+        f"        ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
+        "                            ORDER BY l.fecha_publicacion ASC, l.id ASC) AS rn"
+        f"  {entrada}{filtro}"
+        ") WHERE rn = 1 AND pub IS NOT NULL AND lim IS NOT NULL",
+        params + p_rango,
+    ).fetchall()
+
+
+def _plazo_de(pub: str, lim: str) -> tuple:
+    """Los días para presentar entre una publicación y su fecha límite, o None y el motivo
+    por el que no se cuentan: `ilegible`, `ya_vencido` o `disparatado`."""
+    try:
+        d = (date.fromisoformat(lim[:10]) - date.fromisoformat(pub[:10])).days
+    except ValueError:
+        return None, "ilegible"
+    if d < 0:
+        return None, "ya_vencido"
+    if d > PLAZO_MAXIMO_CREIBLE:
+        return None, "disparatado"
+    return d, None
+
+
+def _clasificar_plazos(pares) -> tuple[list, int, int, int]:
+    """Los días para presentar de unos pares (publicación, fecha límite) del primer
+    anuncio de cada expediente, ordenados, y los apartados. Compartida con las fichas."""
+    dias: list = []
+    apartados = {"ya_vencido": 0, "disparatado": 0, "ilegible": 0}
+    for pub, lim in pares:
+        d, motivo = _plazo_de(pub, lim)
+        if motivo:
+            apartados[motivo] += 1
+        else:
+            dias.append(d)
+    dias.sort()
+    return dias, apartados["ya_vencido"], apartados["disparatado"], apartados["ilegible"]
+
+
+def _bloque_organos(con, ambito, desde, hasta) -> dict:
+    """Quién compra esto de verdad, y cuáles repiten.
+
+    Se agrupa por NOMBRE y no por `nif_organo`, aunque el NIF parezca lo correcto: 947
+    expedientes no traen NIF, así que agrupar por ahí perdería más de lo que junta (865
+    nombres distintos frente a 622 NIF, con un tercio de la base fuera).
+
+    El nombre es el del órgano que firma, no el del organismo, así que la misma agencia
+    puede salir tres veces con tres firmantes. No se fusiona a mano: inventar una regla
+    de nombres parecidos junta cosas que no son la misma, y la pestaña lo advierte en vez
+    de arreglarlo por su cuenta.
+    """
+    base, params = _expedientes(ambito, desde, hasta, columnas="MAX(l.organo) AS organo")
+    cuenta: dict = {}
+    total = sin_organo = 0
+    for f in con.execute(f"SELECT organo FROM ({base})", params):
+        total += 1
+        nombre = (f["organo"] or "").strip()
+        if not nombre:
+            sin_organo += 1
+            continue
+        cuenta[nombre] = cuenta.get(nombre, 0) + 1
+
+    orden = sorted(cuenta.items(), key=lambda x: (-x[1], x[0]))
+    return {
+        "expedientes": total,
+        "sin_organo": sin_organo,
+        "distintos": len(cuenta),
+        "organos": [{"organo": k, "expedientes": n} for k, n in orden[:TOP_ORGANOS]],
+    }
+
+
+def _bloque_adjudicatarios(con, ambito, desde, hasta) -> dict:
+    """Quién gana: las empresas que más expedientes se llevan en este ámbito.
+
+    Es el mismo ranking que la pestaña Adjudicatarios, con dos diferencias que lo hacen
+    encajar en la Analítica: respeta el rango temporal —por el mes de primera
+    publicación, como el resto de bloques— y cuenta EXPEDIENTES, no anuncios, igual que
+    los demás. Un acuerdo marco de ocho lotes ganados por la misma empresa es un
+    expediente, y su importe es el mayor publicado, no la suma de los ocho anuncios.
+
+    La agrupación de razones sociales es la de `_ranking_empresas`, compartida con la
+    pestaña: si no, «S2 Grupo» saldría con una cifra aquí y otra allí.
+    """
+    entrada, params = _entrada_expedientes(ambito)
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    filas = con.execute(
+        f"SELECT {_GRUPO} AS g, l.adjudicatario, l.nif_adjudicatario,"
+        " COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe, l.organo"
+        f"{entrada}{filtro} AND l.adjudicatario IS NOT NULL",
+        params + p_rango,
+    ).fetchall()
+    ranking, distintas = _ranking_empresas(filas, TOP_ADJUDICATARIOS)
+    return {
+        "expedientes_adjudicados": len({f["g"] for f in filas}),
+        "empresas": [
+            {"empresa": e["empresa"], "expedientes": e["contratos"],
+             "importe": e["importe"], "organos": e["organos"]}
+            for e in ranking
+        ],
+        "distintas": distintas,
+    }
+
+
+# --- Cuota de mercado, estacionalidad, consultas previas y año anterior ------------
+
+
+# La cuota se cuenta desde aquí: es lo que cubre el histórico de la carga inicial.
+CUOTA_DESDE = 2024
+CUOTA_EMPRESAS = 5
+ESTACIONALIDAD_ORGANOS = 10
+FUENTE_CONSULTAS = "placsp:consultas_previas"
+TRAMOS_CONSULTA = (30, 90, 180, 365)
+CONSULTAS_ABIERTAS = 10
+
+# La expresión del índice `idx_lic_nif_exp`. Tiene que ser literalmente la misma para
+# que SQLite lo use.
+EXPEDIENTE_NORMALIZADO = "lower(replace({t}.expediente, ' ', ''))"
+
+
+def _filas_cuota(con, ambito) -> tuple[list, list]:
+    """Los años de la cuota y, de cada expediente adjudicado en ellos, su ganador (el de
+    la adjudicación más reciente) ya normalizado en `clave`. Los que no tienen una razón
+    social reconocible se quedan fuera, igual en la columna que en su desglose."""
+    entrada, params = _entrada_expedientes(ambito)
+    crudas = con.execute(
+        "SELECT g, id, adjudicatario, imp, anio, fecha FROM ("
+        f"  SELECT {_GRUPO} AS g, l.id, l.adjudicatario,"
+        "          COALESCE(l.importe_adjudicacion, l.importe_referencia) AS imp,"
+        "          substr(COALESCE(l.fecha_adjudicacion, l.fecha_publicacion), 1, 4) AS anio,"
+        "          COALESCE(l.fecha_adjudicacion, l.fecha_publicacion) AS fecha,"
+        f"         ROW_NUMBER() OVER (PARTITION BY {_GRUPO}"
+        "             ORDER BY l.fecha_adjudicacion DESC, l.id DESC) AS rn"
+        f"  {entrada} AND l.adjudicatario IS NOT NULL"
+        ") WHERE rn = 1", params,
+    ).fetchall()
+    anios = [str(a) for a in range(CUOTA_DESDE, date.today().year + 1)]
+    validos = set(anios)
+    claves: dict = {}
+    filas = []
+    for f in crudas:
+        if f["anio"] not in validos:
+            continue
+        # Con varias ganadoras, el expediente cuenta para cada una y el importe se reparte
+        # a partes iguales (ver `empresas_en` y `_ranking_empresas`).
+        partes = empresas_en(f["adjudicatario"])
+        for nombre in partes:
+            if nombre not in claves:
+                claves[nombre] = normalizar_empresa(nombre)
+            clave = claves[nombre]
+            if clave:
+                filas.append({**dict(f), "adjudicatario": nombre, "clave": clave,
+                              "imp": (f["imp"] or 0) / len(partes)})
+    return anios, filas
+
+
+def _primeras_cuota(filas: list) -> tuple[list, dict]:
+    """Las CUOTA_EMPRESAS que más ganan en todos los años juntos, y el total de cada una."""
+    total_por: dict = {}
+    for f in filas:
+        total_por[f["clave"]] = total_por.get(f["clave"], 0) + 1
+    return sorted(total_por, key=lambda k: (-total_por[k], k))[:CUOTA_EMPRESAS], total_por
+
+
+def _bloque_cuota(con, ambito) -> dict:
+    """Quién se reparte el mercado, año a año: las cinco empresas que más expedientes
+    ganan y el resto, en columnas al 100 %.
+
+    Las cinco son las del TOTAL de esos años, no las de cada uno, para que una empresa no
+    cambie de color ni desaparezca de un año al siguiente: el color va con la empresa y
+    no con su puesto. El ganador de cada expediente es el de su adjudicación más
+    reciente, y el año, el de esa adjudicación (o el de la primera publicación si la
+    fuente no la fecha). No depende del rango de la pestaña: una cuota de tres meses no
+    dice nada.
+    """
+    hoy = date.today()
+    anios, filas = _filas_cuota(con, ambito)
+    nombres: dict = {}
+    celdas: dict = {}
+    por_anio = {a: 0 for a in anios}
+    for f in filas:
+        clave = f["clave"]
+        nombres.setdefault(clave, set()).add(f["adjudicatario"])
+        c = celdas.setdefault((clave, f["anio"]), {"expedientes": 0, "importe": 0.0})
+        c["expedientes"] += 1
+        c["importe"] += f["imp"] or 0
+        por_anio[f["anio"]] += 1
+
+    primeras, total_por = _primeras_cuota(filas)
+
+    def serie(clave):
+        datos = []
+        for a in anios:
+            c = celdas.get((clave, a), {"expedientes": 0, "importe": 0.0})
+            datos.append({"anio": a, **c,
+                          "cuota": round(100 * c["expedientes"] / por_anio[a], 1)
+                          if por_anio[a] else None})
+        return datos
+
+    empresas = []
+    for clave in primeras:
+        datos = serie(clave)
+        cuotas = [d["cuota"] for d in datos[-2:]]
+        empresas.append({
+            "empresa": max(nombres[clave], key=len),
+            "por_anio": datos,
+            # Puntos entre los dos últimos años: «crece» o «se cae» de un vistazo.
+            "variacion": round(cuotas[1] - cuotas[0], 1)
+                         if len(cuotas) == 2 and None not in cuotas else None,
+        })
+    otros = []
+    for i, a in enumerate(anios):
+        n = por_anio[a] - sum(e["por_anio"][i]["expedientes"] for e in empresas)
+        otros.append({"anio": a, "expedientes": n,
+                      "cuota": round(100 * n / por_anio[a], 1) if por_anio[a] else None})
+    return {
+        "anios": anios,
+        "totales": [{"anio": a, "expedientes": por_anio[a]} for a in anios],
+        "empresas": empresas,
+        "otros": otros,
+        "empresas_distintas": len(total_por),
+        "anio_en_curso": str(hoy.year),
+        "siempre_desde": CUOTA_DESDE,
+        "suficiente": sum(por_anio.values()) >= MINIMO_EXPEDIENTES_CICLO,
+        "minimo_expedientes": MINIMO_EXPEDIENTES_CICLO,
+    }
+
+
+def _organos_por_expediente(con, ambito, desde, hasta) -> list:
+    """[(g, órgano sin espacios a los lados, mes de primera publicación)]."""
+    base, params = _expedientes(ambito, desde, hasta, columnas="MAX(l.organo) AS organo")
+    return [(f["g"], (f["organo"] or "").strip(), f["mes"])
+            for f in con.execute(f"SELECT g, organo, mes FROM ({base})", params)]
+
+
+def _bloque_estacionalidad(con, ambito, desde, hasta) -> dict:
+    """En qué meses publica cada uno de los organismos que más compran.
+
+    El calendario de la pestaña dice cuándo sale el trabajo en general; esto dice cuándo
+    hay que llamar a cada uno. Por mes de primera publicación del expediente, sumando los
+    años del rango, y con el nombre exacto del órgano, como «Quién compra».
+    """
+    meses: dict = {}
+    for _, nombre, mes in _organos_por_expediente(con, ambito, desde, hasta):
+        if not nombre or not mes:
+            continue
+        meses.setdefault(nombre, [0] * 12)[int(mes[5:7]) - 1] += 1
+    primeros = sorted(meses.items(), key=lambda x: (-sum(x[1]), x[0]))[:ESTACIONALIDAD_ORGANOS]
+    return {
+        "organos": [{"organo": o, "total": sum(m), "meses": m} for o, m in primeros],
+        "maximo": max((max(m) for _, m in primeros), default=0),
+        "distintos": len(meses),
+    }
+
+
+def _consultas_enlazadas(con) -> list:
+    """Cada consulta previa con NIF y expediente, y cuándo salió su licitación, si salió.
+    Las reglas del enlace están en `_bloque_consultas`. Necesita `db.INDICE_CONSULTAS`."""
+    expediente_c = EXPEDIENTE_NORMALIZADO.format(t="c")
+    expediente_l = EXPEDIENTE_NORMALIZADO.format(t="l")
+    return con.execute(
+        f"""SELECT c.id, substr(c.fecha_publicacion, 1, 10) AS pub,
+                   MIN(substr(l.fecha_publicacion, 1, 10)) AS licitada
+              FROM licitaciones c
+              LEFT JOIN licitaciones l
+                ON l.nif_organo = c.nif_organo AND {expediente_l} = {expediente_c}
+               AND l.fuente != ? AND l.fecha_publicacion > c.fecha_publicacion
+             WHERE c.fuente = ? AND c.nif_organo IS NOT NULL AND c.expediente IS NOT NULL
+             GROUP BY c.id""",
+        (FUENTE_CONSULTAS, FUENTE_CONSULTAS),
+    ).fetchall()
+
+
+def _dias_de_consultas(filas) -> list:
+    """[(id de la consulta, días hasta su licitación)] de las enlazadas con días > 0."""
+    salida = []
+    for f in filas:
+        if not f["licitada"] or not f["pub"]:
+            continue
+        try:
+            d = (date.fromisoformat(f["licitada"]) - date.fromisoformat(f["pub"])).days
+        except ValueError:
+            continue
+        if d > 0:
+            salida.append((f["id"], d))
+    return salida
+
+
+def _bloque_consultas(con, ambito) -> dict:
+    """Cuánto tarda una consulta preliminar de mercado en convertirse en pliego.
+
+    Es el aviso más temprano que hay: el órgano pregunta al mercado antes de escribir el
+    pliego. Solo se enlaza lo SEGURO: mismo NIF de órgano y mismo número de expediente,
+    sin mayúsculas ni espacios, con la licitación publicada después. Muchas consultas
+    cambian de número al licitarse —«CSIC CONSULTA 316» no es el expediente del pliego—,
+    así que lo enlazado es un «al menos», y se dice.
+
+    El tiempo se mide sobre TODO el mercado y todo el histórico: en un nicho apenas hay
+    casos, y lo que se quiere saber es cuánto margen da una consulta en general. Lo que sí
+    es del ámbito es la lista de consultas abiertas que todavía no tienen pliego.
+
+    Sin su índice el cruce tarda minutos, así que no se intenta: el índice lo crea la
+    próxima búsqueda (ver `db.INDICES_DIFERIDOS`) y hasta entonces el bloque lo dice.
+    """
+    if not db.hay_indice(con, db.INDICE_CONSULTAS):
+        return {"preparando": True}
+    filas = _consultas_enlazadas(con)
+    total = con.execute("SELECT COUNT(*) FROM licitaciones WHERE fuente = ?",
+                        (FUENTE_CONSULTAS,)).fetchone()[0]
+    enlazadas = {f["id"] for f in filas if f["licitada"]}
+    dias = sorted(d for _, d in _dias_de_consultas(filas))
+
+    # Las del ámbito que siguen abiertas y no tienen pliego todavía. Una consulta sin fecha
+    # de cierre cuenta como abierta DIAS_ABIERTA_SIN_PLAZO, que ya va en `_condicion_viva`.
+    viva, p_viva = _condicion_viva()
+    entrada, p_entrada = _entrada_expedientes(ambito)
+    abiertas = [
+        f for f in con.execute(
+            f"SELECT l.id, {_GRUPO} AS g, l.fecha_publicacion, l.fecha_limite_presentacion"
+            f"{entrada} AND l.fuente = ? AND {viva}",
+            [*p_entrada, FUENTE_CONSULTAS, *p_viva])
+        if f["id"] not in enlazadas
+    ]
+    abiertas.sort(key=lambda f: (f["fecha_publicacion"] or ""), reverse=True)
+    del_ambito = con.execute(
+        f"SELECT COUNT(DISTINCT l.id){entrada} AND l.fuente = ?",
+        [*p_entrada, FUENTE_CONSULTAS]).fetchone()[0]
+    return {
+        "consultas": total,
+        "con_nif_y_expediente": len(filas),
+        "enlazadas": len(enlazadas),
+        "con_tiempo": len(dias),
+        "mediana_dias": round(_mediana(dias)) if dias else None,
+        "p25": round(_percentil(dias, 25)) if dias else None,
+        "p75": round(_percentil(dias, 75)) if dias else None,
+        "tramos": _tramos(dias, TRAMOS_CONSULTA),
+        "del_ambito": del_ambito,
+        "abiertas_total": len(abiertas),
+        "abiertas": _tarjetas(con, [
+            {"id": f["id"], "anuncios": 1, "primera_publicacion": f["fecha_publicacion"]}
+            for f in abiertas[:CONSULTAS_ABIERTAS]]),
+        "suficiente": len(dias) >= MINIMO_EXPEDIENTES_PLAZO,
+        "minimo_expedientes": MINIMO_EXPEDIENTES_PLAZO,
+        "siempre_todo_el_mercado": True,
+    }
+
+
+def _comparacion(con, ambito, hoy: date) -> dict:
+    """Las cifras clave de lo que va de año, pero del año anterior y en la MISMA ventana
+    de días: del 1 de enero al día de hoy de hace un año.
+
+    Comparar enero-octubre contra el año entero haría que todo pareciera caer.
+    """
+    anterior = hoy.year - 1
+    dia = min(hoy.day, 28) if hoy.month == 2 else hoy.day
+    desde, hasta = f"{anterior}-01-01", f"{anterior}-{hoy.month:02d}-{dia:02d}"
+    base, params = _expedientes(ambito, desde, hasta)
+    expedientes = con.execute(f"SELECT COUNT(*) FROM ({base})", params).fetchone()[0]
+    baja = _bloque_baja(con, ambito, desde, hasta)
+    plazo = _bloque_plazo(con, ambito, desde, hasta)
+    ciclo = _bloque_ciclo(con, ambito, desde, hasta)
+    return {
+        "anio": anterior,
+        "desde": desde,
+        "hasta": hasta,
+        "expedientes": expedientes,
+        "importe_mediano": _bloque_importes(con, ambito, desde, hasta)["mediana"],
+        "baja_mediana": baja["mediana"] if baja["suficiente"] else None,
+        "plazo_mediano": plazo["mediana_dias"] if plazo["suficiente"] else None,
+        "ciclo_mediano": ciclo["mediana_dias"] if ciclo["suficiente"] else None,
+    }
+
+
+MINIMO_COMPETENCIA = 10
+
+
+def _bloque_competencia(con, ambito, desde, hasta) -> dict:
+    """Cuántas ofertas se presentan en este ámbito, si gana el precio más bajo y PYMEs.
+
+    Sale de `TenderResult` de PLACSP (`num_ofertas`, `oferta_mas_baja`, `adjudicatario_pyme`).
+    Por expediente, como el resto de la Analítica.
+    """
+    base, params = _expedientes(
+        ambito, desde, hasta,
+        columnas="MAX(l.num_ofertas) AS num_ofertas,"
+                 " MIN(l.oferta_mas_baja) AS oferta_min,"
+                 " MAX(l.importe_adjudicacion) AS imp_adj,"
+                 " MAX(l.adjudicatario_pyme) AS pyme,"
+                 " MAX(l.peso_precio) AS peso_precio,"
+                 " MAX(l.peso_tecnico) AS peso_tecnico",
+    )
+    ofertas: list[int] = []
+    oferta_unica = 0
+    tramos = [
+        {"etiqueta": "1 oferta", "min": 1, "max": 1, "expedientes": 0},
+        {"etiqueta": "2–3", "min": 2, "max": 3, "expedientes": 0},
+        {"etiqueta": "4–6", "min": 4, "max": 6, "expedientes": 0},
+        {"etiqueta": "7 o más", "min": 7, "max": None, "expedientes": 0},
+    ]
+    pyme_ganadas = pyme_sabidas = 0
+    gana_mas_barato = gana_tecnica = comparables_precio = 0
+    pesos_precio: list[float] = []
+    solo_precio = 0
+    for f in con.execute(f"SELECT * FROM ({base})", params):
+        n = f["num_ofertas"]
+        if n is not None and n > 0:
+            ofertas.append(int(n))
+            if n == 1:
+                oferta_unica += 1
+                tramos[0]["expedientes"] += 1
+            elif n <= 3:
+                tramos[1]["expedientes"] += 1
+            elif n <= 6:
+                tramos[2]["expedientes"] += 1
+            else:
+                tramos[3]["expedientes"] += 1
+        if f["pyme"] is not None:
+            pyme_sabidas += 1
+            if f["pyme"] == 1:
+                pyme_ganadas += 1
+        # Solo comparable si hubo al menos 2 ofertas y se conocen adjudicación y oferta mínima.
+        if (n is not None and n >= 2
+                and f["oferta_min"] is not None and f["oferta_min"] > 0
+                and f["imp_adj"] is not None and f["imp_adj"] > 0):
+            comparables_precio += 1
+            # Margen del 1 % para tolerar redondeos / IVA / céntimos.
+            if f["imp_adj"] <= f["oferta_min"] * 1.01:
+                gana_mas_barato += 1
+            else:
+                gana_tecnica += 1
+        if f["peso_precio"] is not None:
+            pesos_precio.append(float(f["peso_precio"]))
+            if f["peso_precio"] >= 95:
+                solo_precio += 1
+
+    ofertas.sort()
+    pesos_precio.sort()
+    return {
+        "suficiente": len(ofertas) >= MINIMO_COMPETENCIA,
+        "minimo": MINIMO_COMPETENCIA,
+        "expedientes": len(ofertas),
+        "mediana": _mediana_redondeada(ofertas, 1) if len(ofertas) >= MINIMO_COMPETENCIA else None,
+        "p25": round(_percentil(ofertas, 25), 1) if len(ofertas) >= MINIMO_COMPETENCIA else None,
+        "p75": round(_percentil(ofertas, 75), 1) if len(ofertas) >= MINIMO_COMPETENCIA else None,
+        "oferta_unica": oferta_unica,
+        "pct_oferta_unica": round(100 * oferta_unica / len(ofertas)) if ofertas else None,
+        "tramos": tramos,
+        "pyme_ganadas": pyme_ganadas,
+        "pyme_sabidas": pyme_sabidas,
+        "gana_mas_barato": gana_mas_barato,
+        "gana_tecnica": gana_tecnica,
+        "comparables_precio": comparables_precio,
+        "peso_precio_mediano": _mediana_redondeada(pesos_precio, 1) if len(pesos_precio) >= MINIMO_COMPETENCIA else None,
+        "solo_precio": solo_precio,
+        "criterios_sabidos": len(pesos_precio),
+    }
+
+
+def _bloque_niveles_admin(con, ambito, desde, hasta) -> dict:
+    """Reparto de expedientes por nivel de administración (AGE, CCAA, Local, Universidad…)."""
+    base, params = _expedientes(ambito, desde, hasta, columnas="MAX(l.nivel_admin) AS nivel")
+    cuenta: dict[str, int] = {}
+    sin_nivel = 0
+    for f in con.execute(f"SELECT nivel FROM ({base})", params):
+        if not f["nivel"]:
+            sin_nivel += 1
+            continue
+        cuenta[f["nivel"]] = cuenta.get(f["nivel"], 0) + 1
+    orden = sorted(cuenta.items(), key=lambda x: (-x[1], x[0]))
+    return {
+        "con_nivel": sum(cuenta.values()),
+        "sin_nivel": sin_nivel,
+        "niveles": [{"nivel": k, "expedientes": v} for k, v in orden],
+    }
+
+
+def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
+              categoria: str | None = None,
+              desde: str | None = None, hasta: str | None = None) -> dict:
+    """Qué patrones tiene este mercado: cuándo publica, a cuánto cierra, contra quién.
+
+    Es la pestaña que contesta a las preguntas que no son «qué hay hoy»: en qué meses hay
+    que estar preparado, con qué precio se entra, cuánto tarda una licitación en decidirse
+    y en qué epígrafes cae el producto. Sale del histórico, no del pipeline.
+
+    Todo se cuenta por EXPEDIENTE (`clave_grupo`), como `contar()`: a nivel de anuncio los
+    mismos datos salen un 19% más altos —2.716 expedientes contra 3.365 anuncios— y ese
+    19% no es mercado, son republicaciones y adjudicaciones por lotes del mismo contrato.
+
+    Cada bloque declara su propia cobertura (`con_importe`, `comparables`, `excluidos`,
+    `sin_cpv`): los agujeros de esta base son muy distintos según la columna —el 20% de
+    las adjudicaciones repite el presupuesto en lugar del precio— y un porcentaje sin
+    denominador es peor que no dar el dato.
+
+    `desde` y `hasta` son 'AAAA-MM' y acotan por el mes de PRIMERA publicación del
+    expediente. Los bloques de renovaciones y de cartera los ignoran a propósito, porque
+    hablan de hoy, y lo dicen con `siempre_a_fecha_de_hoy`.
+
+    Con `categoria` se mira una temática del mercado entera (ver `Ambito`) en lugar de
+    lo que traen los perfiles. Entonces no hay cartera: la cartera es tu triaje y tus
+    puntuaciones, y de una temática no hay ni lo uno ni lo otro.
+    """
+    ambito = Ambito.de(perfil, categoria)
+    hoy = date.today()
+    # Con la fecha: la comparación con el año anterior es «hasta hoy», y mañana es otra.
+    clave = (_firma_de_la_base(con), ambito, desde, hasta, hoy)
+    if clave in _MEMO:
+        return _MEMO[clave]
+
+    entrada, p_entrada = _entrada_expedientes(ambito)
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    anuncios = con.execute(
+        f"SELECT COUNT(*){entrada}{filtro}", p_entrada + p_rango).fetchone()[0]
+    base, p_base = _expedientes(ambito, desde, hasta)
+    expedientes = con.execute(f"SELECT COUNT(*) FROM ({base})", p_base).fetchone()[0]
+
+    datos = {
+        "generado_para": {
+            "perfil": ambito.perfil, "categoria": ambito.categoria,
+            "ambito": ambito.etiqueta, "mercado": ambito.mercado,
+            "desde": desde, "hasta": hasta,
+            "expedientes": expedientes, "anuncios": anuncios,
+        },
+        "calendario": _bloque_calendario(con, ambito, desde, hasta),
+        "importes": _bloque_importes(con, ambito, desde, hasta),
+        "baja": _bloque_baja(con, ambito, desde, hasta),
+        "renovaciones": _bloque_renovaciones(con, ambito),
+        "ciclo": _bloque_ciclo(con, ambito, desde, hasta),
+        "cpv": _bloque_cpv(con, ambito, desde, hasta),
+        "comunidades": _bloque_comunidades(con, ambito, desde, hasta),
+        "plazo": _bloque_plazo(con, ambito, desde, hasta),
+        "procedimiento": _bloque_procedimiento(con, ambito, desde, hasta),
+        "organos": _bloque_organos(con, ambito, desde, hasta),
+        "adjudicatarios": _bloque_adjudicatarios(con, ambito, desde, hasta),
+        "cartera": None if ambito.mercado else _bloque_cartera(con, ambito),
+        "cuota": _bloque_cuota(con, ambito),
+        "estacionalidad": _bloque_estacionalidad(con, ambito, desde, hasta),
+        "consultas": _bloque_consultas(con, ambito),
+        "incumbentes": bloque_incumbentes(con, ambito, desde, hasta),
+        "competencia": _bloque_competencia(con, ambito, desde, hasta),
+        "niveles_admin": _bloque_niveles_admin(con, ambito, desde, hasta),
+        # Solo con «lo que va de año», que es el único rango con un año anterior
+        # comparable: «los últimos 24 meses» no tiene un «antes» de la misma forma.
+        "comparacion": _comparacion(con, ambito, hoy)
+                       if desde == f"{hoy.year}-01" and not hasta else None,
+    }
+
+    if len(_MEMO) >= _MEMO_MAXIMO:
+        _MEMO.clear()
+    _MEMO[clave] = datos
+    return datos

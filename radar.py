@@ -337,6 +337,34 @@ def cmd_clasificar(args) -> int:
     return 0
 
 
+def cmd_compactar(args) -> int:
+    from radar import busqueda
+
+    activa = busqueda.en_marcha()
+    if activa:
+        print(f"Hay una descarga en marcha desde {activa.get('iniciada', '?')}. "
+              "Compactar tiene tomada la base varios minutos: espera a que termine.")
+        return 1
+    con = db.conectar(args.bd)
+    try:
+        print("Compactando la base. Tarda unos minutos y mientras tanto la aplicación no "
+              "puede guardar nada: mejor con ella cerrada.")
+        try:
+            r = db.compactar(con, args.bd)
+        except db.SinEspacioParaCompactar as exc:
+            print(f"No se compacta: {exc}")
+            return 1
+    finally:
+        con.close()
+    print(f"Hecho: de {r['antes'] / 1e9:.2f} GB a {r['despues'] / 1e9:.2f} GB "
+          f"({(r['antes'] - r['despues']) / 1e6:,.0f} MB menos).".replace(",", "."))
+    if r["pagina"] != db.PAGINA_COMPACTADA:
+        print("La aplicación estaba abierta y la base se ha quedado con páginas de "
+              f"{r['pagina'] // 1024} KB. Ciérrala y vuelve a lanzarlo: con páginas de "
+              f"{db.PAGINA_COMPACTADA // 1024} KB se recupera bastante más.")
+    return 0
+
+
 def cmd_serve(args) -> int:
     from radar import server
 
@@ -691,6 +719,11 @@ def main(argv=None) -> int:
     s = sub.add_parser("clasificar",
                        help="reclasifica por temática todo lo ya descargado (un minuto)")
     s.set_defaults(func=cmd_clasificar)
+
+    s = sub.add_parser("compactar",
+                       help="devuelve al disco el espacio que la base ocupa sin usar "
+                            "(unos minutos)")
+    s.set_defaults(func=cmd_compactar)
 
     s = sub.add_parser("serve", help="abre la bandeja en el navegador")
     s.add_argument("--puerto", type=int, default=8811)

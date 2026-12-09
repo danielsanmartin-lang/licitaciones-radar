@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -354,6 +355,16 @@ def abrir(ruta: Path | str | None = None) -> sqlite3.Connection:
     # Va por conexión, no se guarda en la base: sin esto no se respetarían las claves
     # ajenas. `journal_mode = WAL`, en cambio, sí queda guardado en el fichero.
     con.execute("PRAGMA foreign_keys = ON")
+    # Con WAL, NORMAL no puede corromper la base: lo único que se arriesga en un apagón son
+    # las últimas transacciones confirmadas, no la consistencia. A cambio, cada commit deja
+    # de esperar a que el disco confirme la escritura, y eso es lo que permite que las
+    # pasadas largas (`matching.reevaluar`, `categorias.clasificar_todo`) confirmen lote a
+    # lote y suelten la escritura entre medias sin volverse más lentas.
+    con.execute("PRAGMA synchronous = NORMAL")
+    # 32 MiB de caché de páginas en lugar de los 2 MB por defecto. Se reserva a medida que
+    # se usa, así que la conexión de una petición corta no gasta nada; la que se nota es la
+    # de una ingesta o una reevaluación, que recorren cientos de miles de filas.
+    con.execute("PRAGMA cache_size = -32768")
     return con
 
 
@@ -1879,6 +1890,82 @@ def desmarcar_vistas(con, ids) -> int:
         )
     con.commit()
     return con.total_changes - antes
+
+
+# --- Compactar ---------------------------------------------------------------
+
+CLAVE_ULTIMA_COMPACTACION = "ultima_compactacion"
+
+# Lo que necesita VACUUM de disco libre, en veces el tamaño de la base: escribe una copia
+# entera en un temporal y, con WAL, vuelve a pasarla por el `-wal` antes de dejarla en su
+# sitio. Con menos, se queda sin sitio a mitad y no compacta nada.
+VECES_LIBRE_PARA_COMPACTAR = 2.0
+
+
+# El tamaño de página con el que se compacta. Una ficha ocupa de media más de un KB y la
+# página por defecto es de 4: lo que sobra en cada una no se puede aprovechar, y VACUUM
+# solo no lo recupera. Medido sobre la base real (diciembre de 2026): VACUUM con 4 KB, de
+# 4,18 a 4,01 GB; con 16 KB, a 3,55 GB, sin ninguna consulta más lenta (la Analítica de
+# toda la IT en frío, de 23,7 a 18,9 s).
+PAGINA_COMPACTADA = 16384
+
+
+class SinEspacioParaCompactar(Exception):
+    pass
+
+
+def tamano_en_disco(con) -> int:
+    return (con.execute("PRAGMA page_count").fetchone()[0]
+            * con.execute("PRAGMA page_size").fetchone()[0])
+
+
+def compactar(con: sqlite3.Connection, ruta: Path | str | None = None) -> dict:
+    """Reescribe la base para devolver al disco lo que ocupa sin usar.
+
+    SQLite no encoge el fichero cuando una fila se reescribe más corta o se borra: deja el
+    hueco para reutilizarlo. Con las republicaciones de PLACSP —cada actualización
+    reescribe la fila entera— la tabla `licitaciones` acumula páginas medio vacías. VACUUM
+    la copia entera, prieta, y de paso con páginas de `PAGINA_COMPACTADA`.
+
+    Cambiar el tamaño de página exige salir un momento de WAL, y eso solo se puede sin
+    nadie más con la base abierta. Si la aplicación está abierta no se puede: se compacta
+    igual con el tamaño que había y se dice (`"pagina"` en el resultado).
+
+    Es una operación de minutos y tiene tomada la escritura todo ese rato, así que no va
+    en ninguna migración ni en el arranque: la lanza quien quiere, con `radar.py compactar`.
+    """
+    ruta = Path(ruta) if ruta else BD_POR_DEFECTO
+    antes = tamano_en_disco(con)
+    libre = shutil.disk_usage(ruta.parent).free
+    if libre < VECES_LIBRE_PARA_COMPACTAR * antes:
+        raise SinEspacioParaCompactar(
+            f"Hacen falta unos {VECES_LIBRE_PARA_COMPACTAR * antes / 1e9:.1f} GB libres y hay "
+            f"{libre / 1e9:.1f} GB.".replace(".", ","))
+    con.commit()
+    fuera_de_wal = False
+    if con.execute("PRAGMA page_size").fetchone()[0] != PAGINA_COMPACTADA:
+        try:
+            fuera_de_wal = con.execute(
+                "PRAGMA journal_mode = DELETE").fetchone()[0].lower() == "delete"
+        except sqlite3.OperationalError:
+            pass  # alguien más la tiene abierta: se compacta sin cambiar la página
+        if fuera_de_wal:
+            con.execute(f"PRAGMA page_size = {PAGINA_COMPACTADA}")
+    try:
+        con.execute("VACUUM")
+    finally:
+        if fuera_de_wal:
+            # Si esto fallara, el siguiente `conectar()` vuelve a poner WAL (ESQUEMA).
+            con.execute("PRAGMA journal_mode = WAL")
+    con.execute("PRAGMA optimize")
+    escribir_preferencia(con, CLAVE_ULTIMA_COMPACTACION, ahora())
+    con.commit()
+    # Lo que VACUUM ha dejado en el `-wal` pasa a la base y el `-wal` vuelve a cero; si no,
+    # el fichero pequeño estaría al lado de otro tan grande como la base vieja. Lo último,
+    # para que no quede nada detrás.
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return {"antes": antes, "despues": tamano_en_disco(con),
+            "pagina": con.execute("PRAGMA page_size").fetchone()[0]}
 
 
 def leer_preferencia(con, clave: str) -> str | None:
