@@ -507,6 +507,7 @@ class FuentePLACSP:
         # mientras `estado` y el diagnóstico los buscaban en Application Support.
         self.dir_cache = dir_cache or rutas.CACHE
         self._cursor_nuevo: str | None = None
+        self._frescura: str | None = None
 
     @property
     def _url_feed(self) -> str:
@@ -540,6 +541,8 @@ class FuentePLACSP:
 
             if self._cursor_nuevo is None and feed_updated:
                 self._cursor_nuevo = feed_updated
+            if self._frescura is None and feed_updated:
+                self._frescura = feed_updated
 
             yield from licitaciones
 
@@ -663,3 +666,12 @@ class FuentePLACSP:
 
     def cursor_nuevo(self) -> str | None:
         return self._cursor_nuevo
+
+    def frescura(self) -> str | None:
+        """El `<updated>` de la cabeza del feed: cuándo publicó PLACSP por última vez.
+
+        Es lo que habría delatado el parón del feed nacional del 30-nov-2026: cada búsqueda
+        terminaba bien, con las mismas 183 fichas, y nada decía que no había nada nuevo
+        porque la fuente llevaba días sin moverse.
+        """
+        return self._frescura

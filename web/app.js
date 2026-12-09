@@ -360,7 +360,9 @@ function ponerConPlazo(activo) {
 }
 
 function claveAviso(f) {
-  return `${f.fuente}|${f.iniciado_en || ''}`;
+  // El servidor la da hecha: un fallo se recuerda hasta la siguiente ingesta y una fuente
+  // parada hasta que vuelva a publicar (ver `consultas.salud`).
+  return f.clave_aviso || `${f.fuente}|${f.iniciado_en || ''}`;
 }
 
 function leerDescartados() {
@@ -388,6 +390,10 @@ function guardarDescartados(claves, vigentes) {
 
 // Igual que `tarjeta()`: el `innerHTML` solo lleva el andamio, y el texto va por
 // `textContent` porque `error` es el mensaje crudo de una fuente que no controlamos.
+//
+// El motivo ya viene explicado en `aviso` desde el servidor. El error crudo va al
+// `title`, para quien quiera el detalle: empieza por la URL pedida, que en Cataluña mide
+// miles de caracteres, y pintado en línea tapaba el motivo, que va al final.
 function pintarAvisos(fuentes) {
   const conAviso = (fuentes || []).filter((f) => f.aviso);
   const vigentes = new Set(conAviso.map(claveAviso));
@@ -401,9 +407,9 @@ function pintarAvisos(fuentes) {
     const linea = document.createElement('p');
     linea.innerHTML = '<strong></strong><span></span>' +
       '<button class="cerrar" aria-label="Cerrar aviso" title="Cerrar aviso">×</button>';
-    linea.querySelector('strong').textContent = f.fuente;
-    linea.querySelector('span').textContent =
-      `: ${f.aviso}${f.error ? ` — ${f.error.slice(0, 180)}` : ''}`;
+    linea.querySelector('strong').textContent = f.nombre || f.fuente;
+    linea.querySelector('span').textContent = `: ${f.aviso}.`;
+    if (f.error) linea.title = f.error.slice(0, 1000);
     linea.querySelector('.cerrar').addEventListener('click', () => {
       descartados.add(claveAviso(f));
       guardarDescartados(descartados, vigentes);
@@ -489,12 +495,14 @@ async function cargarResumen() {
   // En la barra lateral, en corto: cuántas fuentes van bien. El detalle de cada una, al
   // pasar el ratón, que es donde cabe; los fallos ya los cuenta en rojo `#avisos`.
   const fuentes = d.fuentes || [];
-  const rotas = fuentes.filter((f) => !f.ok && !f.en_curso).length;
+  // Un fallo o una fuente parada; una búsqueda que no trae nada no cuenta.
+  const rotas = fuentes.filter((f) => f.aviso && !f.en_curso).length;
   $('salud').textContent = !fuentes.length ? 'Sin búsquedas todavía'
-    : rotas ? `Fuentes: ${rotas} con error de ${fuentes.length}`
+    : rotas ? `Fuentes: ${rotas} con problemas de ${fuentes.length}`
     : `Fuentes: las ${fuentes.length} al día`;
   $('salud').title = fuentes.map((f) =>
-    `${f.fuente}: ${f.ok ? `${f.vistos.toLocaleString('es-ES')} vistas, ${f.nuevos} nuevas` : 'error'}`
+    `${f.nombre || f.fuente}: ${f.aviso ? f.aviso
+      : `${f.vistos.toLocaleString('es-ES')} vistas, ${f.nuevos} nuevas`}`
   ).join('\n');
   $('cuenta-bandeja').textContent = d.sin_revisar ? d.sin_revisar.toLocaleString('es-ES') : '';
   $('cuenta-siguiendo').textContent =
@@ -2221,7 +2229,7 @@ function textoFallos(r) {
   const fallos = (r.busqueda && r.busqueda.fallos) || [];
   if (!fallos.length) return '';
   const cortadas = fallos.filter((f) => (f.error || '').startsWith('atascada'));
-  const nombres = [...new Set(fallos.map((f) => f.fuente))].join(', ');
+  const nombres = [...new Set(fallos.map((f) => f.nombre || f.fuente))].join(', ');
   return (cortadas.length
     ? `Se ha cortado alguna fuente por llevar demasiado sin avanzar (${nombres}).`
     : `Alguna fuente no ha respondido bien (${nombres}).`) +

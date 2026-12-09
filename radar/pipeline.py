@@ -180,6 +180,7 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
         log_id = db.abrir_ingest(con, fuente.nombre)
         vistos = nuevos = actualizados = 0
         error = None
+        frescura = None
         try:
             if anios:
                 for i, anio in enumerate(anios, 1):
@@ -231,6 +232,10 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
                 nuevo_cursor = fuente.cursor_nuevo()
                 if nuevo_cursor:
                     db.escribir_cursor(con, fuente.nombre, nuevo_cursor)
+                # Lo más reciente que tiene la fuente, sin filtrar por nuestros términos:
+                # con eso `consultas.salud` sabe si la fuente está parada. TED no lo da.
+                medir = getattr(fuente, "frescura", None)
+                frescura = medir() if medir else None
         except Exception as exc:  # noqa: BLE001 - se aísla la fuente a propósito
             error = f"{type(exc).__name__}: {exc}"
             log.error("Fuente %s falló: %s", fuente.nombre, error)
@@ -244,7 +249,8 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
 
         con.commit()
         db.cerrar_ingest(
-            con, log_id, vistos=vistos, nuevos=nuevos, actualizados=actualizados, error=error
+            con, log_id, vistos=vistos, nuevos=nuevos, actualizados=actualizados, error=error,
+            frescura=frescura,
         )
         con.commit()
         resumen[fuente.nombre] = {

@@ -193,7 +193,11 @@ CREATE TABLE IF NOT EXISTS ingest_log (
     nuevos       INTEGER DEFAULT 0,
     actualizados INTEGER DEFAULT 0,
     ok           INTEGER DEFAULT 0,
-    error        TEXT
+    error        TEXT,
+    -- El dato más reciente que tenía la FUENTE (sin filtrar) cuando se le preguntó. Es lo
+    -- que distingue «hoy no hay nada de lo nuestro» de «la fuente está parada». Ver
+    -- `consultas.salud`.
+    frescura     TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_ingest_fuente ON ingest_log (fuente, iniciado_en DESC);
@@ -368,6 +372,10 @@ COLUMNAS_NUEVAS = {
     ],
     "licitaciones_versiones": [
         ("fecha_cambio", "TEXT"),
+    ],
+    # Ver el comentario de la columna en el esquema de `ingest_log`.
+    "ingest_log": [
+        ("frescura", "TEXT"),
     ],
 }
 
@@ -1302,11 +1310,12 @@ def abrir_ingest(con, fuente: str) -> int:
     return cur.lastrowid
 
 
-def cerrar_ingest(con, log_id: int, *, vistos=0, nuevos=0, actualizados=0, error=None) -> None:
+def cerrar_ingest(con, log_id: int, *, vistos=0, nuevos=0, actualizados=0, error=None,
+                  frescura: str | None = None) -> None:
     con.execute(
         """UPDATE ingest_log SET terminado_en = ?, vistos = ?, nuevos = ?,
-                  actualizados = ?, ok = ?, error = ? WHERE id = ?""",
-        (ahora(), vistos, nuevos, actualizados, 0 if error else 1, error, log_id),
+                  actualizados = ?, ok = ?, error = ?, frescura = ? WHERE id = ?""",
+        (ahora(), vistos, nuevos, actualizados, 0 if error else 1, error, frescura, log_id),
     )
 
 

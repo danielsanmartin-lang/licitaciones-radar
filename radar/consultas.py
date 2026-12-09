@@ -1465,7 +1465,8 @@ def _fallos_de_busqueda(con, busqueda: dict) -> list[dict]:
             ORDER BY id""",
         (busqueda["iniciada"], busqueda["terminada"]),
     ).fetchall()
-    return [{"fuente": f["fuente"], "error": (f["error"] or "")[:300]} for f in filas]
+    return [{"fuente": f["fuente"], "nombre": nombre_fuente(f["fuente"]),
+             "error": (f["error"] or "")[:300]} for f in filas]
 
 
 def _ventana(con, periodo: str) -> dict:
@@ -1698,7 +1699,131 @@ def _resumen_de_ventana(con: sqlite3.Connection, v: dict, periodo: str | None, *
     return salida
 
 
+# Cómo se llama cada fuente en pantalla. El nombre técnico («placsp:agregadas») es el que
+# hay que poder buscar en el log; éste es el que lee quien abre la aplicación.
+NOMBRE_FUENTE = {
+    "placsp:licitaciones": "PLACSP",
+    "placsp:agregadas": "PLACSP (comunidades autónomas)",
+    "placsp:consultas_previas": "PLACSP (consultas preliminares)",
+    "ted": "TED (Unión Europea)",
+    "catalunya": "Cataluña",
+}
+
+
+def nombre_fuente(fuente: str) -> str:
+    return NOMBRE_FUENTE.get(fuente, fuente)
+
+
+# Del error crudo de una ingesta a lo que le ha pasado, dicho para quien no lo programó.
+# El orden importa: lo más concreto primero, y el «no se pudo conectar» genérico de
+# `ErrorRed` al final, porque todos los fallos de red llevan esa etiqueta delante.
+_RE_HTTP = re.compile(r"(?:-> HTTP|HTTP Error) (\d{3})")
+_MOTIVOS = (
+    (("nodename nor servname", "name or service not known", "getaddrinfo",
+      "temporary failure in name resolution", "no address associated",
+      "network is unreachable", "no route to host"),
+     "no hay conexión a internet o no se encuentra el servidor"),
+    (("timed out", "timeout"), "el servidor no respondió a tiempo"),
+    (("certificate_verify_failed", "sslerror", "[ssl"),
+     "no se pudo verificar la conexión segura con el servidor"),
+    (("connection refused", "connection reset", "connection aborted",
+      "remotedisconnected", "incompleteread", "broken pipe"),
+     "el servidor cortó la conexión"),
+    (("jsondecodeerror", "parseerror", "badzipfile", "unicodedecodeerror"),
+     "el servidor devolvió datos que no se pueden leer"),
+    (("errorred",), "no se pudo conectar con el servidor"),
+)
+
+
+def explicar_fallo(error: str | None) -> str:
+    """Por qué falló una ingesta, en media frase.
+
+    El error crudo empieza por la URL pedida, y la de Cataluña mide unos 7.000
+    caracteres: la bandeja lo cortaba a los 180 y el motivo, que va al final, no se
+    llegaba a ver nunca. Sin `error` es que la fila se quedó abierta: el proceso murió a
+    mitad de la descarga.
+    """
+    if not error:
+        return "la búsqueda se interrumpió antes de terminar"
+    if error.startswith("atascada"):
+        return "la descarga se quedó parada y se cortó"
+    m = _RE_HTTP.search(error)
+    if m:
+        codigo = int(m.group(1))
+        if codigo == 429:
+            return "el servidor pidió esperar por exceso de peticiones (HTTP 429)"
+        if codigo >= 500:
+            return f"el servidor de la fuente está dando errores (HTTP {codigo})"
+        return f"el servidor rechazó la consulta (HTTP {codigo})"
+    bajo = error.lower()
+    for patrones, motivo in _MOTIVOS:
+        if any(p in bajo for p in patrones):
+            return motivo
+    return "falló la descarga"
+
+
+# Cuántos días puede pasar una fuente sin publicar NADA (sin filtrar por nuestros términos)
+# antes de que eso sea un problema y no un fin de semana. Medido sobre la base real de
+# junio de 2025 a noviembre de 2026: el feed nacional de PLACSP nunca pasó de 2 días sin
+# datos; el de comunidades autónomas y las consultas previas llegaron a 7; Socrata carga
+# Cataluña una vez al día. Una fuente que no está aquí (TED) no se comprueba.
+UMBRAL_DIAS_PARADA = {
+    "placsp:licitaciones": 3,
+    "placsp:agregadas": 8,
+    "placsp:consultas_previas": 10,
+    "catalunya": 4,
+}
+
+_MESES_CORTOS = ("ene", "feb", "mar", "abr", "may", "jun",
+                 "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def _instante(texto: str | None) -> datetime | None:
+    """Un instante ISO de cualquier fuente, con zona: «…+01:00», «…Z» o sin zona (UTC)."""
+    if not texto:
+        return None
+    from datetime import timezone
+    t = texto.strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        valor = datetime.fromisoformat(t)
+    except ValueError:
+        try:
+            valor = datetime.fromisoformat(t[:10])
+        except ValueError:
+            return None
+    return valor if valor.tzinfo else valor.replace(tzinfo=timezone.utc)
+
+
+def _parada(fuente: str, frescura: str | None, comprobado_en: str | None) -> dict | None:
+    """Si la fuente lleva más de su umbral sin publicar nada, cuánto y desde cuándo.
+
+    Se mide contra el momento en que se le preguntó, no contra ahora: si nadie abre la
+    aplicación en una semana, la fuente no tiene la culpa.
+    """
+    umbral = UMBRAL_DIAS_PARADA.get(fuente)
+    ultimo, cuando = _instante(frescura), _instante(comprobado_en)
+    if umbral is None or ultimo is None or cuando is None:
+        return None
+    dias = (cuando - ultimo).total_seconds() / 86400
+    if dias <= umbral:
+        return None
+    return {"desde": f"{ultimo.day} {_MESES_CORTOS[ultimo.month - 1]}", "dias": int(dias)}
+
+
 def salud(con, en_marcha: bool = False) -> list[dict]:
+    # La última medida de frescura de cada fuente. Va aparte de la última ingesta porque
+    # una carga de histórico no la mide, y no por eso la fuente deja de estar parada.
+    frescuras = {
+        f["fuente"]: (f["frescura"], f["terminado_en"])
+        for f in con.execute(
+            """SELECT l.fuente, l.frescura, l.terminado_en
+                 FROM ingest_log l
+                 JOIN (SELECT fuente, MAX(id) AS ult FROM ingest_log
+                        WHERE frescura IS NOT NULL GROUP BY fuente) u
+                   ON u.ult = l.id""")
+    }
     filas = con.execute(
         """SELECT l.fuente, l.iniciado_en, l.terminado_en, l.vistos, l.nuevos,
                   l.actualizados, l.ok, l.error
@@ -1710,23 +1835,43 @@ def salud(con, en_marcha: bool = False) -> list[dict]:
     salida = []
     for f in filas:
         d = dict(f)
-        # Una fuente que no trae nada y una fuente rota se ven igual si no se avisa.
+        d["nombre"] = nombre_fuente(d["fuente"])
+        # Solo se avisa de un fallo: no poder conectar, un error del servidor, una
+        # descarga cortada. Una ingesta que termina bien sin traer nada NO es un
+        # problema: Cataluña y TED filtran por los términos en su servidor y, con un
+        # fin de semana y un festivo por medio, es normal que en la ventana que piden
+        # no haya nada de ciberseguridad. Avisar de eso pintaba en rojo una fuente sana.
         #
-        # Pero mientras la ingesta corre su fila está abierta (`terminado_en` a NULL y
-        # `ok` a 0), y eso es indistinguible de un fallo si solo se mira `ok`. Sin
-        # `en_marcha`, una carga inicial en segundo plano pintaba «la última ingesta
-        # falló» en rojo durante las dos horas que dura.
-        #
-        # Hace falta el dato de fuera, no basta con `terminado_en`: una ingesta cortada
-        # a lo bruto deja la fila abierta para siempre, y ésa sí es un fallo que hay
-        # que contar.
+        # Mientras la ingesta corre su fila está abierta (`terminado_en` a NULL y `ok`
+        # a 0), y eso es indistinguible de un fallo si solo se mira `ok`. Sin
+        # `en_marcha`, una carga inicial en segundo plano salía como fallida durante
+        # las dos horas que dura. Hace falta el dato de fuera, no basta con
+        # `terminado_en`: una ingesta cortada a lo bruto deja la fila abierta para
+        # siempre, y ésa sí es un fallo que hay que contar.
         d["en_curso"] = d["terminado_en"] is None and en_marcha
         d["aviso"] = None
-        if not d["en_curso"]:
-            if not d["ok"]:
-                d["aviso"] = "la última ingesta falló"
-            elif d["vistos"] == 0:
-                d["aviso"] = "la última ingesta no trajo ningún registro"
+        d["problema"] = None
+        # Con qué se recuerda que se cerró el aviso. Un fallo, hasta la siguiente ingesta;
+        # una fuente parada, hasta que vuelva a publicar: si no, reaparecería cada dos horas
+        # diciendo lo mismo.
+        d["clave_aviso"] = f"{d['fuente']}|{d['iniciado_en']}"
+        if not d["en_curso"] and not d["ok"]:
+            d["problema"] = "fallo"
+            d["aviso"] = (explicar_fallo(None) if d["terminado_en"] is None
+                          else "falló la última búsqueda — " + explicar_fallo(d["error"]))
+        elif not d["en_curso"]:
+            # La otra cosa que sí es un problema: que la fuente misma no publique. El feed
+            # nacional de PLACSP se paró el 30-nov-2026 y cada búsqueda terminaba bien, con
+            # las mismas 183 fichas: sin esto, la aplicación decía «las 5 al día».
+            frescura, comprobado = frescuras.get(d["fuente"], (None, None))
+            parada = _parada(d["fuente"], frescura, comprobado)
+            if parada:
+                d["problema"] = "parada"
+                d["clave_aviso"] = f"{d['fuente']}|parada|{frescura}"
+                d["aviso"] = (
+                    f"no publica nada nuevo desde el {parada['desde']} (hace "
+                    f"{parada['dias']} días). Es la fuente la que está parada, no la "
+                    "aplicación: lo que publique se traerá en cuanto vuelva")
         salida.append(d)
     return salida
 
