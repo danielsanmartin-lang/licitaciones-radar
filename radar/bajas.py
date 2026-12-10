@@ -17,16 +17,19 @@ Por expediente, como todo lo demás: de cada uno, el par de la adjudicación má
 (la misma elección que `consultas._por_expediente`), y cuenta en cada temática que tenga
 alguno de sus anuncios.
 
-Una pasada sobre toda la IT (unos 100.000 pares: 2,7 s la primera vez, 0,4 s con la base
-en caché) da a la vez el mercado y todos los organismos, y se guarda hasta que entra algo
-nuevo en la base.
+Una pasada sobre toda la IT (unos 70.000 expedientes: 5 s con el disco en frío, nada más
+abrir la aplicación, y 0,7 s con la base ya leída) da a la vez el mercado y todos los
+organismos, y se guarda hasta que entra algo nuevo en la base. Esa pasada la pagaba la
+primera ficha que se abría, y se notaba. Ahora la hace por detrás `precalentar` (lo lanza
+`radar.py serve`), y mientras se busca o se recalcula la ficha usa la última que hay: unas
+pocas licitaciones nuevas no mueven una mediana de 70.000.
 """
 
 from __future__ import annotations
 
 import threading
 
-from . import categorias
+from . import busqueda, categorias
 from .consultas import _RAW_SI_LOTES, _clasificar_bajas, _mediana_redondeada, _par_de_baja
 
 # Con menos expedientes que esto no se da mediana: con dos, la «mediana» es la media de
@@ -99,13 +102,38 @@ def _calcular(con) -> dict:
     }
 
 
-def _estadisticas(con) -> dict:
-    firma = _firma(con)
+def _calcular_si_falta(con, firma: tuple) -> dict:
     with _CERROJO:
         if firma not in _MEMO:
+            datos = _calcular(con)
             _MEMO.clear()
-            _MEMO[firma] = _calcular(con)
+            _MEMO[firma] = datos
         return _MEMO[firma]
+
+
+def _estadisticas(con) -> dict:
+    """Las de la base tal como está, salvo en dos casos en que vale la última que hay:
+    mientras una búsqueda va metiendo licitaciones (la firma cambia a cada lote, y cada
+    ficha recalcularía) y mientras otro hilo ya está recalculando (esperarlo es justo la
+    espera que se quiere quitar). En los dos, en cuanto acaba se pone al día sola."""
+    firma = _firma(con)
+    vigente = _MEMO.get(firma)
+    if vigente is not None:
+        return vigente
+    anterior = next(iter(_MEMO.values()), None)
+    if anterior is not None and (_CERROJO.locked() or busqueda.en_marcha() is not None):
+        return anterior
+    return _calcular_si_falta(con, firma)
+
+
+def precalentar(con) -> bool:
+    """Calcula ya lo que si no calcularía la próxima ficha. True si ha tenido que
+    calcular; False si ya estaba al día."""
+    firma = _firma(con)
+    if firma in _MEMO:
+        return False
+    _calcular_si_falta(con, firma)
+    return True
 
 
 def _fila(clave: str, del_organismo: dict | None, mercado: dict) -> dict:

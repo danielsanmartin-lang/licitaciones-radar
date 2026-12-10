@@ -377,9 +377,11 @@ def cmd_serve(args) -> int:
     servidor = server.arrancar(args.puerto, args.bd)
     # La búsqueda cada N horas, desde aquí y no desde la página: con la ventana cerrada
     # la página no tiene hora fiable (ver `radar/automatica.py`).
-    from radar import automatica
+    from radar import automatica, precalentar
 
     automatica.iniciar(args.bd or db.BD_POR_DEFECTO, bd=args.bd)
+    # Lo que la primera ficha calcularía delante (las bajas del mercado), por detrás.
+    precalentar.iniciar(args.bd or db.BD_POR_DEFECTO)
     url = f"http://127.0.0.1:{args.puerto}/"
     print(f"Bandeja en {url}   (Ctrl+C para parar)")
     if not args.sin_navegador:
