@@ -121,6 +121,7 @@
 
   --sombra-1: 0 1px 2px rgb(7 14 52 / .06), 0 8px 24px rgb(7 14 52 / .08);
   --sombra-2: 0 2px 6px rgb(7 14 52 / .08), 0 24px 60px rgb(7 14 52 / .18);
+  --borde-luz: transparent;
 
   --ancho-lateral: 232px;
   --ancho-ficha: 420px;
@@ -183,6 +184,7 @@
 
     --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
     --sombra-2: 0 2px 6px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
+    --borde-luz: rgb(255 255 255 / .05);
   }
 }
 
@@ -235,6 +237,7 @@
 
   --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
   --sombra-2: 0 2px 6px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
+  --borde-luz: rgb(255 255 255 / .05);
 }
 
 /* En la app de macOS la barra de título va integrada, como en Zepo Desk: la barra lateral
@@ -405,7 +408,7 @@ html.nativa .lateral-nombre { display: none; }
   font: inherit;
   font-size: var(--txt-md);
   text-align: left;
-  cursor: default;
+  cursor: pointer;
   transition: background var(--transicion), color var(--transicion);
 }
 .tab:hover { background: var(--relleno); color: var(--texto); }
@@ -461,17 +464,42 @@ html.nativa .lateral-nombre { display: none; }
   padding: var(--e-2) var(--e-3) var(--e-3);
   border-top: 1px solid var(--borde);
 }
+.lateral-estado-fila {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--e-2);
+}
 .estado {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--e-2) var(--e-2) 0;
+  padding: var(--e-2) 0 0 var(--e-2);
   font-size: var(--txt-xs);
   color: var(--texto-ter);
   line-height: 1.4;
 }
 .estado span:empty { display: none; }
 #ultima-busqueda { color: var(--texto-sec); }
+.tema-rapido {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: var(--panel);
+  color: var(--texto-sec);
+  font: inherit;
+  font-size: var(--txt-xs);
+  cursor: pointer;
+  transition: background var(--transicion), color var(--transicion), border-color var(--transicion);
+}
+.tema-rapido:hover { background: var(--relleno); color: var(--texto); border-color: var(--borde-fuerte); }
 
 /* --- Contenido -------------------------------------------------------------- */
 
@@ -495,6 +523,18 @@ html.nativa .lateral-nombre { display: none; }
   width: min(1180px, 100%);
   margin: 0 auto;
   padding: max(36px, calc(var(--franja) + 4px)) var(--e-7) var(--e-4);
+  border-bottom: 1px solid transparent;
+  transition: border-color var(--transicion);
+}
+.vista-cabecera.con-scroll { border-bottom-color: var(--borde); }
+.vista-acciones {
+  display: flex;
+  align-items: center;
+  gap: var(--e-2);
+  flex-wrap: wrap;
+  flex: none;
+  margin-left: auto;
+  padding-top: 2px;
 }
 /* «‹» Volver a la pantalla anterior: a la izquierda del icono de la vista, fuera de la
    franja de la barra de título (que es de la ventana, no de la página). */
@@ -512,12 +552,12 @@ html.nativa .lateral-nombre { display: none; }
   background: none;
   color: var(--texto-sec);
   font-size: 18px;
-  cursor: default;
+  cursor: pointer;
   transition: background var(--transicion), color var(--transicion);
 }
 .atras:not(:disabled) { background: var(--relleno); color: var(--texto); }
 .atras:hover:not(:disabled) { background: var(--activo); color: var(--acento-texto); }
-.atras:disabled { opacity: .3; }
+.atras:disabled { opacity: .3; cursor: default; }
 .atras .ico { stroke-width: 2.2; }
 .vista-icono {
   display: inline-flex;
@@ -577,7 +617,7 @@ section > .intro { display: none; }
   font-weight: 500;
   white-space: nowrap;
   text-decoration: none;
-  cursor: default;
+  cursor: pointer;
   transition: background var(--transicion), box-shadow var(--transicion),
               color var(--transicion), transform 80ms ease, filter var(--transicion);
 }
@@ -624,7 +664,7 @@ section > .intro { display: none; }
   color: inherit;
   transition: background var(--transicion), box-shadow var(--transicion);
 }
-button.kpi { cursor: default; }
+button.kpi { cursor: pointer; }
 button.kpi:hover { background: var(--activo); }
 button.kpi.activo { background: var(--acento-tenue); box-shadow: inset 0 0 0 1.5px var(--acento-borde); }
 .kpi .n {
@@ -652,7 +692,7 @@ button.kpi.activo .t { color: var(--acento-texto); }
   font: inherit;
   color: var(--texto);
   text-align: left;
-  cursor: default;
+  cursor: pointer;
   transition: background var(--transicion), box-shadow var(--transicion);
 }
 .ventana:hover { background: var(--activo); }
@@ -674,10 +714,47 @@ button.kpi.activo .t { color: var(--acento-texto); }
 .total-ventana { margin: 0 0 var(--e-3); font-size: var(--txt-base); color: var(--texto-sec); }
 .total-ventana strong { font-size: var(--txt-lg); font-weight: 600; color: var(--texto); }
 
-.filtros-activos { margin: 0 0 var(--e-3); font-size: var(--txt-sm); color: var(--texto-sec); }
+.filtros-activos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 var(--e-3);
+  font-size: var(--txt-sm);
+  color: var(--texto-sec);
+}
+.filtro-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radio-pill);
+  background: var(--acento-tenue);
+  color: var(--acento-texto);
+  font-size: var(--txt-xs);
+  font-weight: 500;
+}
+.filtro-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.filtro-chip-x:hover { background: var(--acento); color: #fff; }
 .filtros-activos .quitar {
-  background: none; border: 0; color: var(--acento-texto); cursor: default;
-  font: inherit; font-size: var(--txt-sm); padding: 0 0 0 var(--e-2); text-decoration: underline;
+  background: none; border: 0; color: var(--acento-texto); cursor: pointer;
+  font: inherit; font-size: var(--txt-sm); padding: 0 0 0 var(--e-1); text-decoration: underline;
 }
 .selector-ambito optgroup { font-weight: 650; }
 
@@ -737,7 +814,7 @@ select {
   background-repeat: no-repeat;
   background-position: right 8px center;
   background-size: 14px;
-  cursor: default;
+  cursor: pointer;
 }
 textarea {
   display: block;
@@ -791,7 +868,7 @@ textarea {
   border-color: var(--acento-borde);
 }
 .quitar-filtros {
-  background: none; border: 0; padding: 0 var(--e-1); cursor: default;
+  background: none; border: 0; padding: 0 var(--e-1); cursor: pointer;
   font: inherit; font-size: var(--txt-sm); color: var(--acento-texto); text-decoration: underline;
 }
 
@@ -879,8 +956,40 @@ textarea {
   animation: girar 0.7s linear infinite;
 }
 @keyframes girar { to { transform: rotate(360deg); } }
+@keyframes pulso-esqueleto {
+  0%, 100% { opacity: .55; }
+  50% { opacity: .95; }
+}
+.esqueleto-lista { display: flex; flex-direction: column; gap: var(--e-2); padding: var(--e-1) 0; }
+.esqueleto-tarjeta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--e-2);
+  padding: var(--e-3) var(--e-4);
+  border-radius: var(--radio-lg);
+  background: var(--relleno);
+  animation: pulso-esqueleto 1.3s ease-in-out infinite;
+}
+.esqueleto-linea { height: 14px; width: 74%; border-radius: 4px; background: var(--borde-fuerte); }
+.esqueleto-linea.esqueleto-corta { height: 11px; width: 42%; }
+.esqueleto-analitica { display: grid; gap: var(--e-3); }
+.esqueleto-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--e-2); }
+.esqueleto-kpi {
+  height: 78px;
+  border-radius: var(--radio-xl);
+  background: var(--relleno);
+  animation: pulso-esqueleto 1.3s ease-in-out infinite;
+}
+.esqueleto-bloque {
+  height: 220px;
+  border-radius: var(--radio-xl);
+  background: var(--relleno);
+  animation: pulso-esqueleto 1.3s ease-in-out infinite;
+}
+.esqueleto-txt { text-align: center; margin-top: var(--e-1); }
 @media (prefers-reduced-motion: reduce) {
   .cargando::before { animation-duration: 2.5s; }
+  .esqueleto-tarjeta, .esqueleto-kpi, .esqueleto-bloque { animation: none; opacity: .75; }
 }
 
 /* --- Temáticas de «Otras licitaciones» ------------------------------------- */
@@ -900,7 +1009,7 @@ textarea {
   font: inherit;
   font-size: var(--txt-md);
   color: var(--texto-sec);
-  cursor: default;
+  cursor: pointer;
   transition: background var(--transicion), color var(--transicion), box-shadow var(--transicion);
 }
 .chip-tema:hover { background: var(--activo); color: var(--texto); }
@@ -995,10 +1104,24 @@ progress:not([value]) { opacity: .7; }
   gap: 2px var(--e-4);
   padding: var(--e-3) var(--e-3) var(--e-3) var(--e-4);
   border-radius: var(--radio-lg);
-  cursor: default;
+  cursor: pointer;
   position: relative;
   transition: background var(--transicion);
 }
+.lista > .tarjeta + .tarjeta::after {
+  content: '';
+  position: absolute;
+  left: var(--e-4);
+  right: var(--e-3);
+  top: -1px;
+  height: 1px;
+  background: var(--borde);
+  pointer-events: none;
+}
+.lista > .tarjeta:hover + .tarjeta::after,
+.lista > .tarjeta.seleccionada + .tarjeta::after,
+.lista > .tarjeta + .tarjeta:hover::after,
+.lista > .tarjeta + .tarjeta.seleccionada::after { opacity: 0; }
 /* Las columnas de la rejilla pueden encoger por debajo de lo que pide su contenido: sin
    esto, una fila de píldoras sin salto ensanchaba la tarjeta más allá de la lista. */
 .tarjeta > * { min-width: 0; }
@@ -1054,6 +1177,13 @@ progress:not([value]) { opacity: .7; }
   flex-wrap: wrap;
   align-items: center;
   margin-top: var(--e-2);
+}
+.tarjeta .meta-sec {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+  font-size: var(--txt-xs);
+  color: var(--texto-ter);
+  line-height: 1.35;
 }
 
 /* --- Prospección (Vencimientos) -------------------------------------------
@@ -1237,7 +1367,7 @@ progress:not([value]) { opacity: .7; }
   font: inherit;
   font-size: var(--txt-sm);
   color: var(--texto);
-  cursor: default;
+  cursor: pointer;
   transition: border-color var(--transicion);
 }
 .favorito:hover { border-color: var(--acento-borde); }
@@ -1251,7 +1381,7 @@ progress:not([value]) { opacity: .7; }
   font-size: 17px;
   line-height: 1;
   color: var(--texto-ter);
-  cursor: default;
+  cursor: pointer;
 }
 .estrella:hover { background: var(--relleno); color: var(--ambar); }
 .estrella.activa, .boton-favorito.activa { color: var(--ambar); }
@@ -1268,10 +1398,10 @@ progress:not([value]) { opacity: .7; }
   font: inherit;
   color: inherit;
   text-align: left;
-  cursor: default;
+  cursor: pointer;
 }
 .enlace-ficha:hover, .enlace-ficha:focus-visible { color: var(--acento-texto); text-decoration: underline; }
-.fila-barra.pulsable { cursor: default; }
+.fila-barra.pulsable { cursor: pointer; }
 .fila-barra.pulsable:hover .etiqueta,
 .fila-barra.pulsable:focus-visible .etiqueta { color: var(--acento-texto); text-decoration: underline; }
 /* Las listas de una ficha (contratos, vencimientos) van dentro de su tarjeta. */
@@ -1308,6 +1438,32 @@ progress:not([value]) { opacity: .7; }
   scrollbar-width: thin;
   animation: entrar-ficha 180ms cubic-bezier(.2, .8, .2, 1);
 }
+.panel-cabecera {
+  position: sticky;
+  top: calc(-1 * max(var(--e-5), calc(var(--franja) + 4px)));
+  z-index: 3;
+  margin: calc(-1 * max(var(--e-5), calc(var(--franja) + 4px))) calc(-1 * var(--e-5)) var(--e-3);
+  padding: max(var(--e-5), calc(var(--franja) + 4px)) var(--e-5) var(--e-2);
+  background: var(--ficha);
+  border-bottom: 1px solid var(--borde);
+}
+.panel-resumen {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: var(--e-2);
+  margin: 0 0 var(--e-3);
+}
+.panel-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--e-2) var(--e-3);
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio-lg);
+}
+.panel-kpi-t { font-size: var(--txt-xs); color: var(--texto-ter); }
+.panel-kpi-v { font-size: var(--txt-md); font-weight: 600; color: var(--texto); font-variant-numeric: tabular-nums; line-height: 1.3; }
 @keyframes entrar-ficha {
   from { transform: translateX(24px); opacity: 0; }
   to { transform: none; opacity: 1; }
@@ -1433,6 +1589,7 @@ progress:not([value]) { opacity: .7; }
   position: absolute;
   top: max(var(--e-3), calc(var(--franja) - 4px));
   right: var(--e-3);
+  z-index: 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1444,8 +1601,14 @@ progress:not([value]) { opacity: .7; }
   color: var(--texto-ter);
   font-size: 22px;
   line-height: 1;
-  cursor: default;
+  cursor: pointer;
   transition: background var(--transicion), color var(--transicion);
+}
+.panel > .cerrar {
+  position: sticky;
+  float: right;
+  top: max(var(--e-3), calc(var(--franja) - 4px));
+  margin: calc(-1 * var(--e-2)) calc(-1 * var(--e-2)) 0 0;
 }
 .cerrar:hover { color: var(--texto); background: var(--relleno); }
 .panel h2 {
@@ -1824,7 +1987,7 @@ progress:not([value]) { opacity: .7; }
   background: var(--panel);
   border: 1px solid var(--borde);
   border-radius: var(--radio-xl);
-  box-shadow: var(--sombra-1);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-1);
 }
 /* En el arranque va dentro de una tarjeta, así que no lleva otra encima. */
 .resumen.compacto { background: var(--relleno); border: 0; box-shadow: none; border-radius: var(--radio-lg); }
@@ -1857,14 +2020,56 @@ progress:not([value]) { opacity: .7; }
  * 1 px, y el color de la serie solo en la marca; las cifras van en color de texto.
  */
 
+.analitica-barra {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--e-3);
+  flex-wrap: wrap;
+  margin: 0 calc(-1 * var(--e-2)) var(--e-3);
+  padding: var(--e-2);
+  background: color-mix(in srgb, var(--fondo) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--borde);
+}
 .analitica-filtros {
   display: flex;
   align-items: center;
-  gap: var(--e-3);
+  gap: var(--e-2);
   flex-wrap: wrap;
-  margin-bottom: var(--e-3);
 }
 .analitica-filtros .ventanas { margin: 0; }
+.analitica-capitulos {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.analitica-cap-btn {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radio-pill);
+  background: var(--relleno);
+  color: var(--texto-sec);
+  font: inherit;
+  font-size: var(--txt-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transicion), color var(--transicion);
+}
+.analitica-cap-btn:hover { background: var(--activo); color: var(--acento-texto); }
+.analitica-capitulo {
+  margin: var(--e-4) 0 0;
+  font: 700 var(--txt-sm)/1.2 var(--letra-titulo);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--texto-ter);
+}
+.analitica-capitulo:first-of-type { margin-top: var(--e-2); }
 
 .analitica { display: grid; gap: var(--e-3); transition: opacity var(--transicion); }
 /* Mientras llega otro rango, lo de antes se queda a la vista y apagado: no salta nada de
@@ -1894,16 +2099,17 @@ progress:not([value]) { opacity: .7; }
   background: var(--panel);
   border: 1px solid var(--borde);
   border-radius: var(--radio-xl);
-  box-shadow: var(--sombra-1);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-1);
   text-align: left;
   font: inherit;
   color: inherit;
-  cursor: default;
-  transition: box-shadow var(--transicion), border-color var(--transicion);
+  cursor: pointer;
+  transition: box-shadow var(--transicion), border-color var(--transicion), transform var(--transicion);
 }
-.cifra-clave:hover { border-color: var(--acento-borde); }
+.cifra-clave:hover { border-color: var(--acento-borde); transform: translateY(-1px); }
 /* Las de las fichas no llevan a ningún sitio: sin el aviso de que se pueden pulsar. */
-.cifra-clave.fija:hover { border-color: var(--borde); }
+.cifra-clave.fija { cursor: default; }
+.cifra-clave.fija:hover { border-color: var(--borde); transform: none; }
 .cifra-clave .t { font-size: var(--txt-xs); color: var(--texto-ter); }
 /* Cifras proporcionales y no tabulares: a este tamaño, con `tabular-nums` un «121» se ve
    desencajado. Las tabulares se quedan para lo que va en columna. */
@@ -1916,7 +2122,7 @@ progress:not([value]) { opacity: .7; }
   background: var(--panel);
   border: 1px solid var(--borde);
   border-radius: var(--radio-xl);
-  box-shadow: var(--sombra-1);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-1);
   scroll-margin-top: var(--e-4);
 }
 /* La tarjeta a la que se acaba de saltar desde una cifra clave: un anillo de acento que se
@@ -1924,12 +2130,25 @@ progress:not([value]) { opacity: .7; }
 .bloque.destacado { animation: destacar 1.4s ease-out; }
 @keyframes destacar {
   0%, 35% { box-shadow: 0 0 0 2px var(--acento-borde), var(--sombra-1); }
-  100% { box-shadow: var(--sombra-1); }
+  100% { box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-1); }
 }
 @media (prefers-reduced-motion: reduce) {
   .bloque.destacado { animation: none; box-shadow: 0 0 0 2px var(--acento-borde), var(--sombra-1); }
 }
 .bloque-cab { margin-bottom: var(--e-3); }
+.bloque-cab-fila { display: flex; align-items: center; justify-content: space-between; gap: var(--e-2); flex-wrap: wrap; }
+.bloque-cab-der { display: flex; align-items: center; gap: var(--e-2); flex-wrap: wrap; }
+.bloque-alcance {
+  padding: 2px 7px;
+  border-radius: var(--radio-pill);
+  background: var(--relleno);
+  color: var(--texto-ter);
+  font-size: var(--txt-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.territorio-cuerpo { margin-top: var(--e-1); }
+.territorio-barras { margin-top: var(--e-2); }
 .bloque h3 { font-size: var(--txt-base); font-weight: 600; }
 .bloque .pregunta { margin-top: 2px; font-size: 11.5px; color: var(--texto-ter); }
 .bloque h4 {
@@ -1963,7 +2182,7 @@ progress:not([value]) { opacity: .7; }
 /* «Cómo se calcula»: la explicación, plegada debajo de la gráfica. */
 .metodo { margin-top: var(--e-3); padding-top: var(--e-2); border-top: 1px solid var(--borde); }
 .metodo summary {
-  cursor: default;
+  cursor: pointer;
   list-style: none;
   font-size: var(--txt-sm);
   color: var(--texto-ter);
@@ -2030,7 +2249,14 @@ progress:not([value]) { opacity: .7; }
   background: var(--serie-1);
   border-radius: 4px 4px 0 0;
   transition: filter var(--transicion);
+  transform-origin: bottom;
+  animation: crecer-col 240ms cubic-bezier(.2, .8, .2, 1);
 }
+.col-barra.mediana {
+  background: var(--acento);
+  box-shadow: 0 0 0 2px var(--acento-tenue);
+}
+@keyframes crecer-col { from { transform: scaleY(.15); opacity: .6; } to { transform: none; opacity: 1; } }
 .col:hover .col-barra, .col:focus-visible .col-barra { filter: brightness(1.12); }
 /* El mes en curso, más claro: sus datos están a medias y no se pueden leer como los demás. */
 .col-barra.parcial { opacity: .4; }
@@ -2045,6 +2271,7 @@ progress:not([value]) { opacity: .7; }
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+.col-valor.mediana { color: var(--acento-texto); }
 /* La segunda serie, por encima: la línea y sus puntos no reciben el ratón, que ya lo
    recoge la columna de debajo. */
 .col-linea { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
@@ -2055,6 +2282,7 @@ progress:not([value]) { opacity: .7; }
   stroke-linejoin: round;
   stroke-linecap: round;
 }
+.col-linea polyline.col-linea-parcial { stroke-dasharray: 4 3; opacity: .85; }
 .col-puntos { pointer-events: none; }
 .col-hueco { position: relative; }
 .col-punto {
@@ -2069,6 +2297,16 @@ progress:not([value]) { opacity: .7; }
   box-shadow: 0 0 0 2px var(--panel);
 }
 .col-punto.parcial { background: var(--panel); box-shadow: inset 0 0 0 2px var(--serie-2), 0 0 0 2px var(--panel); }
+.col-proyeccion {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--serie-2);
+  background: transparent;
+}
 .col-ejes {
   display: grid;
   margin-top: 6px;
@@ -2078,6 +2316,7 @@ progress:not([value]) { opacity: .7; }
   text-align: center;
 }
 .col-ejes span { padding: 0 2px; overflow-wrap: anywhere; }
+.col-ejes span.mediana-eje { color: var(--acento-texto); font-weight: 600; }
 
 /* La leyenda imita a la marca: cuadrado para las columnas, trazo para la línea. */
 .leyenda { display: flex; flex-wrap: wrap; gap: 4px var(--e-4); margin-top: var(--e-3); font-size: var(--txt-sm); color: var(--texto-sec); }
@@ -2170,17 +2409,17 @@ progress:not([value]) { opacity: .7; }
   border: 1px solid transparent;
   text-align: left;
   font-family: inherit;
-  cursor: default;
-  transition: border-color var(--transicion);
+  cursor: pointer;
+  transition: border-color var(--transicion), transform var(--transicion);
 }
 /* El mismo aviso de «se puede pulsar» que las cifras clave de arriba. */
-.cifra-cartera:hover { border-color: var(--acento-borde); }
+.cifra-cartera:hover { border-color: var(--acento-borde); transform: translateY(-1px); }
 .cifra-cartera:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
 .cifra-cartera .pie { display: block; margin-top: 2px; color: var(--texto-ter); }
 .bloque .cifras-fila b { display: block; margin-top: 2px; font: 600 var(--txt-xl)/1.3 var(--letra-titulo); color: var(--texto); }
 .bloque .cifras-fila .ojo b { color: var(--ambar); }
 /* Los tramos y las filas de la leyenda que llevan a la Bandeja. */
-.apilada .pulsable { cursor: default; }
+.apilada .pulsable { cursor: pointer; }
 .apilada-leyenda li.pulsable { border-radius: var(--radio-sm); padding: 1px 4px; margin: -1px -4px; }
 .apilada-leyenda li.pulsable:hover { background: var(--relleno); }
 .apilada-leyenda li.pulsable:focus-visible { outline: 2px solid var(--acento); outline-offset: 1px; }
@@ -2239,7 +2478,7 @@ progress:not([value]) { opacity: .7; }
 .calor-celda.pulsable:focus-visible,
 .apilada-seg.pulsable:focus-visible { outline: 2px solid var(--acento); outline-offset: 1px; }
 .baldosa.pulsable:hover, .calor-celda.pulsable:hover { box-shadow: inset 0 0 0 2px var(--acento); }
-.tabla-escueta tr.pulsable { cursor: default; }
+.tabla-escueta tr.pulsable { cursor: pointer; }
 .tabla-escueta tr.pulsable:hover td:first-child,
 .tabla-escueta tr.pulsable:focus-visible td:first-child { color: var(--acento-texto); text-decoration: underline; }
 .tabla-escueta tr.pulsable:focus-visible { outline: 2px solid var(--acento); outline-offset: -2px; }
@@ -2322,6 +2561,9 @@ progress:not([value]) { opacity: .7; }
   margin-top: var(--e-3);
   font-size: var(--txt-xs);
 }
+.calor.calor-con-total {
+  grid-template-columns: minmax(120px, 2.2fr) repeat(12, minmax(18px, 1fr)) minmax(34px, auto);
+}
 .calor-organo {
   padding-right: var(--e-2);
   overflow: hidden;
@@ -2330,6 +2572,15 @@ progress:not([value]) { opacity: .7; }
   color: var(--texto-sec);
 }
 .calor-mes { text-align: center; color: var(--texto-ter); }
+.calor-mes.calor-actual { color: var(--acento-texto); font-weight: 700; }
+.calor-total-cab { text-align: right; padding-left: var(--e-2); }
+.calor-total {
+  padding-left: var(--e-2);
+  text-align: right;
+  font-weight: 600;
+  color: var(--texto);
+  font-variant-numeric: tabular-nums;
+}
 .calor-celda {
   height: 24px;
   display: flex;
@@ -2338,6 +2589,7 @@ progress:not([value]) { opacity: .7; }
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
 }
+.calor-celda.calor-actual { box-shadow: inset 0 -2px 0 var(--acento); }
 .calor-celda:hover, .calor-celda:focus-visible { filter: brightness(1.12); outline: none; }
 
 /* La cuota: una barra al 100 % por año y la leyenda con la cifra del último. */
@@ -2348,12 +2600,18 @@ progress:not([value]) { opacity: .7; }
 .cuota-leyenda { display: grid; gap: 6px; margin-top: var(--e-3); font-size: var(--txt-sm); }
 .cuota-leyenda li {
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) 4.5em 6em;
+  grid-template-columns: 10px minmax(0, 1fr) auto 4.5em 6em;
   gap: var(--e-2);
   align-items: center;
 }
+.cuota-evolucion { font-size: var(--txt-xs); color: var(--texto-ter); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cuota-leyenda strong { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .variacion { color: var(--texto-sec); font-variant-numeric: tabular-nums; text-align: right; }
+.tabla-perfiles td:first-child { font-weight: 500; }
+.pulsable { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) {
+  .col-barra { animation: none; }
+}
 
 /* La comparación con el año anterior, debajo de la cifra: en color de texto, porque
    «sube» no siempre es bueno (una baja que sube es margen que se pierde). */
@@ -2541,7 +2799,8 @@ mark.resaltado {
   .vista-cabecera { padding-bottom: var(--e-3); }
 
   .lateral, .panel, .panel-fondo, .arranque, .adjudicadas, .carga, .avisos, .vista-icono, .atras,
-  .detalle-barra, .analitica-filtros, .filtros, .kpis, .metodo, .tt,
+  .vista-acciones, .detalle-barra, .analitica-barra, .analitica-filtros, .analitica-capitulos,
+  .segmentos, .tema-rapido, .filtros, .kpis, .metodo, .tt,
   .boton-pri, .boton-sec, .estrella, .mas { display: none !important; }
   .solo-impresion { display: block; }
 
@@ -2552,8 +2811,10 @@ mark.resaltado {
   }
   /* En bloque y no en rejilla: WebKit no respeta `break-inside` en los hijos de una
      rejilla, y las tarjetas se partían entre dos páginas. Una columna, que en A4 es lo que
-     cabe de todas formas. */
+     cabe de todas formas. Las cifras clave sí van en rejilla 3×2 para no comer media página. */
   .analitica, .analitica .pareja { display: block; }
+  .cifras-clave { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--e-2); }
+  .analitica-capitulo { break-after: avoid; page-break-after: avoid; }
   .analitica .pareja > *, .analitica > * { margin-bottom: var(--e-2); }
   .bloque, .cifra-clave, .tarjeta {
     box-shadow: none;

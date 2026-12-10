@@ -39,7 +39,44 @@ function fmtFecha(iso) {
 const RETARDO_CARGANDO = 150;
 const pasadas = new Map();
 
-function empezarCarga(idContenedor, texto = 'Cargando…') {
+function pintarEsqueleto(cont, texto, tipo) {
+  cont.textContent = '';
+  if (tipo === 'lista') {
+    const caja = document.createElement('div');
+    caja.className = 'esqueleto-lista';
+    for (let i = 0; i < 5; i++) {
+      const t = document.createElement('div');
+      t.className = 'esqueleto-tarjeta';
+      t.innerHTML = '<div class="esqueleto-linea"></div>' +
+        '<div class="esqueleto-linea esqueleto-corta"></div>';
+      caja.appendChild(t);
+    }
+    cont.appendChild(caja);
+    return;
+  }
+  if (tipo === 'analitica') {
+    const caja = document.createElement('div');
+    caja.className = 'esqueleto-analitica';
+    caja.innerHTML =
+      '<div class="esqueleto-kpis">' +
+        '<div class="esqueleto-kpi"></div>'.repeat(5) +
+      '</div>' +
+      '<div class="esqueleto-bloque"></div>' +
+      '<div class="esqueleto-bloque"></div>';
+    const p = document.createElement('p');
+    p.className = 'pista esqueleto-txt';
+    p.textContent = texto;
+    caja.appendChild(p);
+    cont.appendChild(caja);
+    return;
+  }
+  const p = document.createElement('p');
+  p.className = 'cargando';
+  p.textContent = texto;
+  cont.appendChild(p);
+}
+
+function empezarCarga(idContenedor, texto = 'Cargando…', { tipo = '' } = {}) {
   const cont = $(idContenedor);
   const pasada = (pasadas.get(idContenedor) || 0) + 1;
   pasadas.set(idContenedor, pasada);
@@ -48,7 +85,7 @@ function empezarCarga(idContenedor, texto = 'Cargando…') {
   cont.setAttribute('aria-busy', 'true');
   const temporizador = setTimeout(() => {
     if (pasadas.get(idContenedor) === pasada) {
-      cont.innerHTML = `<p class="cargando">${texto}</p>`;
+      pintarEsqueleto(cont, texto, tipo);
     }
   }, RETARDO_CARGANDO);
 

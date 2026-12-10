@@ -2,6 +2,31 @@
 
 // --- Los bloques ------------------------------------------------------------------
 
+let vistaTerritorio = { adjudicadas: 'mapa', activas: 'mapa' };
+
+function indiceTramoMediana(tramos, valor) {
+  if (valor === null || valor === undefined || !tramos || !tramos.length) return -1;
+  return tramos.findIndex((t) => (t.hasta === null || valor < t.hasta) && valor >= t.desde);
+}
+
+// El salto es directo y no suave: medido, el desplazamiento suave de `.cuerpo` no avanza
+// en el WebKit de la app y el clic parecía no hacer nada. A cambio, la tarjeta de destino
+// se ilumina un momento, que es lo que dice adónde se ha llegado.
+function irAAncla(ancla, { esBloque = true } = {}) {
+  const destino = $(esBloque ? `bloque-${ancla}` : ancla);
+  if (!destino) return;
+  const cuerpo = $('cuerpo');
+  const barra = $('analitica-barra');
+  const margen = barra ? barra.offsetHeight + 12 : 16;
+  const salto = destino.getBoundingClientRect().top - cuerpo.getBoundingClientRect().top;
+  cuerpo.scrollTop += salto - margen;
+  if (esBloque) {
+    destino.classList.remove('destacado');
+    void destino.offsetWidth;  // para que la animación vuelva a empezar si se repite el clic
+    destino.classList.add('destacado');
+  }
+}
+
 function pintarCalendario(d) {
   const el = bloqueAnalitica('Cuándo sale el trabajo',
     '¿En qué meses tengo que estar preparado y en cuáles no pasa nada?', 'calendario');
@@ -27,17 +52,23 @@ function pintarCalendario(d) {
   const puntos = MESES_CORTOS.map((mes, i) => {
     const mm = String(i + 1).padStart(2, '0');
     const enCurso = d.mes_en_curso && d.mes_en_curso.slice(5, 7) === mm;
+    const valCurso = curso[mm];
+    const puedeProyectar = enCurso && valCurso !== undefined
+      && d.dias_con_datos >= 5 && d.dias_del_mes && d.dias_con_datos < d.dias_del_mes;
+    const proyeccion = puedeProyectar
+      ? Math.round(valCurso * d.dias_del_mes / d.dias_con_datos) : undefined;
     return {
       etiqueta: mes + (enCurso ? '*' : ''),
       titulo: mes + (enCurso ? ' (en curso)' : ''),
-      valor: hayMedia ? (media[mm] || 0) : (curso[mm] || 0),
-      valor2: hayMedia ? curso[mm] : undefined,
+      valor: hayMedia ? (media[mm] || 0) : (valCurso || 0),
+      valor2: hayMedia ? valCurso : undefined,
       parcial: enCurso && !hayMedia,
       parcial2: enCurso && hayMedia,
+      proyeccion,
       alPulsar: total[mm] ? () => irADesglose({
         origen: 'analitica', bloque: 'calendario', clave: mm,
         titulo: 'Cuándo sale el trabajo', elemento: MESES_LARGOS[i] }) : null,
-      pista: hayMedia || total[mm] !== (curso[mm] || 0)
+      pista: hayMedia || total[mm] !== (valCurso || 0)
         ? `${pistaVer(total[mm])}, año a año` : pistaVer(total[mm]),
     };
   });
@@ -61,7 +92,8 @@ function pintarCalendario(d) {
   if (d.mes_en_curso) {
     nota(el, `* ${MESES_CORTOS[Number(d.mes_en_curso.slice(5, 7)) - 1]} está en curso: ` +
              `datos hasta el ${fmtFecha(d.corte)} (${d.dias_con_datos} de ` +
-             `${d.dias_del_mes} días), así que no entra en la media.`);
+             `${d.dias_del_mes} días), así que no entra en la media. El tramo discontinuo ` +
+             'marca el dato parcial y el punto hueco el ritmo estimado a fin de mes.');
   }
   // La tabla de la gráfica, para quien no quiera ir mes a mes con el ratón.
   const datos = metodo(el, 'Ver los datos');
@@ -82,7 +114,8 @@ function pintarImportes(d) {
   el.appendChild(columnasDeTramos(d.tramos, fmtImporteCorto, 'expedientes',
     (i, t) => irADesglose({ origen: 'analitica', bloque: 'importes', clave: i,
                             titulo: 'Tamaño de los contratos',
-                            elemento: tituloTramo(t, fmtImporteCorto) })));
+                            elemento: tituloTramo(t, fmtImporteCorto) }),
+    { medianaIndice: indiceTramoMediana(d.tramos, d.mediana) }));
   if (d.mayores.length) {
     const mayores = crear('div', 'bloque-lista');
     mayores.appendChild(crear('h4', '', 'Los cinco mayores'));
@@ -112,7 +145,8 @@ function pintarBaja(d) {
   el.appendChild(columnasDeTramos(d.tramos, (v) => `${v} %`, 'expedientes',
     (i, t) => irADesglose({ origen: 'analitica', bloque: 'baja', clave: i,
                             titulo: 'Importe al que se cierran',
-                            elemento: tituloTramo(t, (v) => `${v} %`, 'baja ') })));
+                            elemento: tituloTramo(t, (v) => `${v} %`, 'baja ') }),
+    { medianaIndice: indiceTramoMediana(d.tramos, d.mediana) }));
   // Lo excluido se enseña, no se esconde: es casi la mitad de la muestra.
   const m = metodo(el);
   nota(m, `De ${d.con_ambos_importes.toLocaleString('es-ES')} expedientes que publican ` +
@@ -134,7 +168,8 @@ function pintarPlazo(d) {
   el.appendChild(columnasDeTramos(d.tramos, (v) => `${v} d`, 'expedientes',
     (i, t) => irADesglose({ origen: 'analitica', bloque: 'plazo', clave: i,
                             titulo: 'Cuánto tiempo tengo para presentar',
-                            elemento: tituloTramo(t, (v) => `${v} días`) })));
+                            elemento: tituloTramo(t, (v) => `${v} días`) }),
+    { medianaIndice: indiceTramoMediana(d.tramos, d.mediana_dias) }));
   const m = metodo(el);
   nota(m, `Medido sobre ${d.expedientes.toLocaleString('es-ES')} expedientes, con las ` +
           'dos fechas tomadas del mismo anuncio. De ' +
@@ -155,16 +190,91 @@ function pintarCiclo(d) {
   el.appendChild(columnasDeTramos(d.tramos, (v) => `${v} d`, 'expedientes',
     (i, t) => irADesglose({ origen: 'analitica', bloque: 'ciclo', clave: i,
                             titulo: 'Cuándo entra en el forecast',
-                            elemento: tituloTramo(t, (v) => `${v} días`) })));
+                            elemento: tituloTramo(t, (v) => `${v} días`) }),
+    { medianaIndice: indiceTramoMediana(d.tramos, d.mediana_dias) }));
   const m = metodo(el);
   nota(m, `Medido sobre ${d.expedientes.toLocaleString('es-ES')} expedientes que ` +
           'recorrieron los dos hitos con fecha publicada por la fuente.');
   return el;
 }
 
+function pintarDuracion(d) {
+  const el = bloqueAnalitica('Duración y prórrogas',
+    '¿Cuánto duran estos contratos y con qué frecuencia incluyen prórroga?', 'duracion');
+  if (!d || !d.suficiente) {
+    return insuficiente(el, `${(d && d.minimo_expedientes) || 20} expedientes con duración`, 'datos');
+  }
+  const medTxt = Number.isInteger(d.mediana_meses)
+    ? String(d.mediana_meses) : fmtDecimal(d.mediana_meses, 1);
+  titular(el, `${medTxt} meses`,
+          `de duración mediana · la mitad entre ${fmtDecimal(d.p25, 0)} y ${fmtDecimal(d.p75, 0)} · ${d.pct_prorroga} % con prórroga`);
+  el.appendChild(columnasDeTramos(d.tramos, (v) => `${v} m`, 'expedientes',
+    (i, t) => irADesglose({ origen: 'analitica', bloque: 'duracion', clave: i,
+                            titulo: 'Duración y prórrogas',
+                            elemento: tituloTramo(t, (v) => `${v} meses`) }),
+    { medianaIndice: indiceTramoMediana(d.tramos, d.mediana_meses) }));
+  const filas = [
+    ['Contratos con prórroga prevista',
+      `${d.pct_prorroga} % (${fmtEntero(d.con_prorroga)} de ${fmtEntero(d.expedientes)})`, true],
+  ];
+  if (d.mediana_prorroga_meses !== null && d.mediana_prorroga_meses !== undefined) {
+    filas.push(['Prórroga mediana cuando se publica',
+      `${fmtDecimal(d.mediana_prorroga_meses, Number.isInteger(d.mediana_prorroga_meses) ? 0 : 1)} meses`, true]);
+  }
+  tablaEscueta(el, filas);
+  const m = metodo(el);
+  nota(m, `Medido sobre ${fmtEntero(d.con_duracion)} de ${fmtEntero(d.expedientes)} expedientes ` +
+          'con duración publicada.');
+  if (d.excluidos && d.excluidos.length) {
+    tablaEscueta(m, d.excluidos.map((e) => [e.motivo, fmtEntero(e.expedientes), true]));
+  }
+  return el;
+}
+
+function pintarDesiertas(d) {
+  const el = bloqueAnalitica('Sin adjudicar (desiertas o anuladas)',
+    '¿Cuántos expedientes cerrados se quedan sin ganador, y en qué importes?', 'desiertas');
+  if (!d || !d.suficiente) {
+    return insuficiente(el, `${(d && d.minimo_expedientes) || 20} expedientes cerrados`, 'datos');
+  }
+  titular(el, `${fmtDecimal(d.pct_sin_ganador)} %`,
+          `sin adjudicar · ${fmtEntero(d.desiertas)} desiertas/desistidas y ` +
+          `${fmtEntero(d.anuladas)} anuladas de ${fmtEntero(d.cerrados)} cerrados`);
+  const verDesiertas = (clave, elemento) => () => irADesglose({
+    origen: 'analitica', bloque: 'desiertas', clave,
+    titulo: 'Sin adjudicar (desiertas o anuladas)', elemento });
+  el.appendChild(barraApilada([
+    { nombre: 'Resueltas sin adjudicatario', valor: d.desiertas, clase: 'serie-2',
+      pista: pistaVer(d.desiertas),
+      alPulsar: d.desiertas ? verDesiertas('desiertas', 'Resueltas sin adjudicatario') : null },
+    { nombre: 'Anuladas', valor: d.anuladas, clase: 'serie-5',
+      pista: pistaVer(d.anuladas),
+      alPulsar: d.anuladas ? verDesiertas('anuladas', 'Anuladas') : null },
+    { nombre: 'Adjudicadas o formalizadas', valor: d.adjudicadas, clase: 'serie-gris' },
+  ]));
+  const tramosCon = (d.por_tramo_importe || []).filter((t) => t.cerrados > 0);
+  if (tramosCon.length) {
+    const lista = crear('div', 'bloque-lista');
+    lista.appendChild(crear('h4', '', 'Tasa sin ganador por importe'));
+    tablaEscueta(lista, d.por_tramo_importe.map((t, i) => [
+      tituloTramo(t, fmtImporteCorto),
+      t.cerrados ? `${fmtDecimal(t.pct)} % (${fmtEntero(t.sin_ganador)}/${fmtEntero(t.cerrados)})` : '—',
+      true,
+      t.sin_ganador ? verDesiertas(`tramo:${i}`, `Sin adjudicar · ${tituloTramo(t, fmtImporteCorto)}`) : null,
+    ]));
+    el.appendChild(lista);
+  }
+  const m = metodo(el);
+  nota(m, 'En PLACSP el estado «resuelta» incluye tanto formalizaciones como desiertas o ' +
+          'desistimientos: se cuentan como sin adjudicar las anuladas y las resueltas que ' +
+          'no publican adjudicatario en ningún anuncio.');
+  return el;
+}
+
 function pintarRenovaciones(d, mercado) {
   const el = bloqueAnalitica('A quién llamo antes del pliego',
-    '¿Quién tiene un contrato acabándose antes de que salga el pliego nuevo?', 'renovaciones');
+    '¿Quién tiene un contrato acabándose antes de que salga el pliego nuevo?', 'renovaciones',
+    { alcance: 'Siempre a hoy' });
   titular(el, d.expedientes.toLocaleString('es-ES'),
           `contratos vencen en ${d.meses} meses · ${d.con_incumbente} con incumbente identificado`);
   if (d.por_mes) {
@@ -177,7 +287,11 @@ function pintarRenovaciones(d, mercado) {
   // mercado llevaría a una lista que no cuadra con esta cifra.
   if (!mercado) {
     const enlace = crear('button', 'boton-sec', 'Ver la lista en Vencimientos');
-    enlace.addEventListener('click', () => mostrarVista('vencimientos'));
+    enlace.addEventListener('click', () => {
+      perfilVencimiento = ambitoAnalitica.startsWith('perfil:') ? ambitoAnalitica.slice(7) : '';
+      if ($('vencimientos-perfil')) $('vencimientos-perfil').value = perfilVencimiento;
+      mostrarVista('vencimientos');
+    });
     el.appendChild(enlace);
   }
   nota(el, 'Siempre a fecha de hoy: el rango de arriba no le afecta.' +
@@ -225,91 +339,123 @@ function verComunidad(bloque, titulo, ccaa) {
                 periodo: bloque === 'comunidades-activas' ? 'a fecha de hoy' : undefined });
 }
 
-// Los dos repartos territoriales comparten pintado porque son el mismo gráfico con dos
-// preguntas distintas: dónde se ha repartido lo ya cerrado y dónde queda dinero en juego.
-function pintarComunidades(d, titulo, pregunta, ancla) {
-  const el = bloqueAnalitica(titulo, pregunta, ancla);
-  el.classList.add('etiquetas-anchas');
-  if (!d.comunidades.length) {
-    nota(el, 'No hay ningún expediente con comunidad e importe en este periodo.');
-    return el;
-  }
-  const tope = Math.max(1, ...d.comunidades.map((c) => c.importe));
-  for (const c of d.comunidades) {
-    el.appendChild(filaBarra(c.ccaa, 100 * c.importe / tope,
-                             `${fmtImporteCorto(c.importe)} · ${c.expedientes}`,
-                             { pista: pistaVer(c.expedientes),
-                               alPulsar: () => verComunidad(ancla, titulo, c.ccaa) }));
+// Unifica mapa, barras por importe y barras por número en una sola tarjeta con selector.
+function pintarTerritorio(d, { titulo, pregunta, ancla, bloque, claveEstado, alcance = '' }) {
+  const seg = crear('div', 'segmentos');
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'Modo de visualización');
+  const cuerpo = crear('div', 'territorio-cuerpo');
+  const modos = [
+    ['mapa', 'Mapa'],
+    ['importe', 'Importe'],
+    ['recuento', 'Expedientes'],
+  ];
+
+  const pintarModo = (modo) => {
+    vistaTerritorio[claveEstado] = modo;
+    for (const b of seg.querySelectorAll('button')) {
+      const activo = b.dataset.modo === modo;
+      b.classList.toggle('activo', activo);
+      b.setAttribute('aria-pressed', activo ? 'true' : 'false');
+    }
+    cuerpo.textContent = '';
+
+    if (modo === 'recuento') {
+      if (!d.recuento.length) {
+        nota(cuerpo, 'No hay ningún expediente con comunidad en este periodo.');
+        return;
+      }
+      const tope = Math.max(1, ...d.recuento.map((c) => c.expedientes));
+      const caja = crear('div', 'territorio-barras etiquetas-anchas');
+      for (const c of d.recuento) {
+        caja.appendChild(filaBarra(c.ccaa, 100 * c.expedientes / tope,
+                                  c.expedientes.toLocaleString('es-ES'),
+                                  { pista: pistaVer(c.expedientes),
+                                    alPulsar: () => verComunidad(bloque, titulo, c.ccaa) }));
+      }
+      cuerpo.appendChild(caja);
+      const m = metodo(cuerpo);
+      if (d.excluidos.length) {
+        const n = d.excluidos.length;
+        const aparta = n === 1
+          ? 'incluido el contrato que las vistas de importe apartan'
+          : `incluidos los ${n} contratos que las vistas de importe apartan`;
+        nota(m, `Aquí cuentan los ${d.expedientes_contados.toLocaleString('es-ES')} ` +
+                `expedientes con comunidad, ${aparta} de su escala.`);
+      }
+      nota(m, d.sin_comunidad
+        ? `${d.sin_comunidad.toLocaleString('es-ES')} expedientes no traen comunidad —TED no ` +
+          'publica región— y no entran en el reparto.'
+        : 'Todos los expedientes del periodo traen comunidad.');
+      return;
+    }
+
+    if (!d.comunidades.length) {
+      nota(cuerpo, 'No hay ningún expediente con comunidad e importe en este periodo.');
+      return;
+    }
+
+    if (modo === 'mapa') {
+      const valores = {};
+      for (const c of d.comunidades) {
+        valores[c.ccaa] = {
+          valor: c.importe, n: c.expedientes,
+          detalle: `${fmtEntero(c.expedientes)} ${c.expedientes === 1 ? 'expediente' : 'expedientes'}`,
+        };
+      }
+      cuerpo.appendChild(mapaBaldosas(valores, {
+        formato: fmtImporteCorto,
+        alPulsar: (ccaa) => verComunidad(bloque, titulo, ccaa),
+      }));
+    } else {
+      const tope = Math.max(1, ...d.comunidades.map((c) => c.importe));
+      const caja = crear('div', 'territorio-barras etiquetas-anchas');
+      for (const c of d.comunidades) {
+        caja.appendChild(filaBarra(c.ccaa, 100 * c.importe / tope,
+                                  `${fmtImporteCorto(c.importe)} · ${c.expedientes}`,
+                                  { pista: pistaVer(c.expedientes),
+                                    alPulsar: () => verComunidad(bloque, titulo, c.ccaa) }));
+      }
+      cuerpo.appendChild(caja);
+    }
+
+    const m = metodo(cuerpo);
+    if (d.excluidos.length) {
+      const n = d.excluidos.length;
+      const uno = n === 1;
+      const pct = Math.round(100 * d.importe_excluido / d.importe_con_excluidos);
+      nota(cuerpo, `Fuera de la escala, ${uno ? 'un contrato' : `${n} contratos`} de más de ` +
+                   `${fmtImporteCorto(d.importe_maximo)}: con ${uno ? 'él' : 'ellos'} el total es ` +
+                   `${fmtImporteCorto(d.importe_con_excluidos)}, y el ${pct} % del dinero ` +
+                   `está ${uno ? 'en ese contrato' : `en esos ${n}`}.`);
+      tablaEscueta(m, d.excluidos.map((e) => [
+        `${e.ccaa} · ${(e.objeto || '(sin objeto)').slice(0, 55)} — su comunidad suma en ` +
+        `realidad ${fmtImporteCorto(e.total_de_su_comunidad)}`,
+        fmtImporteCorto(e.importe), true, e.id ? () => abrirPanel(e.id) : null,
+      ]));
+      nota(m, `Se ${uno ? 'aparta' : 'apartan'} de la escala porque son continentes ` +
+              `(sistemas dinámicos o acuerdos marco). Sin ellos la suma es ${fmtImporteCorto(d.importe_en_barras)}.`);
+    } else {
+      nota(m, `Total repartido: ${fmtImporteCorto(d.importe_con_excluidos)}. Ningún ` +
+              `contrato pasa de ${fmtImporteCorto(d.importe_maximo)}.`);
+    }
+    if (d.sin_comunidad) {
+      nota(m, `${d.sin_comunidad.toLocaleString('es-ES')} expedientes no traen comunidad ` +
+              '—TED no publica región— y no entran en el reparto.');
+    }
+  };
+
+  for (const [clave, texto] of modos) {
+    const b = crear('button', '', texto);
+    b.type = 'button';
+    b.dataset.modo = clave;
+    b.addEventListener('click', () => pintarModo(clave));
+    seg.appendChild(b);
   }
 
-  // Cuánto se ha quedado fuera de la escala, a la vista y en una línea: en lo que está vivo
-  // son el 96 % del dinero, y callarlo dejaría un gráfico que dice que el mercado está
-  // repartido cuando son cuatro plataformas de compra.
-  const m = metodo(el);
-  if (d.excluidos.length) {
-    const n = d.excluidos.length;
-    const uno = n === 1;
-    const pct = Math.round(100 * d.importe_excluido / d.importe_con_excluidos);
-    nota(el, `Fuera de la escala, ${uno ? 'un contrato' : `${n} contratos`} de más de ` +
-             `${fmtImporteCorto(d.importe_maximo)}: con ${uno ? 'él' : 'ellos'} el total es ` +
-             `${fmtImporteCorto(d.importe_con_excluidos)}, y el ${pct} % del dinero ` +
-             `está ${uno ? 'en ese contrato' : `en esos ${n}`}.`);
-    tablaEscueta(m, d.excluidos.map((e) => [
-      `${e.ccaa} · ${(e.objeto || '(sin objeto)').slice(0, 55)} — su comunidad suma en ` +
-      `realidad ${fmtImporteCorto(e.total_de_su_comunidad)}`,
-      fmtImporteCorto(e.importe), true, e.id ? () => abrirPanel(e.id) : null,
-    ]));
-    nota(m, `Se ${uno ? 'aparta' : 'apartan'} de las barras porque no son contratos sino ` +
-            'continentes —sistemas dinámicos y acuerdos marco de los que se gana un lote—: ' +
-            'en la misma escala, el resto de comunidades pintaría una raya de un píxel. ' +
-            `Las barras suman ${fmtImporteCorto(d.importe_en_barras)}.`);
-  } else {
-    nota(m, `Total repartido: ${fmtImporteCorto(d.importe_con_excluidos)}. Ningún ` +
-            `contrato pasa de ${fmtImporteCorto(d.importe_maximo)}, así que no se ha ` +
-            'dejado nada fuera de la escala.');
-  }
-  nota(m, 'Cada barra es el importe y, detrás, el número de expedientes. De cada ' +
-          'expediente se toma su mayor importe publicado, no la suma de sus lotes.' +
-          (d.sin_comunidad
-            ? ` ${d.sin_comunidad.toLocaleString('es-ES')} expedientes no traen comunidad ` +
-              '—TED no publica región— y no entran en el reparto.'
-            : ''));
-  return el;
-}
-
-// El hermano por número. Va aparte y no como una opción de `pintarComunidades` porque
-// no comparte casi nada: no hay umbral, no hay tabla de apartados y el pie dice otra cosa.
-function pintarComunidadesRecuento(d, titulo, pregunta, ancla, bloque) {
-  const el = bloqueAnalitica(titulo, pregunta, ancla);
-  el.classList.add('etiquetas-anchas');
-  if (!d.recuento.length) {
-    nota(el, 'No hay ningún expediente con comunidad en este periodo.');
-    return el;
-  }
-  const tope = Math.max(1, ...d.recuento.map((c) => c.expedientes));
-  for (const c of d.recuento) {
-    el.appendChild(filaBarra(c.ccaa, 100 * c.expedientes / tope,
-                             c.expedientes.toLocaleString('es-ES'),
-                             { pista: pistaVer(c.expedientes),
-                               alPulsar: () => verComunidad(bloque, titulo, c.ccaa) }));
-  }
-  // Dos tarjetas contiguas con cifras distintas para la misma comunidad parecen un
-  // fallo, así que se dice por qué no lo son.
-  const m = metodo(el);
-  if (d.excluidos.length) {
-    const n = d.excluidos.length;
-    const aparta = n === 1
-      ? 'incluido el contrato que el gráfico de importe aparta'
-      : `incluidos los ${n} contratos que el gráfico de importe aparta`;
-    nota(m, `Aquí cuentan los ${d.expedientes_contados.toLocaleString('es-ES')} ` +
-            `expedientes con comunidad, ${aparta} de su escala: un recuento no lo ` +
-            'desequilibra un contrato grande, y dejarlo fuera escondería licitaciones ' +
-            'a las que sí se puede ir.');
-  }
-  nota(m, d.sin_comunidad
-    ? `${d.sin_comunidad.toLocaleString('es-ES')} expedientes no traen comunidad —TED no ` +
-      'publica región— y no entran en el reparto.'
-    : 'Todos los expedientes del periodo traen comunidad.');
+  const el = bloqueAnalitica(titulo, pregunta, ancla, { alcance, controles: seg });
+  el.appendChild(cuerpo);
+  pintarModo(vistaTerritorio[claveEstado] || 'mapa');
   return el;
 }
 
@@ -360,31 +506,6 @@ function pintarOrganos(d, mercado) {
   return el;
 }
 
-// El dinero por comunidad en un mapa. Los mismos datos que las barras de al lado, sin los
-// contratos de más de 50 M€, que no caben en ninguna escala (van contados al pie).
-function pintarMapa(d, titulo, pregunta, ancla, bloque) {
-  const el = bloqueAnalitica(titulo, pregunta, ancla);
-  if (!d.comunidades.length) {
-    nota(el, 'Nada con comunidad publicada en este periodo.');
-    return el;
-  }
-  const valores = {};
-  for (const c of d.comunidades) {
-    valores[c.ccaa] = { valor: c.importe, n: c.expedientes,
-                        detalle: `${fmtEntero(c.expedientes)} ${c.expedientes === 1 ? 'expediente' : 'expedientes'}` };
-  }
-  el.appendChild(mapaBaldosas(valores, { formato: fmtImporteCorto,
-    alPulsar: (ccaa) => verComunidad(bloque, titulo, ccaa) }));
-  const pie = [];
-  if (d.excluidos.length) {
-    pie.push(`Fuera del mapa, ${fmtEntero(d.excluidos.length)} ${d.excluidos.length === 1
-      ? 'contrato' : 'contratos'} de más de ${fmtImporteCorto(d.importe_maximo)}.`);
-  }
-  if (d.sin_comunidad) pie.push(`${fmtEntero(d.sin_comunidad)} sin comunidad (TED no la publica).`);
-  if (pie.length) nota(el, pie.join(' '));
-  return el;
-}
-
 function pintarEstacionalidad(d) {
   const el = bloqueAnalitica('Cuándo publica cada uno',
     '¿En qué meses saca sus expedientes cada uno de los que más compran?', 'estacionalidad');
@@ -394,12 +515,12 @@ function pintarEstacionalidad(d) {
   }
   el.appendChild(mapaCalor(d.organos, d.maximo, ambitoAnalitica, (organo, i) => irADesglose({
     origen: 'analitica', bloque: 'estacionalidad', clave: String(i + 1).padStart(2, '0'),
-    nombre: organo, titulo: `Cuándo publica · ${organo}`, elemento: MESES_LARGOS[i] })));
+    nombre: organo, titulo: `Cuándo publica · ${organo}`, elemento: MESES_LARGOS[i] }),
+    { mesActual: new Date().getMonth() }));
   const m = metodo(el);
   nota(m, `Los ${d.organos.length} órganos con más expedientes de ${fmtEntero(d.distintos)}, ` +
           'por el mes de la primera publicación de cada expediente, sumando los años del ' +
-          'periodo de arriba. Pulsa un órgano para ver su ficha, o una celda para ver ' +
-          'sus expedientes de ese mes, año a año.');
+          'periodo de arriba. La columna resaltada es el mes actual. Pulsa un órgano o una celda.');
   return el;
 }
 
@@ -415,8 +536,15 @@ function textoVariacion(v, anio) {
 
 function pintarCuota(d) {
   const el = bloqueAnalitica('Cuota de mercado',
-    '¿Quién se lleva más expedientes cada año, y quién crece y quién se cae?', 'cuota');
+    '¿Quién se lleva más expedientes cada año, y quién crece y quién se cae?', 'cuota',
+    { alcance: `Desde ${d.siempre_desde}` });
   if (!d.suficiente) return insuficiente(el, d.minimo_expedientes, 'adjudicación');
+  if (d.concentracion_top5 !== null && d.concentracion_top5 !== undefined) {
+    const tipoM = d.concentracion_top5 >= 60 ? 'muy concentrado'
+      : d.concentracion_top5 >= 35 ? 'moderadamente concentrado' : 'fragmentado';
+    titular(el, `${fmtDecimal(d.concentracion_top5)} %`,
+            `concentran las 5 primeras en ${d.anio_concentracion} · mercado ${tipoM}`);
+  }
   const fig = crear('div', 'cuota');
   d.anios.forEach((anio, i) => {
     const fila = crear('div', 'cuota-fila');
@@ -452,6 +580,10 @@ function pintarCuota(d) {
   // los cinco colores no llegan a 3:1 sobre el blanco y no pueden ser lo único que la dé.
   const ultimo = d.anios.length - 1;
   const anterior = d.anios[ultimo - 1];
+  const serieTxt = (porAnio) => porAnio
+    .filter((a) => a.cuota !== null && a.cuota !== undefined)
+    .map((a) => `${a.anio.slice(2)}: ${fmtDecimal(a.cuota, 0)}%`)
+    .join(' → ');
   const lista = crear('ul', 'cuota-leyenda');
   d.empresas.forEach((e, k) => {
     const li = crear('li');
@@ -459,6 +591,7 @@ function pintarCuota(d) {
     const nombre = crear('span', 'apilada-nombre');
     nombre.appendChild(enlaceFicha(e.empresa, 'competidor', e.empresa, ambitoAnalitica));
     li.appendChild(nombre);
+    li.appendChild(crear('span', 'cuota-evolucion', serieTxt(e.por_anio)));
     li.appendChild(crear('strong', '', `${fmtDecimal(e.por_anio[ultimo].cuota)} %`));
     li.appendChild(crear('span', 'variacion', textoVariacion(e.variacion, anterior)));
     lista.appendChild(li);
@@ -467,6 +600,7 @@ function pintarCuota(d) {
   li.appendChild(crear('span', 'muestra rect serie-gris'));
   li.appendChild(crear('span', 'apilada-nombre',
     `Otras ${fmtEntero(d.empresas_distintas - d.empresas.length)} empresas`));
+  li.appendChild(crear('span', 'cuota-evolucion', serieTxt(d.otros)));
   li.appendChild(crear('strong', '', `${fmtDecimal(d.otros[ultimo].cuota)} %`));
   li.appendChild(crear('span', 'variacion', ''));
   lista.appendChild(li);
@@ -510,23 +644,17 @@ function pintarIncumbentes(d) {
              `con la misma empresa; hacen falta ${d.minimo} para dar un porcentaje.`);
   }
   if (d.incumbentes.length) {
-    el.appendChild(crear('h4', '', 'Los incumbentes, y cuántas renovaciones retuvieron'));
-    const tope = Math.max(1, ...d.incumbentes.map((x) => x.contratos));
+    el.appendChild(crear('h4', '', 'Los incumbentes, y qué porcentaje de renovaciones retuvieron'));
     for (const x of d.incumbentes) {
-      el.appendChild(filaBarra(x.empresa, 100 * x.retenidos / tope,
-        `${fmtEntero(x.retenidos)} de ${fmtEntero(x.contratos)}`,
-        { apilada: true,
-          alPulsar: () => abrirFicha('competidor', x.empresa, ambitoAnalitica) }));
+      el.appendChild(filaBarraProporcion(x.empresa, x.retenidos, x.contratos,
+        { alPulsar: () => abrirFicha('competidor', x.empresa, ambitoAnalitica) }));
     }
   }
   if (d.organos_que_cambian.length) {
-    el.appendChild(crear('h4', '', 'Los organismos que más cambian'));
-    const tope = Math.max(1, ...d.organos_que_cambian.map((x) => x.renovaciones));
+    el.appendChild(crear('h4', '', 'Los organismos que más cambian de proveedor'));
     for (const x of d.organos_que_cambian) {
-      el.appendChild(filaBarra(x.organo, 100 * x.cambios / tope,
-        `${fmtEntero(x.cambios)} de ${fmtEntero(x.renovaciones)}`,
-        { apilada: true,
-          alPulsar: () => abrirFicha('organismo', x.organo, ambitoAnalitica) }));
+      el.appendChild(filaBarraProporcion(x.organo, x.cambios, x.renovaciones,
+        { alPulsar: () => abrirFicha('organismo', x.organo, ambitoAnalitica) }));
     }
   }
   if (d.en_marcha) {
@@ -541,7 +669,7 @@ function pintarIncumbentes(d) {
 function pintarConsultas(d) {
   const el = bloqueAnalitica('De consulta previa a pliego',
     '¿Cuánto margen da una consulta preliminar de mercado antes de que salga la licitación?',
-    'consultas');
+    'consultas', { alcance: 'Todo el mercado' });
   if (d.preparando) {
     nota(el, 'Se está preparando: hace falta un índice nuevo en la base, que se crea en la ' +
              'próxima búsqueda. En cuanto termine, aquí estará.');
@@ -634,7 +762,7 @@ const MOMENTOS = {
 // porque si no el número de la lista no sería el que se acaba de pulsar, y el perfil es
 // el del ámbito de la Analítica. `solo_casan` deja fuera lo que sigues y ya no casa, que
 // el bloque tampoco cuenta.
-function irDesdeCartera(etiqueta, params, { vivas = false, orden = null } = {}) {
+function irDesdeCartera(etiqueta, params, { vivas = false, orden = null, estado = '' } = {}) {
   kpiActivo = null;
   cierranEnDias = '';
   sinVencidas = '';
@@ -642,7 +770,7 @@ function irDesdeCartera(etiqueta, params, { vivas = false, orden = null } = {}) 
   $('tab-novedades').classList.remove('activo');
   ponerConPlazo(false);
   $('q').value = '';
-  $('estado').value = '';
+  $('estado').value = estado;
   $('ccaa').value = '';
   $('importe_min').value = '';
   ponerMasFiltros();
@@ -658,7 +786,7 @@ function irDesdeCartera(etiqueta, params, { vivas = false, orden = null } = {}) 
 
 function pintarCartera(d) {
   const el = bloqueAnalitica('Qué tengo de verdad hoy',
-    '¿Esto es un pipeline o un archivo histórico?', 'cartera');
+    '¿Esto es un pipeline o un archivo histórico?', 'cartera', { alcance: 'Siempre a hoy' });
   const fila = crear('div', 'cifras-fila');
   const corte = fmtDecimal(d.puntuacion_lista_corta);
   // En el orden en que se trabaja: lo que se puede presentar hoy, primero. Los nombres
@@ -727,14 +855,34 @@ function pintarCompetencia(d) {
   if (!d || !d.suficiente) return insuficiente(el, (d && d.minimo) || 10, 'adjudicación con nº de ofertas');
   titular(el, `${fmtDecimal(d.mediana)} ofertas`,
     `de mediana · la mitad entre ${fmtDecimal(d.p25)} y ${fmtDecimal(d.p75)} · ${d.pct_oferta_unica} % con oferta única`);
-  el.appendChild(columnas(d.tramos.map((t) => ({
+  el.appendChild(columnas(d.tramos.map((t, i) => ({
     etiqueta: t.etiqueta, valor: t.expedientes,
-  })), { serie: 'expedientes', etiquetarTodo: true }));
+    alPulsar: t.expedientes ? () => irADesglose({
+      origen: 'analitica', bloque: 'competencia', clave: i,
+      titulo: '¿Cuántos compiten?', elemento: t.etiqueta }) : null,
+    pista: pistaVer(t.expedientes),
+  })), { serie: 'expedientes', etiquetarTodo: true, mostrarPct: true }));
+
+  if (d.criterios_mezcla && d.criterios_mezcla.suficiente) {
+    const cm = d.criterios_mezcla;
+    el.appendChild(crear('h4', '', `Reparto típico de criterios (${fmtEntero(cm.expedientes)} pliegos)`));
+    el.appendChild(barraApilada([
+      { nombre: 'Precio', valor: Math.round(cm.precio * 10), clase: 'serie-2' },
+      { nombre: 'Técnico automático', valor: Math.round(cm.tecnico_auto * 10), clase: 'serie-1' },
+      { nombre: 'Juicio de valor', valor: Math.round(cm.subjetivo * 10), clase: 'serie-3' },
+    ].filter((x) => x.valor > 0)));
+  }
+
   const filas = [];
   if (d.comparables_precio > 0) {
     const pctTec = Math.round(100 * d.gana_tecnica / d.comparables_precio);
     filas.push(['Gana calidad técnica (no el más barato)',
       `${pctTec} % (${fmtEntero(d.gana_tecnica)} de ${fmtEntero(d.comparables_precio)})`, true]);
+  }
+  if (d.tecnica_por_peso && d.tecnica_por_peso.suficiente) {
+    const tp = d.tecnica_por_peso;
+    filas.push(['Gana técnica si precio < 60 % vs. ≥ 60 %',
+      `${tp.precio_bajo.pct} % frente a ${tp.precio_alto.pct} %`, true]);
   }
   if (d.pyme_sabidas > 0) {
     const pctPyme = Math.round(100 * d.pyme_ganadas / d.pyme_sabidas);
@@ -745,7 +893,22 @@ function pintarCompetencia(d) {
     filas.push(['Peso mediano del precio en pliegos',
       `${fmtDecimal(d.peso_precio_mediano)} % (${fmtEntero(d.solo_precio)} de ${fmtEntero(d.criterios_sabidos)} son 100 % precio)`, true]);
   }
+  if (d.dispersion && d.dispersion.suficiente) {
+    filas.push(['Brecha entre oferta más alta y más baja',
+      `${fmtDecimal(d.dispersion.mediana)} % (mitad entre ${fmtDecimal(d.dispersion.p25)} y ${fmtDecimal(d.dispersion.p75)} %)`, true]);
+  }
   if (filas.length) tablaEscueta(el, filas);
+
+  const bajasValidas = (d.baja_por_ofertas || []).filter((b) => b.baja_mediana !== null);
+  if (bajasValidas.length >= 2) {
+    const sub = crear('div', 'bloque-lista');
+    sub.appendChild(crear('h4', '', 'Baja mediana según nº de ofertas'));
+    tablaEscueta(sub, bajasValidas.map((b) => [
+      b.etiqueta, `${fmtDecimal(b.baja_mediana)} % (${fmtEntero(b.comparables)} adj.)`, true,
+    ]));
+    el.appendChild(sub);
+  }
+
   const m = metodo(el);
   nota(m, `Sobre ${fmtEntero(d.expedientes)} expedientes de PLACSP que publican el número de ofertas ` +
           'recibidas. Se compara la oferta ganadora contra la oferta más baja recibida cuando hubo ' +
@@ -765,7 +928,11 @@ function pintarNivelesAdmin(d) {
   for (const x of d.niveles) {
     const pct = Math.round(100 * x.expedientes / d.con_nivel);
     el.appendChild(filaBarra(x.nivel, 100 * x.expedientes / tope,
-      `${fmtEntero(x.expedientes)} (${pct} %)`, { apilada: true }));
+      `${fmtEntero(x.expedientes)} (${pct} %)`,
+      { apilada: true, pista: pistaVer(x.expedientes),
+        alPulsar: () => irADesglose({
+          origen: 'analitica', bloque: 'niveles-admin', clave: x.nivel,
+          titulo: '¿Qué administración compra?', elemento: x.nivel }) }));
   }
   const m = metodo(el);
   nota(m, `${fmtEntero(d.con_nivel)} expedientes clasificados según el tipo de poder adjudicador ` +
@@ -774,21 +941,88 @@ function pintarNivelesAdmin(d) {
   return el;
 }
 
+const ETIQUETAS_ACTIVIDAD = {
+  presentada: { nombre: 'Presentadas', clase: 'serie-3' },
+  siguiendo: { nombre: 'En seguimiento', clase: 'serie-1' },
+  vista: { nombre: 'Vistas', clase: 'serie-4' },
+  nuevo: { nombre: 'Sin revisar', clase: 'serie-2' },
+  descartado: { nombre: 'Descartadas', clase: 'serie-gris' },
+};
+
+function pintarActividad(d) {
+  const el = bloqueAnalitica('Tu actividad en el radar',
+    '¿Qué proporción del mercado estás siguiendo, presentando o descartando, y por qué?',
+    'actividad', { alcance: 'Siempre a hoy' });
+  if (!d || !d.total) {
+    nota(el, 'Todavía no hay expedientes revisados en este ámbito.');
+    return el;
+  }
+  titular(el, fmtEntero(d.total), 'expedientes evaluados en total (incluidos descartados)');
+  el.appendChild(barraApilada(d.estados.map((s) => ({
+    nombre: ETIQUETAS_ACTIVIDAD[s.clave].nombre,
+    valor: s.expedientes,
+    clase: ETIQUETAS_ACTIVIDAD[s.clave].clase,
+    pista: 'Ver en la Bandeja',
+    alPulsar: () => irDesdeCartera(
+      ETIQUETAS_ACTIVIDAD[s.clave].nombre.toLowerCase(), {}, { vivas: false, estado: s.clave },
+    ),
+  }))));
+  if (d.motivos_descarte && d.motivos_descarte.length) {
+    el.appendChild(crear('h4', '', 'Por qué se descartan'));
+    const tope = Math.max(1, ...d.motivos_descarte.map((x) => x.expedientes));
+    for (const x of d.motivos_descarte) {
+      el.appendChild(filaBarra(x.motivo, 100 * x.expedientes / tope,
+        fmtEntero(x.expedientes), { apilada: true }));
+    }
+  }
+  return el;
+}
+
+function pintarComparativaPerfiles(d) {
+  if (!d || d.modo !== 'tabla' || !d.perfiles || d.perfiles.length < 2) return null;
+  const el = bloqueAnalitica('Comparativa entre tus perfiles',
+    '¿Qué línea tiene más volumen, mejor tamaño de contrato o menos competencia?',
+    'comparativa-perfiles');
+  const tabla = crear('table', 'tabla-escueta tabla-comparada tabla-perfiles');
+  const thead = document.createElement('thead');
+  const headTr = document.createElement('tr');
+  for (const [txt, num] of [
+    ['Perfil', false], ['Exp.', true], ['Abiertas', true],
+    ['Importe med.', true], ['Baja med.', true], ['Plazo', true], ['1 oferta', true],
+  ]) {
+    headTr.appendChild(crear('th', num ? 'num' : '', txt));
+  }
+  thead.appendChild(headTr);
+  tabla.appendChild(thead);
+  const tbody = document.createElement('tbody');
+  for (const p of d.perfiles) {
+    const tr = document.createElement('tr');
+    tr.appendChild(crear('td', '', p.perfil));
+    tr.appendChild(crear('td', 'num', fmtEntero(p.expedientes)));
+    tr.appendChild(crear('td', 'num', fmtEntero(p.abiertas)));
+    tr.appendChild(crear('td', 'num', fmtImporteCorto(p.importe_mediano)));
+    tr.appendChild(crear('td', 'num', p.baja_mediana !== null ? `${fmtDecimal(p.baja_mediana)} %` : '—'));
+    tr.appendChild(crear('td', 'num', p.plazo_mediano !== null ? `${p.plazo_mediano} d` : '—'));
+    tr.appendChild(crear('td', 'num', p.pct_oferta_unica !== null ? `${p.pct_oferta_unica} %` : '—'));
+    hacerPulsable(tr, () => {
+      const valor = `perfil:${p.perfil}`;
+      if ([...$('analitica-perfil').options].some((o) => o.value === valor)) {
+        ambitoAnalitica = valor;
+        $('analitica-perfil').value = valor;
+        cargarAnalitica();
+      }
+    });
+    tr.title = `Filtrar Analítica al perfil «${p.perfil}»`;
+    tbody.appendChild(tr);
+  }
+  tabla.appendChild(tbody);
+  el.appendChild(tabla);
+  nota(el, 'Pulsa cualquier perfil para ver toda la Analítica filtrada por él.');
+  return el;
+}
+
 function pintarCifrasClave(d) {
   const fila = crear('div', 'cifras-clave');
-  // El salto es directo y no suave: medido, el desplazamiento suave de `.cuerpo` no avanza
-  // en el WebKit de la app y el clic parecía no hacer nada. A cambio, la tarjeta de destino
-  // se ilumina un momento, que es lo que dice adónde se ha llegado.
-  const ir = (ancla) => () => {
-    const destino = $(`bloque-${ancla}`);
-    if (!destino) return;
-    const cuerpo = $('cuerpo');
-    const salto = destino.getBoundingClientRect().top - cuerpo.getBoundingClientRect().top;
-    cuerpo.scrollTop += salto - 16;
-    destino.classList.remove('destacado');
-    void destino.offsetWidth;  // para que la animación vuelva a empezar si se repite el clic
-    destino.classList.add('destacado');
-  };
   const cifras = [
     ['Expedientes', d.generado_para.expedientes.toLocaleString('es-ES'),
      `${d.generado_para.anuncios.toLocaleString('es-ES')} anuncios`, 'calendario'],
@@ -801,6 +1035,12 @@ function pintarCifrasClave(d) {
      'de mediana', 'plazo'],
     d.ciclo.suficiente && ['Hasta adjudicar', `${d.ciclo.mediana_dias} días`,
      'desde la publicación', 'ciclo'],
+    d.competencia && d.competencia.suficiente && ['Competencia',
+     `${fmtDecimal(d.competencia.mediana)} ofertas`,
+     `${d.competencia.pct_oferta_unica} % con oferta única`, 'competencia'],
+    d.incumbentes && d.incumbentes.suficiente && ['Incumbente repite',
+     `${Math.round(100 * d.incumbentes.repite / d.incumbentes.renovaciones)} %`,
+     `en ${fmtEntero(d.incumbentes.renovaciones)} renovaciones`, 'incumbentes'],
     ['Vencen pronto', d.renovaciones.expedientes.toLocaleString('es-ES'),
      `en ${d.renovaciones.meses} meses`, 'renovaciones'],
   ].filter(Boolean);
@@ -811,34 +1051,53 @@ function pintarCifrasClave(d) {
     b.appendChild(crear('span', 'n', valor));
     b.appendChild(crear('span', 's', pie));
     if (comparado[ancla]) b.appendChild(crear('span', 'comparado', comparado[ancla]));
-    b.addEventListener('click', ir(ancla));
+    b.addEventListener('click', () => irAAncla(ancla));
     fila.appendChild(b);
   }
   return fila;
 }
 
-// «Lo que va de año» frente a las mismas fechas del año anterior. El recuento, en tanto por
-// ciento; las medianas, con la cifra de entonces al lado, porque «la baja sube un 7 %» no se
-// entiende y «en 2025 era del 15,0 %» sí. En color de texto: subir no siempre es bueno.
+// «Lo que va de año» frente a las mismas fechas del año anterior. Si no hay comparación
+// interanual y se mira un perfil individual, enseña de referencia el total de tus perfiles.
 function comparacionCifras(d) {
   const c = d.comparacion;
-  if (!c) return {};
-  const antes = `en ${c.anio}, mismas fechas`;
+  if (c) {
+    const antes = `en ${c.anio}, mismas fechas`;
+    const salida = {};
+    if (c.expedientes) {
+      const cambio = Math.round(100 * (d.generado_para.expedientes - c.expedientes) / c.expedientes);
+      salida.calendario = cambio === 0 ? `= que ${c.anio} (${fmtEntero(c.expedientes)})`
+        : `${cambio > 0 ? '↑' : '↓'} ${Math.abs(cambio)} % frente a ${c.anio} (${fmtEntero(c.expedientes)})`;
+    }
+    if (c.importe_mediano) salida.importes = `${antes}: ${fmtImporteCorto(c.importe_mediano)}`;
+    if (c.baja_mediana !== null && d.baja.suficiente) {
+      salida.baja = `${antes}: ${fmtDecimal(c.baja_mediana)} %`;
+    }
+    if (c.plazo_mediano !== null && d.plazo.suficiente) {
+      salida.plazo = `${antes}: ${c.plazo_mediano} días`;
+    }
+    if (c.ciclo_mediano !== null && d.ciclo.suficiente) {
+      salida.ciclo = `${antes}: ${c.ciclo_mediano} días`;
+    }
+    return salida;
+  }
+  const ref = d.comparativa_perfiles && d.comparativa_perfiles.modo === 'referencia'
+    ? d.comparativa_perfiles.referencia : null;
+  if (!ref) return {};
+  const etiq = 'todos tus perfiles';
   const salida = {};
-  if (c.expedientes) {
-    const cambio = Math.round(100 * (d.generado_para.expedientes - c.expedientes) / c.expedientes);
-    salida.calendario = cambio === 0 ? `= que ${c.anio} (${fmtEntero(c.expedientes)})`
-      : `${cambio > 0 ? '↑' : '↓'} ${Math.abs(cambio)} % frente a ${c.anio} (${fmtEntero(c.expedientes)})`;
+  if (ref.importe_mediano) salida.importes = `${etiq}: ${fmtImporteCorto(ref.importe_mediano)}`;
+  if (ref.baja_mediana !== null && d.baja.suficiente) {
+    salida.baja = `${etiq}: ${fmtDecimal(ref.baja_mediana)} %`;
   }
-  if (c.importe_mediano) salida.importes = `${antes}: ${fmtImporteCorto(c.importe_mediano)}`;
-  if (c.baja_mediana !== null && d.baja.suficiente) {
-    salida.baja = `${antes}: ${fmtDecimal(c.baja_mediana)} %`;
+  if (ref.plazo_mediano !== null && d.plazo.suficiente) {
+    salida.plazo = `${etiq}: ${ref.plazo_mediano} días`;
   }
-  if (c.plazo_mediano !== null && d.plazo.suficiente) {
-    salida.plazo = `${antes}: ${c.plazo_mediano} días`;
+  if (ref.ciclo_mediano !== null && d.ciclo.suficiente) {
+    salida.ciclo = `${etiq}: ${ref.ciclo_mediano} días`;
   }
-  if (c.ciclo_mediano !== null && d.ciclo.suficiente) {
-    salida.ciclo = `${antes}: ${c.ciclo_mediano} días`;
+  if (ref.ofertas_mediana !== null && d.competencia && d.competencia.suficiente) {
+    salida.competencia = `${etiq}: ${fmtDecimal(ref.ofertas_mediana)} ofertas`;
   }
   return salida;
 }
@@ -855,7 +1114,7 @@ async function cargarAnalitica() {
   const habia = cont.querySelector('.bloque') !== null;
   const carga = habia ? null : empezarCarga('analitica', esMercado(ambito)
     ? 'Calculando sobre el histórico… la primera vez que se mira una temática tarda unos segundos'
-    : 'Calculando sobre el histórico…');
+    : 'Calculando sobre el histórico…', { tipo: 'analitica' });
   if (habia) cont.classList.add('recargando');
 
   $('analitica-rango').innerHTML = rangosAnalitica().map((r) =>
@@ -883,6 +1142,7 @@ async function cargarAnalitica() {
   cont.textContent = '';
   tooltip().hidden = true;
   $('analitica-resumen').textContent = '';
+  if ($('analitica-capitulos')) $('analitica-capitulos').textContent = '';
 
   if (d.error) {
     cont.appendChild(crear('p', 'vacio', d.error));
@@ -914,58 +1174,85 @@ async function cargarAnalitica() {
 
   cont.appendChild(pintarCifrasClave(d));
 
-  // Las filas se escriben aquí y no las decide el CSS porque el emparejado no es
-  // estético: cada fila junta dos bloques que se leen del mismo tirón, y el orden es el
-  // de la venta —cuándo sale, cuánto vale, a qué precio, cuánto tiempo hay, dónde está,
-  // quién compra, cómo— y no el del cálculo. El calendario va solo y a lo ancho: son doce
-  // meses y dos series, y en media tarjeta las columnas se quedaban en palitos.
-  const filas = [
-    [pintarCalendario(d.calendario)],
-    [pintarImportes(d.importes), pintarBaja(d.baja)],
-    [pintarPlazo(d.plazo), pintarCiclo(d.ciclo)],
-    // Dinero a la izquierda y número a la derecha de la MISMA pregunta: el orden de las
-    // dos listas casi nunca coincide —Cataluña es 3.ª en euros y 2.ª en operaciones, País
-    // Vasco 10.ª y 6.ª— y ese desajuste es justo lo que hay que poder ver de un vistazo.
-    [pintarMapa(d.comunidades.adjudicadas, 'Mapa del dinero adjudicado',
-                '¿En qué comunidades se ha adjudicado el dinero?', 'mapa-adjudicado',
-                'comunidades-adjudicadas'),
-     pintarMapa(d.comunidades.activas, 'Mapa del dinero en juego',
-                '¿Dónde queda dinero con el plazo todavía abierto?', 'mapa-activo',
-                'comunidades-activas')],
-    [pintarComunidades(d.comunidades.adjudicadas,
-                       'Comunidades por importe adjudicado',
-                       '¿Dónde se ha repartido el dinero que ya está adjudicado?',
-                       'comunidades-adjudicadas'),
-     pintarComunidadesRecuento(d.comunidades.adjudicadas,
-                       'Comunidades por número de adjudicaciones',
-                       '¿Dónde se cierran más operaciones, cuesten lo que cuesten?',
-                       undefined, 'comunidades-adjudicadas')],
-    [pintarComunidades(d.comunidades.activas,
-                       'Comunidades por importe en juego',
-                       '¿Dónde queda dinero en juego, con el plazo todavía abierto?',
-                       'comunidades-activas'),
-     pintarComunidadesRecuento(d.comunidades.activas,
-                       'Comunidades por licitaciones abiertas',
-                       '¿Dónde hay más pliegos abiertos ahora mismo?',
-                       undefined, 'comunidades-activas')],
-    // Quién compra y quién gana, juntos: son las dos llamadas que salen de esta pestaña.
-    [pintarOrganos(d.organos, g.mercado), pintarAdjudicatarios(d.adjudicatarios)],
-    // Los dos a lo ancho: doce meses por diez órganos, y tres años de seis empresas.
-    [pintarEstacionalidad(d.estacionalidad)],
-    [pintarCuota(d.cuota)],
-    [pintarCpv(d.cpv), pintarProcedimiento(d.procedimiento)],
-    [pintarConsultas(d.consultas), pintarIncumbentes(d.incumbentes)],
-    ...(d.competencia || d.niveles_admin
-      ? [[pintarCompetencia(d.competencia), pintarNivelesAdmin(d.niveles_admin)]]
-      : []),
-    // La cartera, con tu triaje y tus puntuaciones, solo existe para tus perfiles: con
-    // una temática el servidor la manda vacía y las renovaciones se quedan solas.
-    d.cartera ? [pintarRenovaciones(d.renovaciones, g.mercado), pintarCartera(d.cartera)]
-              : [pintarRenovaciones(d.renovaciones, g.mercado)],
+  const capitulos = [
+    {
+      id: 'cap-ritmo',
+      titulo: 'Ritmo, importes y plazos',
+      filas: [
+        [pintarCalendario(d.calendario)],
+        [pintarImportes(d.importes), pintarBaja(d.baja)],
+        [pintarPlazo(d.plazo), pintarCiclo(d.ciclo)],
+        [d.duracion ? pintarDuracion(d.duracion) : null,
+         d.desiertas ? pintarDesiertas(d.desiertas) : null],
+      ],
+    },
+    {
+      id: 'cap-territorio',
+      titulo: 'Territorio',
+      filas: [
+        [
+          pintarTerritorio(d.comunidades.adjudicadas, {
+            titulo: 'Dónde se ha adjudicado',
+            pregunta: '¿Dónde se ha repartido el dinero y cuántas operaciones se cierran?',
+            ancla: 'comunidades-adjudicadas',
+            bloque: 'comunidades-adjudicadas',
+            claveEstado: 'adjudicadas',
+          }),
+          pintarTerritorio(d.comunidades.activas, {
+            titulo: 'Dónde queda dinero en juego',
+            pregunta: '¿Dónde hay presupuesto o pliegos con el plazo todavía abierto?',
+            ancla: 'comunidades-activas',
+            bloque: 'comunidades-activas',
+            claveEstado: 'activas',
+            alcance: 'Siempre a hoy',
+          }),
+        ],
+      ],
+    },
+    {
+      id: 'cap-actores',
+      titulo: 'Actores y competencia',
+      filas: [
+        [pintarOrganos(d.organos, g.mercado), pintarAdjudicatarios(d.adjudicatarios)],
+        [pintarEstacionalidad(d.estacionalidad)],
+        [pintarCuota(d.cuota)],
+        [pintarCpv(d.cpv), pintarProcedimiento(d.procedimiento)],
+        [d.competencia ? pintarCompetencia(d.competencia) : null,
+         d.niveles_admin ? pintarNivelesAdmin(d.niveles_admin) : null],
+      ],
+    },
+    {
+      id: 'cap-oportunidad',
+      titulo: 'Oportunidad y cartera',
+      filas: [
+        [pintarConsultas(d.consultas), pintarIncumbentes(d.incumbentes)],
+        [pintarRenovaciones(d.renovaciones, g.mercado),
+         d.cartera ? pintarCartera(d.cartera) : null],
+        [d.actividad ? pintarActividad(d.actividad) : null,
+         d.comparativa_perfiles ? pintarComparativaPerfiles(d.comparativa_perfiles) : null],
+      ],
+    },
   ];
-  for (const fila of filas) {
-    const caja = crear('div', 'pareja');
-    fila.forEach((b) => caja.appendChild(b));
-    cont.appendChild(caja);
+
+  const navCaps = $('analitica-capitulos');
+  for (const cap of capitulos) {
+    const filasLimpias = cap.filas
+      .map((f) => f.filter(Boolean))
+      .filter((f) => f.length > 0);
+    if (!filasLimpias.length) continue;
+    const h = crear('h2', 'analitica-capitulo', cap.titulo);
+    h.id = cap.id;
+    cont.appendChild(h);
+    if (navCaps) {
+      const btn = crear('button', 'analitica-cap-btn', cap.titulo);
+      btn.type = 'button';
+      btn.addEventListener('click', () => irAAncla(cap.id, { esBloque: false }));
+      navCaps.appendChild(btn);
+    }
+    for (const fila of filasLimpias) {
+      const caja = crear('div', 'pareja');
+      fila.forEach((b) => caja.appendChild(b));
+      cont.appendChild(caja);
+    }
   }
 }

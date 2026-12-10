@@ -76,7 +76,7 @@ function pintarGrupoSiguiendo(idLista, idCifra, items, vacio, cerradas) {
 
 async function cargarVencimientos() {
   const meses = mesesVencimiento;
-  const carga = empezarCarga('lista-vencimientos');
+  const carga = empezarCarga('lista-vencimientos', 'Cargando…', { tipo: 'lista' });
   // Los botones de ventana y el total se borran también: son del plazo anterior y
   // dejarlos mientras carga el nuevo es peor que no mostrar nada.
   $('ventanas').innerHTML = '';

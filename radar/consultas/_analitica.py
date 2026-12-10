@@ -6,12 +6,12 @@ import sqlite3
 from datetime import date
 
 from .. import db
-from ..model import ESTADO_PREVIO
+from ..model import ESTADO_ANULADA, ESTADO_PREVIO, ESTADO_RESUELTA
 from ._comun import (_codigos_cpv, _condicion_viva, _divisiones_cpv, _entrada_expedientes,
                      _firma_de_la_base, _GRUPO, _mediana, _mediana_redondeada, _MEMO,
                      _MEMO_MAXIMO, _nombre_procedimiento, _par_de_baja, _RAW_SI_LOTES,
-                     Ambito, CPV_DEL_PRODUCTO, DIVISIONES_CPV, empresas_en,
-                     normalizar_empresa)
+                     Ambito, CPV_DEL_PRODUCTO, DIVISIONES_CPV, ESTADOS_CERRADOS,
+                     empresas_en, normalizar_empresa)
 from ._bandeja import _tarjetas, fase_de, FASES_CARTERA
 from ._empresas import _ranking_empresas
 from ._vencimientos import EN_VENTANA, vencimientos_por_mes
@@ -1104,6 +1104,13 @@ def _bloque_cuota(con, ambito) -> dict:
         n = por_anio[a] - sum(e["por_anio"][i]["expedientes"] for e in empresas)
         otros.append({"anio": a, "expedientes": n,
                       "cuota": round(100 * n / por_anio[a], 1) if por_anio[a] else None})
+    ultimo_con_datos = next(
+        (i for i in range(len(anios) - 1, -1, -1) if por_anio[anios[i]] > 0), None)
+    concentracion_top5 = (
+        round(sum(e["por_anio"][ultimo_con_datos]["cuota"] or 0.0 for e in empresas), 1)
+        if ultimo_con_datos is not None and empresas else None
+    )
+    anio_concentracion = anios[ultimo_con_datos] if ultimo_con_datos is not None else None
     return {
         "anios": anios,
         "totales": [{"anio": a, "expedientes": por_anio[a]} for a in anios],
@@ -1112,6 +1119,8 @@ def _bloque_cuota(con, ambito) -> dict:
         "empresas_distintas": len(total_por),
         "anio_en_curso": str(hoy.year),
         "siempre_desde": CUOTA_DESDE,
+        "concentracion_top5": concentracion_top5,
+        "anio_concentracion": anio_concentracion,
         "suficiente": sum(por_anio.values()) >= MINIMO_EXPEDIENTES_CICLO,
         "minimo_expedientes": MINIMO_EXPEDIENTES_CICLO,
     }
@@ -1263,48 +1272,89 @@ def _comparacion(con, ambito, hoy: date) -> dict:
 
 
 MINIMO_COMPETENCIA = 10
+TRAMOS_COMPETENCIA = (
+    (1, 1, "1 oferta"),
+    (2, 3, "2–3"),
+    (4, 6, "4–6"),
+    (7, None, "7 o más"),
+)
+TRAMOS_DURACION = (6, 12, 24, 36)
+DURACION_MAXIMA_CREIBLE = 120
+MINIMO_DURACION = 20
+MINIMO_DESIERTAS = 20
 
 
-def _bloque_competencia(con, ambito, desde, hasta) -> dict:
-    """Cuántas ofertas se presentan en este ámbito, si gana el precio más bajo y PYMEs.
+def _tramo_competencia(n: int) -> int:
+    """Índice de tramo (0..3) para el número de ofertas recibidas."""
+    if n <= 1:
+        return 0
+    if n <= 3:
+        return 1
+    if n <= 6:
+        return 2
+    return 3
 
-    Sale de `TenderResult` de PLACSP (`num_ofertas`, `oferta_mas_baja`, `adjudicatario_pyme`).
-    Por expediente, como el resto de la Analítica.
-    """
+
+def _filas_competencia(con, ambito, desde, hasta) -> list:
+    """Expedientes del rango con su nº de ofertas, rango ofertado, adjudicación y criterios."""
     base, params = _expedientes(
         ambito, desde, hasta,
         columnas="MAX(l.num_ofertas) AS num_ofertas,"
                  " MIN(l.oferta_mas_baja) AS oferta_min,"
+                 " MAX(l.oferta_mas_alta) AS oferta_max,"
                  " MAX(l.importe_adjudicacion) AS imp_adj,"
                  " MAX(l.adjudicatario_pyme) AS pyme,"
                  " MAX(l.peso_precio) AS peso_precio,"
-                 " MAX(l.peso_tecnico) AS peso_tecnico",
+                 " MAX(l.peso_tecnico) AS peso_tecnico,"
+                 " MAX(l.peso_subjetivo) AS peso_subjetivo",
     )
+    return con.execute(f"SELECT * FROM ({base})", params).fetchall()
+
+
+def _bloque_competencia(con, ambito, desde, hasta) -> dict:
+    """Cuántas ofertas se presentan, mezcla de criterios, dispersión y baja por competencia.
+
+    Sale de `TenderResult` y `AwardingCriteria` de PLACSP. Por expediente, como el resto
+    de la Analítica.
+    """
+    filas = _filas_competencia(con, ambito, desde, hasta)
+    bajas_por_g: dict = {}
+    for fb in _filas_baja(con, ambito, desde, hasta):
+        baja_v, motivo = _baja_de(fb["pres"], fb["adj"])
+        if motivo is None:
+            bajas_por_g[fb["g"]] = baja_v
+
     ofertas: list[int] = []
     oferta_unica = 0
     tramos = [
-        {"etiqueta": "1 oferta", "min": 1, "max": 1, "expedientes": 0},
-        {"etiqueta": "2–3", "min": 2, "max": 3, "expedientes": 0},
-        {"etiqueta": "4–6", "min": 4, "max": 6, "expedientes": 0},
-        {"etiqueta": "7 o más", "min": 7, "max": None, "expedientes": 0},
+        {"etiqueta": etiq, "min": lo, "max": hi, "expedientes": 0}
+        for lo, hi, etiq in TRAMOS_COMPETENCIA
     ]
+    bajas_tramo: list[list[float]] = [[] for _ in TRAMOS_COMPETENCIA]
     pyme_ganadas = pyme_sabidas = 0
     gana_mas_barato = gana_tecnica = comparables_precio = 0
     pesos_precio: list[float] = []
+    pesos_tec_auto: list[float] = []
+    pesos_subj: list[float] = []
     solo_precio = 0
-    for f in con.execute(f"SELECT * FROM ({base})", params):
+    tec_bajo_p = [0, 0]   # [gana_tecnica, total] cuando peso_precio < 60
+    tec_alto_p = [0, 0]   # [gana_tecnica, total] cuando peso_precio >= 60
+    dispersiones: list[float] = []
+
+    for f in filas:
         n = f["num_ofertas"]
         if n is not None and n > 0:
-            ofertas.append(int(n))
-            if n == 1:
+            n_int = int(n)
+            ofertas.append(n_int)
+            idx_t = _tramo_competencia(n_int)
+            tramos[idx_t]["expedientes"] += 1
+            if n_int == 1:
                 oferta_unica += 1
-                tramos[0]["expedientes"] += 1
-            elif n <= 3:
-                tramos[1]["expedientes"] += 1
-            elif n <= 6:
-                tramos[2]["expedientes"] += 1
-            else:
-                tramos[3]["expedientes"] += 1
+            if f["g"] in bajas_por_g:
+                bajas_tramo[idx_t].append(bajas_por_g[f["g"]])
+            if (n_int >= 2 and f["oferta_min"] is not None and f["oferta_min"] > 0
+                    and f["oferta_max"] is not None and f["oferta_max"] > f["oferta_min"]):
+                dispersiones.append(100.0 * (f["oferta_max"] - f["oferta_min"]) / f["oferta_max"])
         if f["pyme"] is not None:
             pyme_sabidas += 1
             if f["pyme"] == 1:
@@ -1315,17 +1365,78 @@ def _bloque_competencia(con, ambito, desde, hasta) -> dict:
                 and f["imp_adj"] is not None and f["imp_adj"] > 0):
             comparables_precio += 1
             # Margen del 1 % para tolerar redondeos / IVA / céntimos.
-            if f["imp_adj"] <= f["oferta_min"] * 1.01:
+            es_barato = f["imp_adj"] <= f["oferta_min"] * 1.01
+            if es_barato:
                 gana_mas_barato += 1
             else:
                 gana_tecnica += 1
+            if f["peso_precio"] is not None:
+                cubo = tec_bajo_p if f["peso_precio"] < 60 else tec_alto_p
+                cubo[1] += 1
+                if not es_barato:
+                    cubo[0] += 1
         if f["peso_precio"] is not None:
-            pesos_precio.append(float(f["peso_precio"]))
-            if f["peso_precio"] >= 95:
+            pp = float(f["peso_precio"])
+            ps = max(0.0, float(f["peso_subjetivo"] or 0.0))
+            pt_total = float(f["peso_tecnico"]) if f["peso_tecnico"] is not None else max(0.0, 100.0 - pp)
+            pt_auto = max(0.0, pt_total - ps)
+            pesos_precio.append(pp)
+            pesos_tec_auto.append(pt_auto)
+            pesos_subj.append(ps)
+            if pp >= 95:
                 solo_precio += 1
 
     ofertas.sort()
     pesos_precio.sort()
+    pesos_tec_auto.sort()
+    pesos_subj.sort()
+    dispersiones.sort()
+
+    criterios_mezcla: dict = {"suficiente": len(pesos_precio) >= MINIMO_COMPETENCIA,
+                              "expedientes": len(pesos_precio),
+                              "precio": None, "tecnico_auto": None, "subjetivo": None}
+    if criterios_mezcla["suficiente"]:
+        mp = _mediana(pesos_precio) or 0.0
+        ma = _mediana(pesos_tec_auto) or 0.0
+        ms = _mediana(pesos_subj) or 0.0
+        suma = mp + ma + ms
+        if suma > 0:
+            p_pct = round(100.0 * mp / suma, 1)
+            a_pct = round(100.0 * ma / suma, 1)
+            s_pct = round(max(0.0, 100.0 - p_pct - a_pct), 1)
+            criterios_mezcla.update({"precio": p_pct, "tecnico_auto": a_pct, "subjetivo": s_pct})
+        else:
+            criterios_mezcla["suficiente"] = False
+
+    baja_por_ofertas = []
+    for i, (_, _, etiq) in enumerate(TRAMOS_COMPETENCIA):
+        vals = sorted(bajas_tramo[i])
+        baja_por_ofertas.append({
+            "etiqueta": etiq,
+            "comparables": len(vals),
+            "baja_mediana": round(_mediana(vals), 1) if len(vals) >= 5 else None,
+        })
+
+    tecnica_por_peso = {
+        "suficiente": tec_bajo_p[1] >= 5 and tec_alto_p[1] >= 5,
+        "precio_bajo": {
+            "total": tec_bajo_p[1], "gana_tecnica": tec_bajo_p[0],
+            "pct": round(100 * tec_bajo_p[0] / tec_bajo_p[1]) if tec_bajo_p[1] else None,
+        },
+        "precio_alto": {
+            "total": tec_alto_p[1], "gana_tecnica": tec_alto_p[0],
+            "pct": round(100 * tec_alto_p[0] / tec_alto_p[1]) if tec_alto_p[1] else None,
+        },
+    }
+
+    dispersion = {
+        "suficiente": len(dispersiones) >= MINIMO_COMPETENCIA,
+        "expedientes": len(dispersiones),
+        "mediana": round(_mediana(dispersiones), 1) if len(dispersiones) >= MINIMO_COMPETENCIA else None,
+        "p25": round(_percentil(dispersiones, 25), 1) if len(dispersiones) >= MINIMO_COMPETENCIA else None,
+        "p75": round(_percentil(dispersiones, 75), 1) if len(dispersiones) >= MINIMO_COMPETENCIA else None,
+    }
+
     return {
         "suficiente": len(ofertas) >= MINIMO_COMPETENCIA,
         "minimo": MINIMO_COMPETENCIA,
@@ -1344,25 +1455,284 @@ def _bloque_competencia(con, ambito, desde, hasta) -> dict:
         "peso_precio_mediano": _mediana_redondeada(pesos_precio, 1) if len(pesos_precio) >= MINIMO_COMPETENCIA else None,
         "solo_precio": solo_precio,
         "criterios_sabidos": len(pesos_precio),
+        "criterios_mezcla": criterios_mezcla,
+        "baja_por_ofertas": baja_por_ofertas,
+        "tecnica_por_peso": tecnica_por_peso,
+        "dispersion": dispersion,
     }
+
+
+def _filas_niveles_admin(con, ambito, desde, hasta) -> list:
+    """[(g, nivel_admin)] de los expedientes del rango."""
+    base, params = _expedientes(ambito, desde, hasta, columnas="MAX(l.nivel_admin) AS nivel")
+    return [(f["g"], f["nivel"]) for f in con.execute(f"SELECT g, nivel FROM ({base})", params)]
 
 
 def _bloque_niveles_admin(con, ambito, desde, hasta) -> dict:
     """Reparto de expedientes por nivel de administración (AGE, CCAA, Local, Universidad…)."""
-    base, params = _expedientes(ambito, desde, hasta, columnas="MAX(l.nivel_admin) AS nivel")
     cuenta: dict[str, int] = {}
     sin_nivel = 0
-    for f in con.execute(f"SELECT nivel FROM ({base})", params):
-        if not f["nivel"]:
+    for _, nivel in _filas_niveles_admin(con, ambito, desde, hasta):
+        if not nivel:
             sin_nivel += 1
             continue
-        cuenta[f["nivel"]] = cuenta.get(f["nivel"], 0) + 1
+        cuenta[nivel] = cuenta.get(nivel, 0) + 1
     orden = sorted(cuenta.items(), key=lambda x: (-x[1], x[0]))
     return {
         "con_nivel": sum(cuenta.values()),
         "sin_nivel": sin_nivel,
         "niveles": [{"nivel": k, "expedientes": v} for k, v in orden],
     }
+
+
+def _duracion_de(dur) -> tuple[float | None, str | None]:
+    """Valida una duración en meses, apartando ceros/negativos y valores desproporcionados."""
+    if dur is None:
+        return None, "sin_dato"
+    try:
+        v = float(dur)
+    except (TypeError, ValueError):
+        return None, "sin_dato"
+    if v <= 0:
+        return None, "no_positiva"
+    if v > DURACION_MAXIMA_CREIBLE:
+        return None, "disparatada"
+    return v, None
+
+
+def _filas_duracion(con, ambito, desde, hasta) -> list:
+    """Expedientes del rango con duración en meses y prórroga."""
+    base, params = _expedientes(
+        ambito, desde, hasta,
+        columnas="MAX(l.duracion_meses) AS dur,"
+                 " MAX(l.prorroga_meses) AS pror,"
+                 " MAX(CASE WHEN l.prorroga_texto IS NOT NULL OR l.prorroga_meses > 0"
+                 "           THEN 1 ELSE 0 END) AS tiene_pror",
+    )
+    return con.execute(f"SELECT g, dur, pror, tiene_pror FROM ({base})", params).fetchall()
+
+
+def _bloque_duracion(con, ambito, desde, hasta) -> dict:
+    """Cuánto duran los contratos y con qué frecuencia incluyen prórrogas."""
+    filas = _filas_duracion(con, ambito, desde, hasta)
+    valores: list[float] = []
+    prorrogas_m: list[float] = []
+    con_prorroga = 0
+    no_positiva = disparatada = 0
+    for f in filas:
+        if f["tiene_pror"]:
+            con_prorroga += 1
+        if f["pror"] is not None and 0 < float(f["pror"]) <= DURACION_MAXIMA_CREIBLE:
+            prorrogas_m.append(float(f["pror"]))
+        d, motivo = _duracion_de(f["dur"])
+        if motivo == "no_positiva":
+            no_positiva += 1
+        elif motivo == "disparatada":
+            disparatada += 1
+        elif d is not None:
+            valores.append(d)
+    valores.sort()
+    prorrogas_m.sort()
+    total = len(filas)
+    excluidos = []
+    if no_positiva:
+        excluidos.append({"motivo": "duración cero o negativa", "expedientes": no_positiva})
+    if disparatada:
+        excluidos.append({"motivo": f"más de {DURACION_MAXIMA_CREIBLE} meses",
+                          "expedientes": disparatada})
+    return {
+        "expedientes": total,
+        "con_duracion": len(valores),
+        "mediana_meses": _mediana_redondeada(valores, 1) if valores else None,
+        "p25": round(_percentil(valores, 25), 1) if valores else None,
+        "p75": round(_percentil(valores, 75), 1) if valores else None,
+        "tramos": _tramos(valores, TRAMOS_DURACION),
+        "con_prorroga": con_prorroga,
+        "pct_prorroga": round(100 * con_prorroga / total) if total else 0,
+        "mediana_prorroga_meses": _mediana_redondeada(prorrogas_m, 1) if prorrogas_m else None,
+        "excluidos": excluidos,
+        "suficiente": len(valores) >= MINIMO_DURACION,
+        "minimo_expedientes": MINIMO_DURACION,
+    }
+
+
+def _filas_desiertas(con, ambito, desde, hasta) -> list[dict]:
+    """Expedientes cerrados del rango clasificados en adjudicada, desierta o anulada."""
+    entrada, p_entrada = _entrada_expedientes(ambito)
+    filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
+    cerrados_set = set(ESTADOS_CERRADOS) | {ESTADO_ANULADA}
+    # Por expediente: último estado según las mismas reglas que `_bloque_cartera`, más
+    # adjudicatario e importe máximo de cualquiera de sus anuncios.
+    rows = con.execute(
+        "SELECT g, estado, adj, imp FROM ("
+        f"  SELECT {_GRUPO} AS g,"
+        "          FIRST_VALUE(l.estado) OVER ("
+        f"            PARTITION BY {_GRUPO}"
+        f"            ORDER BY l.estado = '{ESTADO_PREVIO}', l.fecha_publicacion DESC, l.id DESC"
+        "          ) AS estado,"
+        f"         MAX(l.adjudicatario) OVER (PARTITION BY {_GRUPO}) AS adj,"
+        f"         MAX(COALESCE(l.importe_adjudicacion, l.importe_referencia))"
+        f"           OVER (PARTITION BY {_GRUPO}) AS imp,"
+        f"         ROW_NUMBER() OVER (PARTITION BY {_GRUPO} ORDER BY l.id DESC) AS rn"
+        f"  {entrada}{filtro}"
+        ") WHERE rn = 1",
+        p_entrada + p_rango,
+    ).fetchall()
+    salida = []
+    for f in rows:
+        est = f["estado"] or ""
+        if est not in cerrados_set:
+            continue
+        if est == ESTADO_ANULADA:
+            clase = "anulada"
+        elif est == ESTADO_RESUELTA and not (f["adj"] or "").strip():
+            clase = "desierta"
+        else:
+            clase = "adjudicada"
+        salida.append({"g": f["g"], "estado": est, "clase": clase, "imp": f["imp"]})
+    return salida
+
+
+def _bloque_desiertas(con, ambito, desde, hasta) -> dict:
+    """Tasa de expedientes cerrados que quedan sin adjudicatario (desiertas/desistidas o anuladas)."""
+    filas = _filas_desiertas(con, ambito, desde, hasta)
+    adjudicadas = sum(1 for f in filas if f["clase"] == "adjudicada")
+    desiertas = sum(1 for f in filas if f["clase"] == "desierta")
+    anuladas = sum(1 for f in filas if f["clase"] == "anulada")
+    cerrados = len(filas)
+    sin_ganador = desiertas + anuladas
+
+    por_tramo = [{"desde": 0 if i == 0 else TRAMOS_IMPORTE[i - 1],
+                  "hasta": corte, "cerrados": 0, "sin_ganador": 0, "pct": 0.0}
+                 for i, corte in enumerate(TRAMOS_IMPORTE)]
+    por_tramo.append({"desde": TRAMOS_IMPORTE[-1], "hasta": None,
+                      "cerrados": 0, "sin_ganador": 0, "pct": 0.0})
+    for f in filas:
+        if f["imp"] is None:
+            continue
+        t = por_tramo[_tramo_de(f["imp"], TRAMOS_IMPORTE)]
+        t["cerrados"] += 1
+        if f["clase"] != "adjudicada":
+            t["sin_ganador"] += 1
+    for t in por_tramo:
+        t["pct"] = round(100.0 * t["sin_ganador"] / t["cerrados"], 1) if t["cerrados"] else 0.0
+
+    return {
+        "cerrados": cerrados,
+        "adjudicadas": adjudicadas,
+        "desiertas": desiertas,
+        "anuladas": anuladas,
+        "sin_ganador": sin_ganador,
+        "pct_sin_ganador": round(100.0 * sin_ganador / cerrados, 1) if cerrados else 0.0,
+        "por_tramo_importe": por_tramo,
+        "suficiente": cerrados >= MINIMO_DESIERTAS,
+        "minimo_expedientes": MINIMO_DESIERTAS,
+    }
+
+
+def _bloque_actividad(con, ambito: Ambito) -> dict:
+    """Embudo propio del equipo sobre `revisiones` (incluidos descartados)."""
+    sub, params = ambito.fichas()
+    rows = con.execute(
+        f"SELECT {_GRUPO} AS g,"
+        " MAX(CASE r.estado"
+        "       WHEN 'presentada' THEN 5"
+        "       WHEN 'siguiendo' THEN 4"
+        "       WHEN 'descartado' THEN 3"
+        "       WHEN 'vista' THEN 2"
+        "       ELSE 1 END) AS prio,"
+        " MAX(CASE WHEN r.estado = 'descartado' THEN r.motivo_descarte END) AS motivo"
+        f" FROM ({sub}) mm"
+        " JOIN licitaciones l ON l.id = mm.lid"
+        " LEFT JOIN revisiones r ON r.licitacion_id = l.id"
+        " GROUP BY g",
+        params,
+    ).fetchall()
+    mapa_prio = {5: "presentada", 4: "siguiendo", 3: "descartado", 2: "vista", 1: "nuevo"}
+    cuentas = {k: 0 for k in ("nuevo", "vista", "siguiendo", "presentada", "descartado")}
+    motivos: dict[str, int] = {}
+    for f in rows:
+        est = mapa_prio[f["prio"]]
+        cuentas[est] += 1
+        if est == "descartado":
+            mot = (f["motivo"] or "sin especificar").strip()
+            motivos[mot] = motivos.get(mot, 0) + 1
+    return {
+        "total": len(rows),
+        "estados": [{"clave": k, "expedientes": cuentas[k]}
+                    for k in ("presentada", "siguiendo", "vista", "nuevo", "descartado")],
+        "motivos_descarte": [
+            {"motivo": k, "expedientes": v}
+            for k, v in sorted(motivos.items(), key=lambda x: (-x[1], x[0]))
+        ],
+        "siempre_a_fecha_de_hoy": True,
+    }
+
+
+def _bloque_comparativa_perfiles(con, ambito: Ambito, desde: str | None,
+                                 hasta: str | None) -> dict | None:
+    """Tabla comparativa entre perfiles (sin filtro de perfil) o referencia vs todos."""
+    if ambito.mercado:
+        return None
+    if ambito.perfil:
+        todos = Ambito()
+        hoy = date.today()
+        clave_todos = (_firma_de_la_base(con), todos, desde, hasta, hoy)
+        if clave_todos in _MEMO:
+            ref_datos = _MEMO[clave_todos]
+            ref = {
+                "importe_mediano": ref_datos["importes"]["mediana"],
+                "baja_mediana": ref_datos["baja"]["mediana"] if ref_datos["baja"]["suficiente"] else None,
+                "plazo_mediano": ref_datos["plazo"]["mediana_dias"] if ref_datos["plazo"]["suficiente"] else None,
+                "ciclo_mediano": ref_datos["ciclo"]["mediana_dias"] if ref_datos["ciclo"]["suficiente"] else None,
+                "ofertas_mediana": ref_datos["competencia"]["mediana"] if ref_datos["competencia"]["suficiente"] else None,
+            }
+        else:
+            baja_t = _bloque_baja(con, todos, desde, hasta)
+            plazo_t = _bloque_plazo(con, todos, desde, hasta)
+            ciclo_t = _bloque_ciclo(con, todos, desde, hasta)
+            comp_t = _bloque_competencia(con, todos, desde, hasta)
+            ref = {
+                "importe_mediano": _bloque_importes(con, todos, desde, hasta)["mediana"],
+                "baja_mediana": baja_t["mediana"] if baja_t["suficiente"] else None,
+                "plazo_mediano": plazo_t["mediana_dias"] if plazo_t["suficiente"] else None,
+                "ciclo_mediano": ciclo_t["mediana_dias"] if ciclo_t["suficiente"] else None,
+                "ofertas_mediana": comp_t["mediana"] if comp_t["suficiente"] else None,
+            }
+        return {"modo": "referencia", "etiqueta": "todos tus perfiles", "referencia": ref}
+
+    perfiles = [r[0] for r in con.execute(
+        "SELECT DISTINCT perfil FROM matches ORDER BY perfil")]
+    if len(perfiles) < 2:
+        return None
+    viva, p_viva = _condicion_viva()
+    filas = []
+    for p in perfiles:
+        amb_p = Ambito(perfil=p)
+        base, p_base = _expedientes(amb_p, desde, hasta)
+        n_exp = con.execute(f"SELECT COUNT(*) FROM ({base})", p_base).fetchone()[0]
+        if not n_exp:
+            continue
+        ent, p_ent = _entrada_expedientes(amb_p)
+        abiertas = con.execute(
+            f"SELECT COUNT(DISTINCT {_GRUPO}) {ent} AND {viva}", p_ent + p_viva).fetchone()[0]
+        imp = _bloque_importes(con, amb_p, desde, hasta)
+        baja = _bloque_baja(con, amb_p, desde, hasta)
+        plazo = _bloque_plazo(con, amb_p, desde, hasta)
+        comp = _bloque_competencia(con, amb_p, desde, hasta)
+        filas.append({
+            "perfil": p,
+            "expedientes": n_exp,
+            "abiertas": abiertas,
+            "importe_mediano": imp["mediana"],
+            "baja_mediana": baja["mediana"] if baja["suficiente"] else None,
+            "plazo_mediano": plazo["mediana_dias"] if plazo["suficiente"] else None,
+            "pct_oferta_unica": comp["pct_oferta_unica"] if comp["suficiente"] else None,
+        })
+    if len(filas) < 2:
+        return None
+    filas.sort(key=lambda x: (-x["expedientes"], x["perfil"]))
+    return {"modo": "tabla", "perfiles": filas}
 
 
 def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
@@ -1430,6 +1800,10 @@ def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
         "incumbentes": bloque_incumbentes(con, ambito, desde, hasta),
         "competencia": _bloque_competencia(con, ambito, desde, hasta),
         "niveles_admin": _bloque_niveles_admin(con, ambito, desde, hasta),
+        "duracion": _bloque_duracion(con, ambito, desde, hasta),
+        "desiertas": _bloque_desiertas(con, ambito, desde, hasta),
+        "actividad": None if ambito.mercado else _bloque_actividad(con, ambito),
+        "comparativa_perfiles": _bloque_comparativa_perfiles(con, ambito, desde, hasta),
         # Solo con «lo que va de año», que es el único rango con un año anterior
         # comparable: «los últimos 24 meses» no tiene un «antes» de la misma forma.
         "comparacion": _comparacion(con, ambito, hoy)

@@ -87,20 +87,38 @@ function textoOpcion(id) {
 function describirMasFiltros() {
   const v = valoresMasFiltros();
   const partes = [];
-  if (v.organo) partes.push(`organismo «${v.organo}»`);
-  if (v.empresa) partes.push(`empresa «${v.empresa}»`);
-  if (v.cpv) partes.push(`CPV ${textoOpcion('f-cpv')}`);
-  if (v.procedimiento) partes.push(`procedimiento ${v.procedimiento.toLowerCase()}`);
-  if (v.importe_max) partes.push(`hasta ${eur.format(Number(v.importe_max))}`);
-  if (v.fuente) partes.push(`fuente ${textoOpcion('f-fuente')}`);
-  if (v.nivel_admin) partes.push(textoOpcion('f-nivel-admin'));
-  if (v.sda) partes.push(v.sda === 'vigentes' ? 'solo SDA vigentes' : 'sin SDA');
-  if (v.publicada_desde && v.publicada_hasta) {
-    partes.push(`publicadas del ${fmtFecha(v.publicada_desde)} al ${fmtFecha(v.publicada_hasta)}`);
-  } else if (v.publicada_desde) {
-    partes.push(`publicadas desde el ${fmtFecha(v.publicada_desde)}`);
-  } else if (v.publicada_hasta) {
-    partes.push(`publicadas hasta el ${fmtFecha(v.publicada_hasta)}`);
+  const quitarCampo = (id) => () => {
+    $(id).value = '';
+    alCambiarMasFiltros();
+  };
+  if (v.organo) partes.push({ etiqueta: `organismo «${v.organo}»`, quitar: quitarCampo('f-organo') });
+  if (v.empresa) partes.push({ etiqueta: `empresa «${v.empresa}»`, quitar: quitarCampo('f-empresa') });
+  if (v.cpv) partes.push({ etiqueta: `CPV ${textoOpcion('f-cpv')}`, quitar: quitarCampo('f-cpv') });
+  if (v.procedimiento) {
+    partes.push({ etiqueta: `procedimiento ${v.procedimiento.toLowerCase()}`,
+                  quitar: quitarCampo('f-procedimiento') });
+  }
+  if (v.importe_max) {
+    partes.push({ etiqueta: `hasta ${eur.format(Number(v.importe_max))}`,
+                  quitar: quitarCampo('f-importe-max') });
+  }
+  if (v.fuente) partes.push({ etiqueta: `fuente ${textoOpcion('f-fuente')}`, quitar: quitarCampo('f-fuente') });
+  if (v.nivel_admin) partes.push({ etiqueta: textoOpcion('f-nivel-admin'), quitar: quitarCampo('f-nivel-admin') });
+  if (v.sda) {
+    partes.push({ etiqueta: v.sda === 'vigentes' ? 'solo SDA vigentes' : 'sin SDA',
+                  quitar: quitarCampo('f-sda') });
+  }
+  if (v.publicada_desde || v.publicada_hasta) {
+    const etiq = v.publicada_desde && v.publicada_hasta
+      ? `publicadas del ${fmtFecha(v.publicada_desde)} al ${fmtFecha(v.publicada_hasta)}`
+      : v.publicada_desde
+        ? `publicadas desde el ${fmtFecha(v.publicada_desde)}`
+        : `publicadas hasta el ${fmtFecha(v.publicada_hasta)}`;
+    partes.push({ etiqueta: etiq, quitar: () => {
+      $('f-desde').value = '';
+      $('f-hasta').value = '';
+      alCambiarMasFiltros();
+    } });
   }
   return partes;
 }
@@ -141,23 +159,78 @@ function limpiarFiltros() {
 
 // El desplegable de triaje y la casilla de plazo se combinan, y eso no se veía:
 // se elegía "todo menos descartadas" y seguían saliendo solo 57 porque "solo
-// abiertas" seguía marcada. Ahora los filtros activos se dicen en voz alta.
+// abiertas" seguía marcada. Ahora los filtros activos se dicen en voz alta como chips.
 function describirFiltros() {
   const partes = [];
-  if (filtroAnalitica) partes.push(`desde la Analítica: ${filtroAnalitica.etiqueta}`);
-  if ($('vivas').checked) partes.push('solo abiertas (plazo sin vencer)');
-  if (cierranEnDias) partes.push(`cierran en ${cierranEnDias} días`);
-  if (sinVencidas) partes.push('sin las de plazo vencido');
-  if ($('con-plazo').checked) partes.push('sin las que no publican plazo');
-  const estado = $('estado');
-  if (estado.value) partes.push(estado.options[estado.selectedIndex].text.toLowerCase());
-  if ($('perfil').value) partes.push($('perfil').value);
-  if ($('ccaa').value) partes.push($('ccaa').value);
-  if ($('importe_min').value) {
-    partes.push(`desde ${eur.format(Number($('importe_min').value))}`);
+  const apagarKpis = () => {
+    kpiActivo = null;
+    for (const b of $('kpis').querySelectorAll('button.kpi')) b.classList.remove('activo');
+  };
+  if (filtroAnalitica) {
+    partes.push({ etiqueta: `desde la Analítica: ${filtroAnalitica.etiqueta}`,
+                  quitar: () => { filtroAnalitica = null; cargarLista(); } });
   }
-  if (soloNovedades) partes.push('solo novedades');
-  if ($('q').value.trim()) partes.push(`texto “${$('q').value.trim()}”`);
+  if ($('vivas').checked) {
+    partes.push({ etiqueta: 'solo abiertas (plazo sin vencer)', quitar: () => {
+      $('vivas').checked = false;
+      apagarKpis();
+      cargarLista();
+    } });
+  }
+  if (cierranEnDias) {
+    partes.push({ etiqueta: `cierran en ${cierranEnDias} días`, quitar: () => {
+      cierranEnDias = '';
+      apagarKpis();
+      cargarLista();
+    } });
+  }
+  if (sinVencidas) {
+    partes.push({ etiqueta: 'sin las de plazo vencido', quitar: () => {
+      sinVencidas = '';
+      apagarKpis();
+      cargarLista();
+    } });
+  }
+  if ($('con-plazo').checked) {
+    partes.push({ etiqueta: 'sin las que no publican plazo', quitar: () => {
+      ponerConPlazo(false);
+      cargarLista();
+    } });
+  }
+  const estado = $('estado');
+  if (estado.value) {
+    partes.push({ etiqueta: estado.options[estado.selectedIndex].text.toLowerCase(), quitar: () => {
+      estado.value = '';
+      apagarKpis();
+      cargarLista();
+    } });
+  }
+  for (const [id, fmt] of [
+    ['perfil', (v) => v],
+    ['ccaa', (v) => v],
+    ['importe_min', (v) => `desde ${eur.format(Number(v))}`],
+  ]) {
+    if ($(id).value) {
+      partes.push({ etiqueta: fmt($(id).value), quitar: () => {
+        $(id).value = '';
+        apagarKpis();
+        cargarLista();
+      } });
+    }
+  }
+  if (soloNovedades) {
+    partes.push({ etiqueta: 'solo novedades', quitar: () => {
+      soloNovedades = false;
+      $('tab-novedades').classList.remove('activo');
+      cargarLista();
+    } });
+  }
+  if ($('q').value.trim()) {
+    partes.push({ etiqueta: `texto “${$('q').value.trim()}”`, quitar: () => {
+      $('q').value = '';
+      cargarLista();
+    } });
+  }
   partes.push(...describirMasFiltros());
   return partes;
 }
@@ -489,6 +562,17 @@ function avisarLote(texto, conDeshacer) {
   relojAvisoLote = setTimeout(() => { $('lote-aviso').hidden = true; }, 45000);
 }
 
+// Confirmación breve (copiar ficha, guardar notas, favoritos) reutilizando el toast sin pisar
+// un «Deshacer» que siga abierto.
+function avisarToast(texto) {
+  if (!$('lote-aviso').hidden && !$('lote-deshacer').hidden) return;
+  $('lote-aviso-txt').textContent = texto;
+  $('lote-deshacer').hidden = true;
+  $('lote-aviso').hidden = false;
+  clearTimeout(relojAvisoLote);
+  relojAvisoLote = setTimeout(() => { $('lote-aviso').hidden = true; }, 2800);
+}
+
 // --- Lista -----------------------------------------------------------------
 
 // Un `<svg><use>` al sprite de `index.html`. Se crea como elemento y no como cadena
@@ -677,7 +761,8 @@ function tarjeta(it) {
       <div class="organo"></div>
     </div>
     <div class="derecha"></div>
-    <div class="meta"></div>`;
+    <div class="meta"></div>
+    <div class="meta-sec"></div>`;
 
   const terminos = terminosParaResaltar(it.motivo, consultaActivaVista());
   pintarTextoResaltado(el.querySelector('h3'), it.objeto || '(sin objeto)', terminos);
@@ -839,11 +924,19 @@ function tarjeta(it) {
   if ((it.anuncios || 1) > 1) {
     meta.appendChild(pildora(`${it.anuncios} anuncios`, { clase: 'anuncios' }));
   }
-  if (it.ccaa) meta.appendChild(pildora(it.ccaa));
-  if (it.nivel_admin) meta.appendChild(pildora(it.nivel_admin));
-  if (it.procedimiento) meta.appendChild(pildora(it.procedimiento));
-  meta.appendChild(pildora(it.fuente));
-  if (it.estado_revision !== 'nuevo') meta.appendChild(pildora(it.estado_revision));
+
+  // Metadatos descriptivos en una línea limpia separada por «·», para que `.meta` quede
+  // solo con las señales que deciden.
+  const metaSec = el.querySelector('.meta-sec');
+  const sec = [
+    it.ccaa,
+    it.nivel_admin,
+    it.procedimiento,
+    it.fuente,
+    it.estado_revision && it.estado_revision !== 'nuevo' ? it.estado_revision : '',
+  ].filter(Boolean);
+  if (sec.length) metaSec.textContent = sec.join(' · ');
+  else metaSec.hidden = true;
 
   el.addEventListener('click', () => abrirPanel(it.id));
   return el;
@@ -858,7 +951,7 @@ async function cargarLista(reset = true) {
   // Sin `reset` esto es «Cargar más»: añade al final, así que no se vacía nada ni se
   // avisa de carga; lo que hay en pantalla sigue siendo válido.
   if (!reset && cargandoMas) return;
-  const carga = reset ? empezarCarga('lista') : null;
+  const carga = reset ? empezarCarga('lista', 'Cargando…', { tipo: 'lista' }) : null;
   const pasada = pasadas.get('lista');
   if (reset) offset = 0;
   else cargandoMas = true;
@@ -895,19 +988,27 @@ async function cargarLista(reset = true) {
   const fa = $('filtros-activos');
   if (activos.length) {
     fa.hidden = false;
-    fa.textContent = 'Filtrando por: ' + activos.join(' · ');
+    fa.textContent = '';
+    fa.appendChild(document.createTextNode('Filtrando por: '));
+    for (const f of activos) {
+      const chip = document.createElement('span');
+      chip.className = 'filtro-chip';
+      chip.appendChild(document.createTextNode(f.etiqueta));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'filtro-chip-x';
+      x.title = `Quitar filtro: ${f.etiqueta}`;
+      x.setAttribute('aria-label', `Quitar filtro: ${f.etiqueta}`);
+      x.textContent = '×';
+      x.addEventListener('click', f.quitar);
+      chip.appendChild(x);
+      fa.appendChild(chip);
+    }
     const btn = document.createElement('button');
     btn.className = 'quitar';
     btn.textContent = 'ver todas';
     btn.addEventListener('click', limpiarFiltros);
     fa.appendChild(btn);
-    if (filtroAnalitica) {
-      const quitar = document.createElement('button');
-      quitar.className = 'quitar';
-      quitar.textContent = 'quitar el de la Analítica';
-      quitar.addEventListener('click', () => { filtroAnalitica = null; cargarLista(); });
-      fa.appendChild(quitar);
-    }
   } else {
     fa.hidden = true;
   }

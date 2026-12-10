@@ -276,6 +276,65 @@ def _renovaciones(con, ambito, desde, hasta, nombre, clave):
     ]}
 
 
+def _competencia(con, ambito, desde, hasta, nombre, clave):
+    i = _tramo(clave, c.TRAMOS_COMPETENCIA[:-1])
+    miembros = []
+    for f in c._filas_competencia(con, ambito, desde, hasta):
+        n = f["num_ofertas"]
+        if n is not None and n > 0 and c._tramo_competencia(int(n)) == i:
+            miembros.append({
+                "g": f["g"],
+                "dato": {"texto": "1 oferta recibida" if int(n) == 1
+                                  else f"{int(n)} ofertas recibidas"},
+            })
+    return {"miembros": miembros, "orden": RECIENTE}
+
+
+def _niveles_admin(con, ambito, desde, hasta, nombre, clave):
+    elegido = _texto(clave, "el nivel de administración")
+    return {"orden": RECIENTE, "miembros": [
+        {"g": g, "dato": {"texto": nivel}}
+        for g, nivel in c._filas_niveles_admin(con, ambito, desde, hasta)
+        if nivel == elegido
+    ]}
+
+
+def _duracion(con, ambito, desde, hasta, nombre, clave):
+    i = _tramo(clave, c.TRAMOS_DURACION)
+    miembros = []
+    for f in c._filas_duracion(con, ambito, desde, hasta):
+        d, motivo = c._duracion_de(f["dur"])
+        if motivo is None and c._tramo_de(d, c.TRAMOS_DURACION) == i:
+            miembros.append({
+                "g": f["g"],
+                "dato": {"texto": f"{round(d)} meses de duración", "valor": d},
+            })
+    return {"miembros": miembros, "orden": VALOR_DESC}
+
+
+def _desiertas(con, ambito, desde, hasta, nombre, clave):
+    filas = c._filas_desiertas(con, ambito, desde, hasta)
+    if clave in ("desiertas", "anuladas"):
+        buscada = "desierta" if clave == "desiertas" else "anulada"
+        elegidas = [f for f in filas if f["clase"] == buscada]
+    elif (clave or "").startswith("tramo:"):
+        i = _tramo(clave[6:], c.TRAMOS_IMPORTE)
+        elegidas = [
+            f for f in filas
+            if f["clase"] != "adjudicada" and f["imp"] is not None
+            and c._tramo_de(f["imp"], c.TRAMOS_IMPORTE) == i
+        ]
+    else:
+        raise ValueError("la clave tiene que ser 'desiertas', 'anuladas' o 'tramo:<n>'")
+    miembros = []
+    for f in elegidas:
+        etiqueta = "anulada" if f["clase"] == "anulada" else "resuelta sin adjudicatario"
+        dato = ({"texto": etiqueta, "valor": f["imp"], "unidad": "eur"}
+                if f["imp"] is not None else {"texto": etiqueta})
+        miembros.append({"g": f["g"], "dato": dato})
+    return {"miembros": miembros, "orden": RECIENTE}
+
+
 # --- Fichas -----------------------------------------------------------------------------
 
 def _rep(e: dict) -> dict:
@@ -355,6 +414,10 @@ DESGLOSES = {
     ("analitica", "consultas"): _consultas,
     ("analitica", "incumbentes"): _incumbentes,
     ("analitica", "renovaciones"): _renovaciones,
+    ("analitica", "competencia"): _competencia,
+    ("analitica", "niveles-admin"): _niveles_admin,
+    ("analitica", "duracion"): _duracion,
+    ("analitica", "desiertas"): _desiertas,
     ("organismo", "meses"): _organismo_meses,
     ("organismo", "procedimiento"): _organismo_procedimiento,
     ("competidor", "anios"): _competidor_anios,

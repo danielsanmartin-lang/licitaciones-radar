@@ -75,7 +75,7 @@ const esMercado = (valor) => (valor || '').startsWith('categoria:');
 let ambitoAdjudicatarios = '';
 
 async function cargarAdjudicatarios() {
-  const carga = empezarCarga('lista-adjudicatarios');
+  const carga = empezarCarga('lista-adjudicatarios', 'Cargando…', { tipo: 'lista' });
   const cont = $('lista-adjudicatarios');
   $('adjudicatarios-contador').textContent = '';
   const q = $('adjudicatarios-q').value.trim();
@@ -209,6 +209,7 @@ function botonEstrella(tipo, nombre, activo) {
       await cambiarFavorito(tipo, nombre, !marcado);
       marcado = !marcado;
       pintar();
+      avisarToast(marcado ? 'Añadido a favoritos' : 'Quitado de favoritos');
     } catch { /* se queda como estaba, que es la verdad */ }
   });
   return b;
@@ -232,6 +233,7 @@ function pintarFavoritoFicha(tipoFicha, nombre, activo) {
       await cambiarFavorito(tipo, nombre, !marcado);
       marcado = !marcado;
       pintar();
+      avisarToast(marcado ? 'Añadido a favoritos' : 'Quitado de favoritos');
     } catch { /* se queda como estaba */ }
   };
 }
@@ -298,7 +300,8 @@ let ambitoOrganismos = '';
 
 async function cargarOrganismos() {
   const carga = empezarCarga('lista-organismos', esMercado(ambitoOrganismos)
-    ? 'Cargando… con una temática, la primera vez tarda unos segundos' : 'Cargando…');
+    ? 'Cargando… con una temática, la primera vez tarda unos segundos' : 'Cargando…',
+    { tipo: 'lista' });
   const cont = $('lista-organismos');
   $('organismos-contador').textContent = '';
   let d;
@@ -1126,7 +1129,8 @@ async function cargarDesglose(mas = false) {
     $('desglose-mas').hidden = true;
   }
   const carga = mas ? null : empezarCarga('lista-desglose', esMercado(f.ambito)
-    ? 'Buscando… con una temática, la primera vez tarda unos segundos' : 'Buscando…');
+    ? 'Buscando… con una temática, la primera vez tarda unos segundos' : 'Buscando…',
+    { tipo: 'lista' });
   const p = ponerAmbito(new URLSearchParams({
     origen: x.origen, bloque: x.bloque, clave: x.clave,
     offset: desgloseCargados, limite: LIMITE_DESGLOSE,
