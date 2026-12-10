@@ -773,6 +773,15 @@ total; si alguno quedó desierto, solo los adjudicados contra su propio presupue
 descargado antes de la 2.9.0 no trae ese detalle, así que sus anuncios con varios lotes
 se quedan fuera hasta que se vuelva a procesar ese histórico.
 
+Para dar la de un organismo hay que pasar por las bajas de toda la IT, unos 70.000
+expedientes: 5 s con el disco en frío, nada más abrir la aplicación. Hasta la 2.10.0 lo
+pagaba la primera ficha que se abría, y la primera después de cada búsqueda, porque lo
+nuevo invalida lo calculado. Taparlo con la pantalla de arranque no bastaba: en esa misma
+pantalla corre la búsqueda, que lo vuelve a invalidar. Desde la 2.10.1 lo calcula por
+detrás un hilo del servidor (`radar/precalentar.py`), al arrancar y al acabar cada
+búsqueda, y mientras se busca o se recalcula la ficha usa lo último calculado: unas pocas
+licitaciones nuevas no mueven una mediana de 70.000.
+
 **Cómo se sabe qué contrato renueva a cuál.** La fuente no lo dice, así que se deduce: el
 mismo órgano, publicado al menos tres meses después y con un objeto parecido (palabras en
 común, como con las consultas previas); de los candidatos, el más parecido, y cada

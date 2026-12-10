@@ -816,6 +816,15 @@ some were left void, only the awarded ones against their own budget. What was do
 before 2.9.0 lacks that detail, so its multi-lot notices stay out until that history is
 processed again.
 
+Giving a body's figure means going through the discounts of all IT, some 70,000
+procurement files: 5 s with a cold disk, right after opening the app. Up to 2.10.0 the
+first ficha opened paid for it, and so did the first one after each search, because new
+data invalidates what was computed. Hiding it behind the startup screen was not enough:
+the search runs on that same screen and invalidates it again. Since 2.10.1 a server thread
+computes it in the background (`radar/precalentar.py`), at startup and when each search
+ends, and while a search or a recompute is running the ficha uses the last result: a few
+new tenders do not move a median over 70,000.
+
 **How a contract is matched to its renewal.** The source does not say, so it is inferred:
 the same body, published at least three months later and with a similar subject (words in
 common, as with market consultations); of the candidates, the most similar, and each
