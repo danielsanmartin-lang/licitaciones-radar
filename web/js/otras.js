@@ -105,7 +105,8 @@ async function cargarOtras(reset = true) {
   const carga = reset
     ? empezarCarga('otras-lista', $('otras-vivas').checked
         ? 'Cargando…'
-        : 'Cargando… con las cerradas son cientos de miles y puede tardar unos segundos')
+        : 'Cargando… con las cerradas son cientos de miles y puede tardar unos segundos',
+      { tipo: 'lista' })
     : null;
   const pasada = pasadas.get('otras-lista');
   if (reset) otrasOffset = 0;

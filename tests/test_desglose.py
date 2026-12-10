@@ -99,6 +99,8 @@ class Base(unittest.TestCase):
                 procedimiento=azar.choice(PROCEDIMIENTOS + [None]),
                 objeto=azar.choice(OBJETOS) if n % 3 else f"Objeto distinto {n}",
                 clave_grupo=grupo, expediente=f"EXP-{n}",
+                nivel_admin=azar.choice(["AGE", "CCAA", "Local", "Universidad", None]),
+                duracion_meses=azar.choice([3.0, 12.0, 24.0, 48.0, 240.0, None]),
             )
             limite = pub + timedelta(days=azar.choice([-3, 7, 15, 25, 40, 90, 500]))
             vivo = azar.random() < 0.15
@@ -113,6 +115,14 @@ class Base(unittest.TestCase):
             adjudicado = pub + timedelta(days=azar.randint(20, 200))
             if adjudicado > HOY:
                 continue
+            if n % 19 == 0:
+                self.alta(
+                    f"{n}-sin", perfiles=perfiles, categoria=categoria,
+                    fecha_publicacion=adjudicado.isoformat(),
+                    estado="anulada" if n % 38 == 0 else "resuelta",
+                    importe_sin_iva=presupuesto,
+                    lote_num="2" if n % 11 == 0 else None, **comunes)
+                continue
             importe = azar.choice([presupuesto, presupuesto * 0.9, presupuesto * 0.7,
                                    presupuesto * 0.3, presupuesto * 1.1])
             ganador = EMPRESAS[azar.randrange(len(EMPRESAS))]
@@ -123,6 +133,7 @@ class Base(unittest.TestCase):
                 importe_sin_iva=presupuesto, importe_adjudicacion=importe,
                 adjudicatario=ganador, fecha_adjudicacion=adjudicado.isoformat(),
                 fecha_fin_prevista=fin.isoformat(),
+                num_ofertas=azar.choice([1, 2, 5, 8, None]),
                 lote_num="2" if n % 11 == 0 else None, **comunes)
             self.version(primero, "publicada", pub.isoformat())
             self.version(primero, "adjudicada", adjudicado.isoformat(), anterior="publicada")
@@ -221,6 +232,16 @@ class TestParidad(Base):
         igual(inc["renovaciones"] - inc["repite"], bloque="incumbentes", clave="cambia")
         for m in d["renovaciones"]["por_mes"]:
             igual(m["contratos"], bloque="renovaciones", clave=m["mes"])
+        for i, tramo in enumerate(d["competencia"]["tramos"]):
+            igual(tramo["expedientes"], bloque="competencia", clave=str(i))
+        for x in d["niveles_admin"]["niveles"]:
+            igual(x["expedientes"], bloque="niveles-admin", clave=x["nivel"])
+        for i, tramo in enumerate(d["duracion"]["tramos"]):
+            igual(tramo["expedientes"], bloque="duracion", clave=str(i))
+        igual(d["desiertas"]["desiertas"], bloque="desiertas", clave="desiertas")
+        igual(d["desiertas"]["anuladas"], bloque="desiertas", clave="anuladas")
+        for i, tramo in enumerate(d["desiertas"]["por_tramo_importe"]):
+            igual(tramo["sin_ganador"], bloque="desiertas", clave=f"tramo:{i}")
         return d, comprobados
 
     def test_cada_elemento_de_la_analitica_es_su_lista(self):

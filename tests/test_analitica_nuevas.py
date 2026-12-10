@@ -213,5 +213,95 @@ class TestResumenUnAnioAntes(Base):
         self.assertNotIn("anterior", consultas.resumen_novedades(self.con, "busqueda"))
 
 
+class TestAnaliticaAmpliada(Base):
+    def test_competencia_criterios_baja_por_ofertas_y_dispersion(self):
+        for i in range(16):
+            n_of = 1 if i < 6 else 4
+            pres = 100_000.0
+            adj = 95_000.0 if n_of == 1 else 80_000.0
+            self.alta(
+                f"c{i}",
+                num_ofertas=n_of,
+                oferta_mas_baja=adj if n_of >= 2 else None,
+                oferta_mas_alta=96_000.0 if n_of >= 2 else None,
+                importe_sin_iva=pres,
+                importe_adjudicacion=adj,
+                peso_precio=50.0,
+                peso_tecnico=50.0,
+                peso_subjetivo=20.0,
+                fecha_publicacion=hace(20),
+            )
+        comp = consultas._bloque_competencia(self.con, consultas.Ambito(), None, None)
+        self.assertTrue(comp["suficiente"])
+        self.assertTrue(comp["criterios_mezcla"]["suficiente"])
+        self.assertEqual(comp["criterios_mezcla"]["precio"], 50.0)
+        self.assertEqual(comp["criterios_mezcla"]["tecnico_auto"], 30.0)
+        self.assertEqual(comp["criterios_mezcla"]["subjetivo"], 20.0)
+        bajas = {b["etiqueta"]: b for b in comp["baja_por_ofertas"]}
+        self.assertEqual(bajas["1 oferta"]["baja_mediana"], 5.0)
+        self.assertEqual(bajas["4–6"]["baja_mediana"], 20.0)
+        self.assertEqual(bajas["2–3"]["baja_mediana"], None)
+        self.assertTrue(comp["dispersion"]["suficiente"])
+        self.assertIsNotNone(comp["dispersion"]["p25"])
+
+    def test_duracion_y_prorrogas(self):
+        for i in range(20):
+            self.alta(
+                f"d{i}",
+                duracion_meses=12.0 if i < 10 else 24.0,
+                prorroga_meses=12.0 if i % 2 == 0 else None,
+                prorroga_texto="12 meses" if i % 2 == 0 else None,
+            )
+        self.alta("d-out", duracion_meses=999.0)
+        d = consultas._bloque_duracion(self.con, consultas.Ambito(), None, None)
+        self.assertTrue(d["suficiente"])
+        self.assertEqual(d["con_duracion"], 20)
+        self.assertEqual(d["mediana_meses"], 18.0)
+        self.assertEqual(d["con_prorroga"], 10)
+        self.assertEqual(d["mediana_prorroga_meses"], 12.0)
+        self.assertEqual(d["excluidos"][0]["expedientes"], 1)
+
+    def test_desiertas_distingue_anuladas_y_resueltas_sin_ganador(self):
+        for i in range(16):
+            self.alta(f"adj{i}", estado="adjudicada", adjudicatario="Acme SL",
+                      importe_sin_iva=50_000)
+        for i in range(3):
+            self.alta(f"des{i}", estado="resuelta", adjudicatario=None,
+                      importe_sin_iva=15_000)
+        self.alta("res-con-ganador", estado="resuelta", adjudicatario="Beta SL",
+                  importe_sin_iva=50_000)
+        for i in range(2):
+            self.alta(f"anu{i}", estado="anulada", adjudicatario=None,
+                      importe_sin_iva=15_000)
+        des = consultas._bloque_desiertas(self.con, consultas.Ambito(), None, None)
+        self.assertTrue(des["suficiente"])
+        self.assertEqual(des["cerrados"], 22)
+        self.assertEqual(des["adjudicadas"], 17)
+        self.assertEqual(des["desiertas"], 3)
+        self.assertEqual(des["anuladas"], 2)
+        self.assertEqual(des["sin_ganador"], 5)
+
+    def test_actividad_y_comparativa_perfiles(self):
+        id1 = self.alta("a1", perfil="Alfa", importe_sin_iva=40_000)
+        self.alta("a2", perfil="Alfa", importe_sin_iva=60_000)
+        self.alta("b1", perfil="Beta", importe_sin_iva=120_000)
+        db.fijar_revision(self.con, id1, estado="descartado", motivo_descarte="importe bajo")
+        self.con.commit()
+        act = consultas._bloque_actividad(self.con, consultas.Ambito())
+        self.assertEqual(act["total"], 3)
+        estados = {e["clave"]: e["expedientes"] for e in act["estados"]}
+        self.assertEqual(estados["descartado"], 1)
+        self.assertEqual(estados["nuevo"], 2)
+        self.assertEqual(act["motivos_descarte"], [{"motivo": "importe bajo", "expedientes": 1}])
+        comp_tabla = consultas._bloque_comparativa_perfiles(self.con, consultas.Ambito(), None, None)
+        self.assertEqual(comp_tabla["modo"], "tabla")
+        self.assertEqual({p["perfil"] for p in comp_tabla["perfiles"]}, {"Alfa", "Beta"})
+        comp_ref = consultas._bloque_comparativa_perfiles(
+            self.con, consultas.Ambito(perfil="Alfa"), None, None)
+        self.assertEqual(comp_ref["modo"], "referencia")
+        self.assertIn("importe_mediano", comp_ref["referencia"])
+        self.assertIsNone(consultas.analitica(self.con, categoria="ciberseguridad")["actividad"])
+
+
 if __name__ == "__main__":
     unittest.main()

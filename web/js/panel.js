@@ -159,6 +159,14 @@ function enlaceFicha(texto, tipo, nombre, ambito = '') {
 // La cabecera de la vista sale de su propia sección: `data-titulo`, `data-icono`,
 // `data-tono` y el párrafo `.intro`. Es marcado estático de `index.html`, nunca texto de un
 // pliego, y por eso puede ir por `innerHTML` (lleva algún `<strong>`).
+function actualizarAccionesVista(vista) {
+  const caja = $('vista-acciones');
+  if (!caja) return;
+  for (const el of caja.querySelectorAll('[data-en-vista]')) {
+    el.hidden = el.dataset.enVista !== vista;
+  }
+}
+
 function pintarCabecera(vista) {
   const sec = $('vista-' + vista);
   $('vista-titulo').textContent = sec.dataset.titulo || '';
@@ -166,6 +174,9 @@ function pintarCabecera(vista) {
   $('vista-sub').innerHTML = intro ? intro.innerHTML : '';
   $('vista-icono').className = `vista-icono tono-${sec.dataset.tono || 'acento'}`;
   $('vista-icono-uso').setAttribute('href', '#' + (sec.dataset.icono || 'ico-bandeja'));
+  actualizarAccionesVista(vista);
+  const cab = document.querySelector('.vista-cabecera');
+  if (cab) cab.classList.remove('con-scroll');
   document.title = vista === 'bandeja' ? 'Radar de Licitaciones'
     : `${sec.dataset.titulo} · Radar de Licitaciones`;
 }
@@ -414,15 +425,40 @@ async function abrirPanel(id) {
   ].filter(([, v]) => v);
   const finFicha = { fin_origen: d.fin_origen, fin_base: d.fin_base, duracion_meses: d.duracion_meses };
 
+  // Tira compacta de resumen ejecutivo arriba de la ficha: importe, plazo/estado y señal
+  // competitiva (criterios o nº de ofertas).
+  const impResumen = d.importe_adjudicacion
+    ? ['Adjudicado', fmtImporte(d.importe_adjudicacion)]
+    : ['Importe', fmtImporte(d.importe_referencia)];
+  let plazoResumen = ['Estado', d.estado || '—'];
+  if (d.sda && d.dias_restantes !== null && d.dias_restantes !== undefined && d.dias_restantes >= 0) {
+    plazoResumen = ['Adhesiones SDA', fmtFecha(d.fecha_limite_presentacion)];
+  } else if (d.fecha_limite_presentacion) {
+    const dr = d.dias_restantes;
+    const suf = dr === null || dr === undefined ? ''
+      : dr < 0 ? ' (vencido)' : dr === 0 ? ' (hoy)' : ` (${dr} d)`;
+    plazoResumen = ['Plazo', fmtFecha(d.fecha_limite_presentacion) + suf];
+  } else if (d.fecha_fin_prevista || d.fecha_fin_estimada) {
+    plazoResumen = ['Fin contrato', fmtFecha(d.fecha_fin_prevista || d.fecha_fin_estimada)];
+  }
+  const senalResumen = d.num_ofertas > 0
+    ? ['Ofertas', d.num_ofertas === 1 ? '1 oferta' : `${d.num_ofertas} ofertas`]
+    : critRes ? ['Criterios', critRes.texto] : null;
+  const kpisPanel = [impResumen, plazoResumen, senalResumen].filter(Boolean);
+
   const cont = $('panel-contenido');
   cont.dataset.id = id;
   cont.innerHTML = `
-    <h2></h2>
-    <div class="panel-copiar">
-      <button class="boton-sec" id="p-copiar" title="Copia la ficha con formato, para pegarla en Slack o en un correo">
-        <svg class="ico" aria-hidden="true"><use href="#ico-copiar"/></svg>Copiar ficha</button>
-      <span id="p-copiado" class="guardado"></span>
+    <div class="panel-cabecera">
+      <h2></h2>
+      <div class="panel-copiar">
+        <button class="boton-sec" id="p-copiar" title="Copia la ficha con formato, para pegarla en Slack o en un correo">
+          <svg class="ico" aria-hidden="true"><use href="#ico-copiar"/></svg>Copiar ficha</button>
+        <span id="p-copiado" class="guardado"></span>
+      </div>
+      <div class="acciones" id="p-acciones"></div>
     </div>
+    <div class="panel-resumen" id="p-resumen"></div>
     <dl>${campos.map(([k]) => `<div class="campo"><dt>${k}</dt><dd data-c="${k}"></dd></div>`).join('')}</dl>
     <h4>Por qué ha entrado</h4>
     <div class="motivo" id="p-motivo"></div>
@@ -443,14 +479,21 @@ async function abrirPanel(id) {
       <h4>Bajas de este organismo</h4>
       <ul class="bajas-lineas"></ul>
     </div>
-    <h4>Triaje</h4>
-    <div class="acciones" id="p-acciones"></div>
+    <h4>Notas</h4>
     <textarea id="p-notas" placeholder="Notas: con quién hablar, qué preguntar, decisión tomada…"></textarea>
     <div><button class="boton-sec" id="p-guardar">Guardar notas</button><span id="p-ok" class="guardado"></span></div>
     <h4>Enlaces y documentos</h4>
     <div class="enlaces" id="p-enlaces"></div>
     <h4>Historial</h4>
     <ul class="hist" id="p-hist"></ul>`;
+
+  const resPanel = $('p-resumen');
+  for (const [t, v] of kpisPanel) {
+    const kpi = crear('div', 'panel-kpi');
+    kpi.appendChild(crear('span', 'panel-kpi-t', t));
+    kpi.appendChild(crear('strong', 'panel-kpi-v', v));
+    resPanel.appendChild(kpi);
+  }
 
   const terminos = terminosParaResaltar(d.motivo, consultaActivaVista());
   pintarTextoResaltado(cont.querySelector('h2'), d.objeto || '(sin objeto)', terminos);
@@ -497,6 +540,7 @@ async function abrirPanel(id) {
     const ficha = fichaParaCopiar(d, camposCopia, finFicha);
     const ok = await copiarAlPortapapeles(ficha.html, ficha.texto);
     $('p-copiado').textContent = ok ? 'copiada' : 'no se ha podido copiar';
+    if (ok) avisarToast('Ficha copiada al portapapeles');
     setTimeout(() => ($('p-copiado').textContent = ''), 1800);
   });
   const temas = (d.categorias || []).filter((c) => !TEMAS.resto || c !== TEMAS.resto.clave);
@@ -879,9 +923,11 @@ async function guardarNotasPendientes() {
 
 function avisarNotasGuardadas() {
   const ok = $('p-ok');
-  if (!ok) return;
-  ok.textContent = 'guardado';
-  setTimeout(() => { ok.textContent = ''; }, 1800);
+  if (ok) {
+    ok.textContent = 'guardado';
+    setTimeout(() => { ok.textContent = ''; }, 1800);
+  }
+  avisarToast('Notas guardadas');
 }
 
 // --- Triaje sin recargar la lista ---------------------------------------------

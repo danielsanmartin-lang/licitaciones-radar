@@ -133,11 +133,21 @@ $('guardar-perfiles').addEventListener('click', () => guardarAjustes());
 
 // Tema (Automático / Claro / Oscuro), guardado en localStorage.
 const TEMA_APP = 'tema-app';
+const TEMAS_CICLO = ['auto', 'claro', 'oscuro'];
+const TEMAS_META = {
+  auto: { ico: '#ico-tema', txt: 'Auto', titulo: 'Tema: Automático según macOS (pulsa para cambiar)' },
+  claro: { ico: '#ico-sol', txt: 'Claro', titulo: 'Tema: Claro (pulsa para cambiar)' },
+  oscuro: { ico: '#ico-luna', txt: 'Oscuro', titulo: 'Tema: Oscuro (pulsa para cambiar)' },
+};
 function aplicarTema(valor) {
   const limpio = valor === 'claro' || valor === 'oscuro' ? valor : 'auto';
   if (limpio === 'auto') delete document.documentElement.dataset.tema;
   else document.documentElement.dataset.tema = limpio;
   $('tema-app').value = limpio;
+  const meta = TEMAS_META[limpio];
+  if ($('tema-rapido-ico')) $('tema-rapido-ico').setAttribute('href', meta.ico);
+  if ($('tema-rapido-txt')) $('tema-rapido-txt').textContent = meta.txt;
+  if ($('tema-rapido')) $('tema-rapido').title = meta.titulo;
   try { localStorage.setItem(TEMA_APP, limpio); } catch { /* sin almacén */ }
 }
 try {
@@ -146,6 +156,15 @@ try {
   aplicarTema('auto');
 }
 $('tema-app').addEventListener('change', (e) => aplicarTema(e.target.value));
+$('tema-rapido').addEventListener('click', () => {
+  const actual = $('tema-app').value || 'auto';
+  const sig = TEMAS_CICLO[(TEMAS_CICLO.indexOf(actual) + 1) % TEMAS_CICLO.length];
+  aplicarTema(sig);
+});
+$('cuerpo').addEventListener('scroll', () => {
+  const cab = document.querySelector('.vista-cabecera');
+  if (cab) cab.classList.toggle('con-scroll', $('cuerpo').scrollTop > 4);
+}, { passive: true });
 $('tab-novedades').addEventListener('click', async () => {
   soloNovedades = !soloNovedades;
   $('tab-novedades').classList.toggle('activo', soloNovedades);
@@ -180,6 +199,28 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key) && !enArranque) {
     e.preventDefault();
     mostrarVista(VISTAS[Number(e.key) - 1]);
+    return;
+  }
+  // ↑ / ↓ (y j / k) para recorrer la lista de licitaciones con la ficha al lado.
+  if (!enArranque && (!$('adjudicadas') || $('adjudicadas').hidden)
+      && !e.metaKey && !e.ctrlKey && !e.altKey
+      && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'j' || e.key === 'k')) {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+      return;
+    }
+    const sec = $('vista-' + vistaActual);
+    const tarjetas = sec ? [...sec.querySelectorAll('.tarjeta[data-id]')] : [];
+    if (!tarjetas.length) return;
+    const paso = (e.key === 'ArrowDown' || e.key === 'j') ? 1 : -1;
+    const idx = tarjetas.findIndex((el) => el.classList.contains('seleccionada'));
+    const destino = idx === -1
+      ? (paso > 0 ? 0 : tarjetas.length - 1)
+      : Math.max(0, Math.min(tarjetas.length - 1, idx + paso));
+    e.preventDefault();
+    const elegida = tarjetas[destino];
+    elegida.scrollIntoView({ block: 'nearest' });
+    abrirPanel(Number(elegida.dataset.id));
   }
 });
 

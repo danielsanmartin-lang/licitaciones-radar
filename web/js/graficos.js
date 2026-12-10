@@ -199,11 +199,16 @@ function conExplicacion(marca, titulo, texto) {
 // `puntos`: [{ etiqueta, valor, valor2?, parcial?, titulo?, alPulsar?, pista? }]. Con
 // `alPulsar`, la columna lleva a sus expedientes (ver `irADesglose`).
 function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
-                            etiquetarTodo = false } = {}) {
+                            etiquetarTodo = false, medianaIndice = -1,
+                            mostrarPct = false } = {}) {
   const maximo = Math.max(0, ...puntos.map((p) => p.valor || 0),
-                          ...puntos.map((p) => p.valor2 ?? 0));
+                          ...puntos.map((p) => p.valor2 ?? 0),
+                          ...puntos.map((p) => p.proyeccion ?? 0));
   const { tope, paso } = escalaBonita(maximo);
   const pct = (v) => (100 * (v || 0) / tope).toFixed(2);
+  const sumaValores = mostrarPct
+    ? puntos.reduce((s, p) => s + (p.valor || 0), 0)
+    : 0;
 
   const fig = crear('div', 'columnas');
   const area = crear('div', 'col-area');
@@ -220,33 +225,49 @@ function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
   const capaPuntos = crear('div', 'col-plot col-puntos');
   capaPuntos.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
   const linea = [];
+  let ultimoParcial2 = false;
 
   puntos.forEach((p, i) => {
     const col = crear('div', 'col');
     col.tabIndex = 0;
-    const barra = crear('div', p.parcial ? 'col-barra parcial' : 'col-barra');
+    const esMediana = medianaIndice === i;
+    const barra = crear('div',
+      'col-barra' + (p.parcial ? ' parcial' : '') + (esMediana ? ' mediana' : ''));
     barra.style.height = `${pct(p.valor)}%`;
     col.appendChild(barra);
     if (etiquetarTodo) {
-      const cifra = crear('span', 'col-valor', formato(p.valor));
+      const cifra = crear('span', 'col-valor' + (esMediana ? ' mediana' : ''), formato(p.valor));
       cifra.style.bottom = `calc(${pct(p.valor)}% + 4px)`;
       col.appendChild(cifra);
     }
     plot.appendChild(col);
 
     const hueco = crear('div', 'col-hueco');
+    if (p.proyeccion !== undefined && p.proyeccion !== null) {
+      const proy = crear('span', 'col-proyeccion');
+      proy.style.bottom = `${pct(p.proyeccion)}%`;
+      hueco.appendChild(proy);
+    }
     if (p.valor2 !== undefined && p.valor2 !== null) {
       // El del mes en curso, hueco: su dato está a medias y no se lee como los demás.
       const punto = crear('span', p.parcial2 ? 'col-punto parcial' : 'col-punto');
       punto.style.bottom = `${pct(p.valor2)}%`;
       hueco.appendChild(punto);
       linea.push(`${i + 0.5},${(100 - pct(p.valor2)).toFixed(2)}`);
+      ultimoParcial2 = Boolean(p.parcial2);
     }
     capaPuntos.appendChild(hueco);
 
-    const filas = [{ valor: formato(p.valor), nombre: serie, clase: 'serie-1' }];
+    const pctTxt = sumaValores > 0
+      ? ` · ${Math.round(100 * (p.valor || 0) / sumaValores)} %`
+      : '';
+    const nombreSerie = `${serie}${pctTxt}${esMediana ? ' (tramo de la mediana)' : ''}`;
+    const filas = [{ valor: formato(p.valor), nombre: nombreSerie, clase: 'serie-1' }];
     if (p.valor2 !== undefined && p.valor2 !== null) {
       filas.push({ valor: formato(p.valor2), nombre: serie2, clase: 'serie-2' });
+    }
+    if (p.proyeccion !== undefined && p.proyeccion !== null) {
+      filas.push({ valor: `~${formato(p.proyeccion)}`, nombre: 'ritmo estimado mes completo', clase: 'serie-2' });
     }
     if (p.detalle) filas.push({ valor: '', nombre: p.detalle });
     // Una columna es una sola marca para las dos series: el punto de la línea no recibe
@@ -266,18 +287,31 @@ function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
     svg.setAttribute('viewBox', `0 0 ${n} 100`);
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('aria-hidden', 'true');
-    const poli = document.createElementNS(ns, 'polyline');
-    poli.setAttribute('points', linea.join(' '));
-    poli.setAttribute('vector-effect', 'non-scaling-stroke');
-    svg.appendChild(poli);
+    const solida = ultimoParcial2 && linea.length > 2 ? linea.slice(0, -1) : (ultimoParcial2 ? [] : linea);
+    if (solida.length > 1) {
+      const poli = document.createElementNS(ns, 'polyline');
+      poli.setAttribute('points', solida.join(' '));
+      poli.setAttribute('vector-effect', 'non-scaling-stroke');
+      svg.appendChild(poli);
+    }
+    if (ultimoParcial2 && linea.length >= 2) {
+      const poliP = document.createElementNS(ns, 'polyline');
+      poliP.setAttribute('class', 'col-linea-parcial');
+      poliP.setAttribute('points', linea.slice(-2).join(' '));
+      poliP.setAttribute('vector-effect', 'non-scaling-stroke');
+      svg.appendChild(poliP);
+    }
     area.appendChild(svg);
   }
-  if (linea.length) area.appendChild(capaPuntos);
+  if (linea.length || puntos.some((p) => p.proyeccion != null)) area.appendChild(capaPuntos);
   fig.appendChild(area);
 
   const ejes = crear('div', 'col-ejes');
   ejes.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
-  for (const p of puntos) ejes.appendChild(crear('span', '', p.etiqueta));
+  puntos.forEach((p, i) => {
+    const sp = crear('span', medianaIndice === i ? 'mediana-eje' : '', p.etiqueta);
+    ejes.appendChild(sp);
+  });
   fig.appendChild(ejes);
   return fig;
 }
@@ -309,6 +343,14 @@ function filaBarra(etiqueta, pct, texto, opciones = {}) {
   // Las de órganos y empresas llevan a su ficha; las demás, a sus expedientes.
   if (opciones.alPulsar) hacerPulsable(fila, opciones.alPulsar);
   return fila;
+}
+
+// Una barra donde el carril es el 100 % del actor y el relleno su porcentaje real
+// (p. ej. 2 de 2 = 100 %, no una rayita junto a 5 de 15).
+function filaBarraProporcion(etiqueta, parte, total, opciones = {}) {
+  const pct = total > 0 ? Math.min(100, 100 * parte / total) : 0;
+  const texto = `${fmtEntero(parte)} de ${fmtEntero(total)} (${Math.round(pct)} %)`;
+  return filaBarra(etiqueta, pct, texto, { ...opciones, apilada: true });
 }
 
 // Un todo partido en sus partes, con 2 px de fondo entre segmento y segmento en lugar de
@@ -355,13 +397,22 @@ function barraApilada(partes) {
   return caja;
 }
 
-// La cabecera de cada tarjeta: título, la pregunta que responde y, si la hay, la cifra que
-// la responde en grande.
-function bloqueAnalitica(titulo, pregunta, ancla) {
+// La cabecera de cada tarjeta: título, alcance opcional o controles, y la pregunta.
+function bloqueAnalitica(titulo, pregunta, ancla, { alcance = '', controles = null } = {}) {
   const el = crear('section', 'bloque');
   if (ancla) el.id = `bloque-${ancla}`;
   const cab = crear('header', 'bloque-cab');
-  cab.appendChild(crear('h3', '', titulo));
+  if (alcance || controles) {
+    const fila = crear('div', 'bloque-cab-fila');
+    fila.appendChild(crear('h3', '', titulo));
+    const der = crear('div', 'bloque-cab-der');
+    if (alcance) der.appendChild(crear('span', 'bloque-alcance', alcance));
+    if (controles) der.appendChild(controles);
+    fila.appendChild(der);
+    cab.appendChild(fila);
+  } else {
+    cab.appendChild(crear('h3', '', titulo));
+  }
   cab.appendChild(crear('p', 'pregunta', pregunta));
   el.appendChild(cab);
   return el;
@@ -433,14 +484,14 @@ function tituloTramo(t, unidad, prefijo = '') {
 }
 
 // Con `alPulsar(i, t)`, cada tramo con algo dentro lleva a sus expedientes.
-function columnasDeTramos(tramos, unidad, serie, alPulsar = null) {
+function columnasDeTramos(tramos, unidad, serie, alPulsar = null, { medianaIndice = -1 } = {}) {
   return columnas(tramos.map((t, i) => ({
     etiqueta: etiquetaTramo(t, unidad),
     titulo: tituloTramo(t, unidad),
     valor: t.expedientes,
     alPulsar: alPulsar && t.expedientes ? () => alPulsar(i, t) : null,
     pista: pistaVer(t.expedientes),
-  })), { serie, etiquetarTodo: true });
+  })), { serie, etiquetarTodo: true, medianaIndice, mostrarPct: true });
 }
 
 // La rampa secuencial: de 0 a `maximo` en a lo sumo cinco tramos de números redondos.
@@ -535,20 +586,25 @@ function mapaBaldosas(valores, { formato = fmtEntero, alPulsar = null } = {}) {
   return caja;
 }
 
-// Un órgano por fila y los doce meses, con la cifra dentro de cada celda que no es cero.
-// Con `alPulsar(organo, mes)` (mes de 0 a 11), cada celda con algo lleva a sus expedientes.
-function mapaCalor(filas, maximo, ambito = '', alPulsar = null) {
+// Un órgano por fila y los doce meses, con la cifra dentro de cada celda que no es cero
+// y el total a la derecha. Con `alPulsar(organo, mes)` (mes de 0 a 11), cada celda lleva a
+// sus expedientes.
+function mapaCalor(filas, maximo, ambito = '', alPulsar = null, { mesActual = null } = {}) {
   const esc = escalaLineal(maximo);
-  const rejilla = crear('div', 'calor');
+  const rejilla = crear('div', 'calor calor-con-total');
   rejilla.appendChild(crear('span', ''));
-  for (const m of MESES_CORTOS) rejilla.appendChild(crear('span', 'calor-mes', m));
+  MESES_CORTOS.forEach((m, i) => {
+    rejilla.appendChild(crear('span', mesActual === i ? 'calor-mes calor-actual' : 'calor-mes', m));
+  });
+  rejilla.appendChild(crear('span', 'calor-mes calor-total-cab', 'Total'));
   for (const f of filas) {
     const nombre = crear('span', 'calor-organo');
     nombre.appendChild(enlaceFicha(f.organo, 'organismo', f.organo, ambito));
     nombre.title = f.organo;
     rejilla.appendChild(nombre);
     f.meses.forEach((n, i) => {
-      const celda = crear('span', `calor-celda ${esc.pasoDe(n)}`, n ? String(n) : '');
+      const clase = `calor-celda ${esc.pasoDe(n)}${mesActual === i ? ' calor-actual' : ''}`;
+      const celda = crear('span', clase, n ? String(n) : '');
       celda.tabIndex = 0;
       if (alPulsar && n) hacerPulsable(celda, () => alPulsar(f.organo, i));
       conTooltip(celda, `${f.organo} · ${MESES_CORTOS[i]}`,
@@ -556,6 +612,7 @@ function mapaCalor(filas, maximo, ambito = '', alPulsar = null) {
                  alPulsar && n ? pistaVer(n) : '');
       rejilla.appendChild(celda);
     });
+    rejilla.appendChild(crear('span', 'calor-total', fmtEntero(f.total)));
   }
   const caja = crear('div', 'mapa');
   caja.appendChild(rejilla);
