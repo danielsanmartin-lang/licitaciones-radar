@@ -298,7 +298,7 @@ function tarjetaProspecto(it, tipo) {
   // Una UTE de seis razones sociales no cabe y se recorta: el nombre entero, al pasar el ratón.
   const incumbente = pildora('incumbente: ', { clase: 'incumbente', titulo: it.adjudicatario || '' });
   incumbente.lastChild.appendChild(it.adjudicatario
-    ? enlaceFicha(it.adjudicatario, 'competidor', it.adjudicatario)
+    ? enlacesEmpresas(it.adjudicatario)
     : document.createTextNode('no publicado'));
   meta.appendChild(incumbente);
   meta.appendChild(pildora(fmtImporte(it.importe), { clase: 'importe' }));

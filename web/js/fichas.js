@@ -434,7 +434,7 @@ function bloqueVencen(d, ambito, pregunta, conOrgano = false) {
     if (origen) fila.appendChild(origen);
     const det = crear('span', 'detalle');
     det.appendChild(document.createTextNode(`${fmtImporte(v.importe)} · `));
-    det.appendChild(enlaceFicha(v.adjudicatario, 'competidor', v.adjudicatario, ambito));
+    det.appendChild(enlacesEmpresas(v.adjudicatario, ambito));
     if (conOrgano && v.organo) {
       det.appendChild(document.createTextNode(' · '));
       det.appendChild(enlaceFicha(v.organo, 'organismo', v.organo, ambito));
@@ -962,7 +962,7 @@ function pintarFichaCompetidor(cont, d, ambito) {
   const c = d.cifras;
   cont.appendChild(filaCifras([
     ['Expedientes ganados', fmtEntero(c.ganados), `en ${fmtEntero(c.organismos)} organismos`],
-    ['Importe adjudicado', fmtImporteCorto(c.importe), 'el mayor publicado de cada uno'],
+    ['Importe adjudicado', fmtImporteCorto(c.importe), 'su parte, si lo ganó con otras'],
     c.baja_comparables >= MINIMO_MEDIANA_FICHA &&
       ['Baja mediana', `${fmtDecimal(c.baja_mediana)} %`,
        `de ${fmtEntero(c.baja_comparables)} adjudicaciones comparables`],
@@ -1010,11 +1010,17 @@ function pintarFichaCompetidor(cont, d, ambito) {
   for (const x of d.contratos) {
     const fila = crear('div', 'fila-ficha');
     fila.appendChild(enlaceTexto(x.objeto || '(sin objeto)', x.id));
-    fila.appendChild(crear('span', 'cifra', fmtImporte(x.importe)));
+    const cifra = crear('span', 'cifra', fmtImporte(x.importe));
+    if (x.con_otras) {
+      cifra.title = `Su parte: lo ganó con ${fmtEntero(x.con_otras)} empresa${x.con_otras === 1 ? '' : 's'} `
+        + `más y se reparte a partes iguales. El expediente: ${fmtImporte(x.importe_expediente)}.`;
+    }
+    fila.appendChild(cifra);
     const det = crear('span', 'detalle');
     det.appendChild(document.createTextNode(
       (x.fecha_adjudicacion ? fmtFecha(x.fecha_adjudicacion) : 'sin fecha') + ' · '));
     det.appendChild(enlaceFicha(x.organo || '(sin órgano)', 'organismo', x.organo, ambito));
+    if (x.con_otras) det.appendChild(document.createTextNode(` · con ${fmtEntero(x.con_otras)} más`));
     fila.appendChild(det);
     lista.appendChild(fila);
   }
