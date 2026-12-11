@@ -156,6 +156,18 @@ class TestCompetidor(Base):
         self.assertTrue(f["contratos"][0]["fecha_adjudicacion"].startswith("2026-02-01"))
         self.assertEqual(f["cifras"]["baja_mediana"], 15.0)
 
+    def test_el_titulo_es_la_empresa_y_no_la_lista_de_ganadoras(self):
+        # Un expediente por lotes trae a todas las ganadoras en el mismo campo; la ficha
+        # se titulaba con la variante más larga, que era esa lista entera.
+        self.alta("lotes", adjudicatario="Una Muy Larga Consultora Tecnológica SL"
+                  " || S2 GRUPO SOLUCIONES DE SEGURIDAD SLU · Otra SA",
+                  importe_adjudicacion=9_000.0, fecha_adjudicacion="2026-03-01")
+        consultas._MEMO_FICHAS.clear()
+        f = consultas.ficha_competidor(self.con, "S2 Grupo Soluciones de Seguridad, S.L.")
+        self.assertTrue(f["empresa"].upper().startswith("S2 GRUPO"), f["empresa"])
+        self.assertFalse(any("·" in v or "||" in v for v in f["variantes"]))
+        self.assertEqual(f["cifras"]["ganados"], 3)
+
     def test_una_empresa_que_no_esta_no_tiene_ficha(self):
         self.assertIsNone(consultas.ficha_competidor(self.con, "Inexistente SL"))
         self.assertIsNone(consultas.ficha_competidor(self.con, "S.L."))
@@ -206,6 +218,72 @@ class TestAdjudicatarios(Base):
     def test_competencia_sigue_devolviendo_la_lista(self):
         self.assertEqual(consultas.competencia(self.con, limite=1),
                          consultas.adjudicatarios(self.con, limite=1)["items"])
+
+
+class TestListaYFichaCuadran(Base):
+    """La lista de Adjudicatarios y la ficha de la empresa daban cifras distintas: la lista
+    contaba anuncios (cada lote, una vez) y no quitaba lo descartado; la ficha repartía el
+    importe de lo ganado con otras de forma distinta y juntaba menos razones sociales."""
+
+    def cifras(self, nombre):
+        lista = next(e for e in consultas.adjudicatarios(self.con, limite=50)["items"]
+                     if e["empresa"].upper().startswith(nombre.upper()))
+        ficha = consultas.ficha_competidor(self.con, lista["empresa"])["cifras"]
+        return ((lista["contratos"], round(lista["importe"]), lista["organos"]),
+                (ficha["ganados"], round(ficha["importe"]), ficha["organismos"]))
+
+    def test_cuenta_expedientes_y_no_anuncios(self):
+        self.alta("lote-1", grupo="exp", adjudicatario="Acme SL", importe_adjudicacion=60_000.0)
+        self.alta("lote-2", grupo="exp", adjudicatario="Acme SL", importe_adjudicacion=40_000.0)
+        self.alta("otro", adjudicatario="Acme SL", importe_adjudicacion=10_000.0)
+        lista, ficha = self.cifras("Acme")
+        self.assertEqual(lista, (2, 70_000, 1))
+        self.assertEqual(lista, ficha)
+
+    def test_lo_descartado_no_cuenta_en_la_lista(self):
+        self.alta("uno", adjudicatario="Acme SL", importe_adjudicacion=1_000.0)
+        fuera = self.alta("dos", adjudicatario="Acme SL", importe_adjudicacion=1_000.0)
+        db.fijar_revision(self.con, fuera, estado="descartado")
+        self.con.commit()
+        lista, ficha = self.cifras("Acme")
+        self.assertEqual(lista[0], 1)
+        self.assertEqual(lista, ficha)
+
+    def test_lo_ganado_con_otras_se_reparte_igual_en_las_dos(self):
+        self.alta("compartido", adjudicatario="Acme SL · Beta SA || Gamma SL",
+                  importe_adjudicacion=90_000.0)
+        lista, ficha = self.cifras("Acme")
+        self.assertEqual(lista, (1, 30_000, 1))
+        self.assertEqual(lista, ficha)
+        c = consultas.ficha_competidor(self.con, "Acme SL")["contratos"][0]
+        self.assertEqual((c["importe"], c["importe_expediente"], c["con_otras"]),
+                         (30_000.0, 90_000.0, 2))
+
+    def test_junta_por_nif_aunque_casi_ningun_anuncio_lo_traiga(self):
+        # Como TAISA: un anuncio con NIF une las dos formas del nombre, y los demás de
+        # cada una no lo traen. La ficha solo sumaba los que llevaban el NIF.
+        self.alta("con-nif-1", adjudicatario="Técnicos Asociados SAU (TAISA)",
+                  nif_adjudicatario="A79054748", importe_adjudicacion=1_000.0)
+        self.alta("con-nif-2", adjudicatario="Técnicos Asociados, SAU",
+                  nif_adjudicatario="A79054748", importe_adjudicacion=1_000.0)
+        for i in range(3):
+            self.alta(f"sin-nif-{i}", adjudicatario="TÉCNICOS ASOCIADOS, S.A.U.",
+                      organo=f"Órgano {i}", importe_adjudicacion=1_000.0)
+        lista, ficha = self.cifras("Técnicos Asociados SAU (TAISA)")
+        self.assertEqual(lista[0], 5)
+        self.assertEqual(lista, ficha)
+        f = consultas.ficha_competidor(self.con, "Técnicos Asociados, SAU")
+        self.assertEqual(f["cifras"]["ganados"], 5)
+        self.assertEqual(f["empresa"], "Técnicos Asociados SAU (TAISA)")
+
+    def test_no_es_rival_de_si_misma(self):
+        self.alta("a", adjudicatario="Técnicos Asociados SAU (TAISA)",
+                  nif_adjudicatario="A79054748", importe_adjudicacion=1_000.0)
+        self.alta("b", adjudicatario="Técnicos Asociados, SAU",
+                  nif_adjudicatario="A79054748", importe_adjudicacion=1_000.0)
+        self.alta("c", adjudicatario="Rival SL", importe_adjudicacion=1_000.0)
+        f = consultas.ficha_competidor(self.con, "Técnicos Asociados SAU (TAISA)")
+        self.assertEqual([r["empresa"] for r in f["rivales"]["rivales"]], ["Rival SL"])
 
 
 class TestRutas(Base):

@@ -976,7 +976,8 @@ def _bloque_adjudicatarios(con, ambito, desde, hasta) -> dict:
     entrada, params = _entrada_expedientes(ambito)
     filtro, p_rango = _solo_en_rango(ambito, desde, hasta)
     filas = con.execute(
-        f"SELECT {_GRUPO} AS g, l.adjudicatario, l.nif_adjudicatario,"
+        f"SELECT {_GRUPO} AS g, l.id, l.fecha_adjudicacion, l.adjudicatario,"
+        " l.nif_adjudicatario,"
         " COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe, l.organo"
         f"{entrada}{filtro} AND l.adjudicatario IS NOT NULL",
         params + p_rango,

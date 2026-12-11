@@ -7,7 +7,8 @@ from __future__ import annotations
 import sqlite3
 
 from .. import db
-from ._comun import _GRUPO, _normalizar_busqueda, Ambito, empresas_en, normalizar_empresa
+from ._comun import (_GRUPO, _entrada_expedientes, _normalizar_busqueda, Ambito, empresas_en,
+                     normalizar_empresa)
 
 
 # --- Favoritos ----------------------------------------------------------------------
@@ -82,15 +83,15 @@ def _emparejar_nifs(adjudicatario: str | None, nif_adjudicatario: str | None) ->
     return [(n, None) for n in nombres]
 
 
-def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
-    """Agrupa por empresa —con sus variantes de razón social y NIF/CIF— y ordena.
+def _enlazar_por_nif(filas, claves: dict[str, str | None]):
+    """Las razones sociales normalizadas que comparten NIF/CIF, unidas: `canonica(clave)`.
 
-    Lo comparten la pestaña Adjudicatarios y el bloque «Quién gana» de la Analítica: si
-    cada uno agrupara a su manera, la misma empresa saldría con dos cifras distintas.
-    Si dos variantes distintas comparten NIF/CIF (`nif_adjudicatario`), se fusionan en la
-    misma empresa aunque hayan cambiado de denominación o usen abreviaturas.
+    Es transitivo: si «A» y «A (marca B)» comparten un NIF, cuentan como una sola empresa
+    aunque la mayoría de los anuncios de cada una no traiga NIF. Lo usan el ranking y la
+    ficha de la empresa, que si agruparan distinto darían cifras distintas: la ficha solo
+    sumaba los anuncios con el NIF y TAISA tenía 353 expedientes en la lista y 8 en ella.
+    `claves` memoriza `normalizar_empresa` por nombre y se rellena aquí.
     """
-    claves: dict[str, str | None] = {}
     nif_a_clave: dict[str, str] = {}
     clave_a_canonica: dict[str, str] = {}
 
@@ -99,9 +100,7 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
             c = clave_a_canonica[c]
         return c
 
-    # Primera pasada ligera: enlazar claves normalizadas que compartan el mismo NIF/CIF.
-    filas_lista = list(filas)
-    for f in filas_lista:
+    for f in filas:
         nif_raw = f["nif_adjudicatario"] if "nif_adjudicatario" in f.keys() else None
         if not nif_raw:
             continue
@@ -122,6 +121,20 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
                     # Preferimos la clave más larga como representante canónico.
                     ganador, perdedor = (cp, cc) if len(cp) >= len(cc) else (cc, cp)
                     clave_a_canonica[perdedor] = ganador
+    return canonica
+
+
+def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
+    """Agrupa por empresa —con sus variantes de razón social y NIF/CIF— y ordena.
+
+    Lo comparten la pestaña Adjudicatarios y el bloque «Quién gana» de la Analítica: si
+    cada uno agrupara a su manera, la misma empresa saldría con dos cifras distintas.
+    Si dos variantes distintas comparten NIF/CIF (`nif_adjudicatario`), se fusionan en la
+    misma empresa aunque hayan cambiado de denominación o usen abreviaturas.
+    """
+    claves: dict[str, str | None] = {}
+    filas_lista = list(filas)
+    canonica = _enlazar_por_nif(filas_lista, claves)
 
     agrupado: dict[str, dict] = {}
     for f in filas_lista:
@@ -143,7 +156,8 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
             clave = canonica(clave)
             entrada = agrupado.setdefault(
                 clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
-                        "organos": set(), "variantes": set(), "nifs": set(), "_importes": {}}
+                        "organos": set(), "variantes": set(), "nifs": set(), "_importes": {},
+                        "_organo_g": {}}
             )
             if g is None:
                 entrada["contratos"] += 1
@@ -156,8 +170,17 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
                 if previo is None:
                     entrada["contratos"] += 1
                 entrada["_importes"][g] = max(previo or 0, importe)
-            if f["organo"]:
-                entrada["organos"].add(f["organo"])
+            if g is None:
+                if f["organo"]:
+                    entrada["organos"].add(f["organo"])
+            else:
+                # Por expediente, el órgano de su adjudicación más reciente, como la ficha
+                # de la empresa: sus anuncios pueden traer el nombre escrito de dos formas
+                # y contarían como dos organismos.
+                orden = (f["fecha_adjudicacion"] or "", f["id"]) if "id" in f.keys() else ("", 0)
+                previo_o = entrada["_organo_g"].get(g)
+                if previo_o is None or orden > previo_o[0]:
+                    entrada["_organo_g"][g] = (orden, f["organo"])
             entrada["variantes"].add(nombre)
             if nif:
                 entrada["nifs"].add(nif)
@@ -166,7 +189,8 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
     for datos in agrupado.values():
         # Se muestra la variante más larga: suele ser la razón social completa.
         datos["empresa"] = max(datos["variantes"], key=len)
-        datos["organos"] = len(datos["organos"])
+        organo_g = datos.pop("_organo_g")
+        datos["organos"] = len(datos["organos"] | {o for _, o in organo_g.values() if o})
         datos["nifs"] = sorted(datos["nifs"])
         importes = datos.pop("_importes")
         if importes:
@@ -202,22 +226,19 @@ def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
     SOLUCIONES DE SEGURIDAD, S.L.U.». El puesto y las cifras son los del ranking entero:
     buscar filtra, no recalcula.
     """
-    # Deduplicar por licitación no es opcional: sin ello, una que casa con dos
-    # perfiles se contaba dos veces y el ranking no cuadraba con su propio
-    # desglose (Vodafone salía con 6 contratos y al abrirlo mostraba 4). Se hace
-    # con un DISTINCT sobre `matches` en lugar de un `GROUP BY l.id` sobre el
-    # cruce, porque además de deduplicar es lo que decide por dónde entra la
-    # consulta: partiendo de las ~3.000 filas de `matches` y buscando cada
-    # licitación por clave primaria, en vez de recorrer las 450.000 de
-    # `licitaciones`. Es la misma lección que `contratos_de`: 4,6 s -> 0,03 s.
-    sub, params = _fichas_del_ambito(ambito)
+    # Entra por `_entrada_expedientes`, la de la ficha de la empresa y del «Quién gana» de
+    # la Analítica, y cuenta EXPEDIENTES (`g`). Antes contaba anuncios y no quitaba lo
+    # descartado: un expediente con un anuncio por lote salía aquí como varios
+    # contratos, y S2 Grupo tenía 11 en la lista y 8 al abrir su ficha. Esa entrada
+    # deduplica la licitación que casa con dos perfiles y parte de `matches`, no de las
+    # cientos de miles de filas de `licitaciones` (4,6 s -> 0,03 s, ver `contratos_de`).
+    entrada, params = _entrada_expedientes(ambito)
     filas = con.execute(
-        f"""SELECT l.adjudicatario, l.nif_adjudicatario,
+        f"""SELECT {_GRUPO} AS g, l.id, l.fecha_adjudicacion, l.adjudicatario,
+                  l.nif_adjudicatario,
                   COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe,
                   l.organo
-             FROM ({sub}) m
-             JOIN licitaciones l ON l.id = m.lid
-            WHERE l.adjudicatario IS NOT NULL""",
+             {entrada} AND l.adjudicatario IS NOT NULL""",
         params,
     ).fetchall()
     todas, distintas = _ranking_empresas(filas, len(filas))

@@ -11,7 +11,7 @@ from ._comun import (_a_fecha, _anuncios_del_ambito, _GRUPO, _importe, _mediana_
                      _memo_fichas, _nombre_procedimiento, _normalizar_busqueda,
                      _por_expediente, Ambito, empresas_en, normalizar_empresa)
 from ._bandeja import _tarjetas
-from ._empresas import _emparejar_nifs, _ranking_empresas
+from ._empresas import _emparejar_nifs, _enlazar_por_nif, _ranking_empresas
 from ._vencimientos import _clave_mejor_fin
 from ._quien_repite import (_cambios_de_proveedor, _ganadores, _retencion_de, _sucesiones,
                             TOP_SUCESIONES)
@@ -137,30 +137,29 @@ def _expedientes_de_competidor(con, clave: str, ambito: Ambito) -> tuple[list, l
     """Los anuncios que ha ganado una empresa (por razón social normalizada o mismo NIF)
     en el ámbito, y sus expedientes. Compartidos por la ficha y el desglose."""
     def calcular():
-        claves: dict = {}
         todos = _anuncios_del_ambito(con, ambito, " AND l.adjudicatario IS NOT NULL")
+        # Las razones sociales que son ella se unen por NIF/CIF como en el ranking de
+        # Adjudicatarios (`_enlazar_por_nif`), no solo los anuncios que traen su NIF:
+        # la mayoría no lo trae.
+        normalizadas: dict = {}
+        canonica = _enlazar_por_nif(todos, normalizadas)
+        suya = canonica(clave)
+        es: dict = {}
 
         def es_nombre(nombre):
-            if nombre not in claves:
-                claves[nombre] = normalizar_empresa(nombre) == clave
-            return claves[nombre]
-
-        # Recogemos primero los NIFs conocidos de esta razón social para incluir también
-        # variantes con distinto nombre pero mismo NIF/CIF.
-        nifs_propios: set[str] = set()
-        for f in todos:
-            if not f["nif_adjudicatario"]:
-                continue
-            for nombre, nif in _emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"]):
-                if nif and es_nombre(nombre):
-                    nifs_propios.add(nif)
+            if nombre not in es:
+                if nombre not in normalizadas:
+                    normalizadas[nombre] = normalizar_empresa(nombre)
+                c = normalizadas[nombre]
+                es[nombre] = bool(c) and canonica(c) == suya
+            return es[nombre]
 
         def es_ella(f):
-            pares = _emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"])
-            return any(es_nombre(n) or (nif and nif in nifs_propios) for n, nif in pares)
+            return any(es_nombre(n) for n in empresas_en(f["adjudicatario"]))
 
         anuncios = [f for f in todos if es_ella(f)]
-        return anuncios, _por_expediente(anuncios)
+        claves_suyas = {clave} | {normalizadas[n] for n, si in es.items() if si}
+        return anuncios, _por_expediente(anuncios), claves_suyas
 
     return _memo_fichas(con, ("expedientes-competidor", clave, ambito), calcular)
 
@@ -303,15 +302,37 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
     ambito = ambito or Ambito()
 
     def calcular():
-        anuncios, expedientes = _expedientes_de_competidor(con, clave, ambito)
+        anuncios, expedientes, claves_suyas = _expedientes_de_competidor(con, clave, ambito)
         if not anuncios:
             return None
-        variantes = sorted({f["adjudicatario"] for f in anuncios})
+
+        def es_suya(nombre):
+            return normalizar_empresa(nombre) in claves_suyas
+
         nifs_emp = sorted({
             nif for f in anuncios if f["nif_adjudicatario"]
             for n, nif in _emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"])
-            if nif and (normalizar_empresa(n) == clave or len(empresas_en(f["adjudicatario"])) == 1)
+            if nif and (es_suya(n) or len(empresas_en(f["adjudicatario"])) == 1)
         })
+        # Las razones sociales de ESTA empresa, no el campo `adjudicatario` entero: en un
+        # expediente por lotes trae a todas las ganadoras unidas con « · » o «||», y como
+        # título se coge la variante más larga, la ficha se titulaba con la lista entera.
+        variantes = sorted({n for f in anuncios for n in empresas_en(f["adjudicatario"])
+                            if es_suya(n)}) or [empresa]
+
+        # Lo que le toca de cada expediente. Si lo ganó junto a otras, el anuncio no dice
+        # cuánto se llevó cada una y se reparte a partes iguales, como el ranking de
+        # Adjudicatarios: dárselo entero sumaba a S2 Grupo 7,5 M€ en la ficha y 2,5 M€ en
+        # la lista. De cada expediente cuenta el anuncio que más le da.
+        suyo: dict = {}
+        for f in anuncios:
+            importe = _importe(f)
+            if importe is None:
+                continue
+            ganadoras = max(1, len(_emparejar_nifs(f["adjudicatario"], f["nif_adjudicatario"])))
+            previo = suyo.get(f["g"])
+            if previo is None or importe / ganadoras > previo[0]:
+                suyo[f["g"]] = (importe / ganadoras, ganadoras - 1)
 
         por_anio: dict = {}
         por_ccaa: dict = {}
@@ -319,7 +340,7 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
         contratos = []
         for e in expedientes:
             ultima, anio = _adjudicacion_de(e)
-            imp = e["imp"] or 0
+            imp, con_otras = suyo.get(e["g"], (0, 0))
             for destino, llave in ((por_anio, anio), (por_ccaa, ultima["ccaa"]),
                                    (por_organo, ultima["organo"])):
                 if not llave:
@@ -330,7 +351,9 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
             contratos.append({
                 "id": ultima["id"], "objeto": ultima["objeto"], "organo": ultima["organo"],
                 "ccaa": ultima["ccaa"], "fecha_adjudicacion": ultima["fecha_adjudicacion"],
-                "fecha_fin_prevista": ultima["fecha_fin_prevista"], "importe": e["imp"],
+                "fecha_fin_prevista": ultima["fecha_fin_prevista"],
+                "importe": suyo[e["g"]][0] if e["g"] in suyo else None,
+                "importe_expediente": e["imp"], "con_otras": con_otras,
             })
         contratos.sort(key=lambda c: (c["fecha_adjudicacion"] or "", c["id"]), reverse=True)
         bajas = _clasificar_bajas(e["baja"] for e in expedientes if e["baja"])[0]
@@ -349,7 +372,7 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
             "ambito": ambito.etiqueta,
             "cifras": {
                 "ganados": len(expedientes),
-                "importe": sum(e["imp"] or 0 for e in expedientes),
+                "importe": sum(v for v, _ in suyo.values()),
                 "baja_mediana": _mediana_redondeada(bajas, 1),
                 "baja_comparables": len(bajas),
                 "organismos": len(por_organo),
@@ -363,10 +386,10 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
             "meses_vencen": MESES_RENOVACION_FICHA,
             "contratos": contratos[:LIMITE_EXPEDIENTES_FICHA],
             "contratos_total": len(contratos),
-            "donde_te_gano": _donde_te_gano(con, clave, expedientes),
-            "retencion": _retencion_de(_sucesiones(con, ambito), clave),
+            "donde_te_gano": _donde_te_gano(con, claves_suyas, expedientes),
+            "retencion": _retencion_de(_sucesiones(con, ambito), claves_suyas),
             "precio": {"empresa": _precio_y_tamano(expedientes), "mercado": mercado["precio"]},
-            "rivales": _rivales_y_socios(mercado, clave, organos - {""}),
+            "rivales": _rivales_y_socios(mercado, claves_suyas, organos - {""}),
         }
 
     return _memo_fichas(con, ("competidor", clave, ambito), calcular)
@@ -439,15 +462,20 @@ def _es_ute(nombre: str) -> bool:
     return bool(re.search(r"(^|\s)(ute|u\s+t\s+e|union temporal)(\s|$)", texto))
 
 
-def _rivales_y_socios(mercado: dict, clave: str, organos: set) -> dict:
-    """Quién más gana en los órganos donde gana ella, y en qué UTE aparece."""
+def _rivales_y_socios(mercado: dict, clave: str | set, organos: set) -> dict:
+    """Quién más gana en los órganos donde gana ella, y en qué UTE aparece.
+
+    `clave` puede ser el conjunto de sus razones sociales: con una sola, la otra forma
+    de su nombre («Técnicos Asociados Informática» frente a «… (TAISA)») salía como su
+    propia rival."""
     import re
 
-    patron = re.compile(rf"(^|\s){re.escape(clave)}(\s|$)")
+    claves = {clave} if isinstance(clave, str) else set(clave)
+    patron = re.compile(r"(^|\s)(?:" + "|".join(map(re.escape, sorted(claves))) + r")(\s|$)")
     rivales: dict = {}
     for organo in organos:
         for otra, n in mercado["ganan"].get(organo, {}).items():
-            if otra == clave or patron.search(otra):
+            if otra in claves or patron.search(otra):
                 continue
             d = rivales.setdefault(otra, {"empresa": mercado["nombres"][otra],
                                           "organismos": 0, "expedientes": 0})
@@ -456,7 +484,7 @@ def _rivales_y_socios(mercado: dict, clave: str, organos: set) -> dict:
     socios: dict = {}
     for organo_ganan in mercado["ganan"].values():
         for otra, n in organo_ganan.items():
-            if otra != clave and patron.search(otra) and _es_ute(mercado["nombres"][otra]):
+            if otra not in claves and patron.search(otra) and _es_ute(mercado["nombres"][otra]):
                 d = socios.setdefault(otra, {"empresa": mercado["nombres"][otra], "expedientes": 0})
                 d["expedientes"] += n
     return {
@@ -467,7 +495,7 @@ def _rivales_y_socios(mercado: dict, clave: str, organos: set) -> dict:
     }
 
 
-def _donde_te_gano(con, clave: str, expedientes_suyos: list[dict]) -> dict:
+def _donde_te_gano(con, clave: str | set, expedientes_suyos: list[dict]) -> dict:
     """Lo que has presentado y se llevó ella, y lo que descartaste por «incumbente atado»
     en órganos donde ella ya tenía un contrato de antes.
 
@@ -475,6 +503,7 @@ def _donde_te_gano(con, clave: str, expedientes_suyos: list[dict]) -> dict:
     aproximación —que tuviera un contrato anterior en ese órgano no prueba que fuera el de
     ese pliego— y la pantalla lo dice.
     """
+    suyas = {clave} if isinstance(clave, str) else set(clave)
     filas = con.execute(
         f"""SELECT l.id, {_GRUPO} AS g, l.objeto, l.organo, l.adjudicatario,
                    l.fecha_publicacion, r.estado, r.motivo_descarte
@@ -506,7 +535,7 @@ def _donde_te_gano(con, clave: str, expedientes_suyos: list[dict]) -> dict:
             claves.discard(None)
             if claves:
                 presentadas += 1
-                if clave in claves:
+                if suyas & claves:
                     ganadas += 1
                     le_gano.append(item)
         else:

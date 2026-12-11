@@ -156,6 +156,24 @@ function enlaceFicha(texto, tipo, nombre, ambito = '') {
   return b;
 }
 
+// Un expediente por lotes trae a todas sus ganadoras en el mismo campo, unidas con « · »
+// o «||» (como `empresas_en` en el servidor). Enlazado entero abría la ficha de una
+// «empresa» que no existe; aquí cada una lleva a la suya.
+const SEPARADORES_EMPRESAS = /\s*(?:\|\||\s·\s)\s*/;
+
+function empresasEn(texto) {
+  return (texto || '').split(SEPARADORES_EMPRESAS).map((p) => p.trim()).filter(Boolean);
+}
+
+function enlacesEmpresas(texto, ambito = '') {
+  const frag = document.createDocumentFragment();
+  empresasEn(texto).forEach((nombre, i) => {
+    if (i > 0) frag.appendChild(document.createTextNode(' · '));
+    frag.appendChild(enlaceFicha(nombre, 'competidor', nombre, ambito));
+  });
+  return frag;
+}
+
 // La cabecera de la vista sale de su propia sección: `data-titulo`, `data-icono`,
 // `data-tono` y el párrafo `.intro`. Es marcado estático de `index.html`, nunca texto de un
 // pliego, y por eso puede ir por `innerHTML` (lleva algún `<strong>`).
@@ -504,7 +522,7 @@ async function abrirPanel(id) {
     // casa con alguno; si no —viene de «Otras»—, con toda la IT, que es donde la ficha
     // tiene algo que contar. Desde la ficha se puede cambiar.
     if (k === 'Órgano') dd.appendChild(enlaceFicha(v, 'organismo', v, ambitoFicha));
-    else if (k === 'Adjudicatario') dd.appendChild(enlaceFicha(v, 'competidor', v, ambitoFicha));
+    else if (k === 'Adjudicatario') dd.appendChild(enlacesEmpresas(v, ambitoFicha));
     else if (k === 'Contacto órgano') {
       const piezas = [];
       if (d.organo_telefono) {

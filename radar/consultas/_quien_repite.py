@@ -191,18 +191,24 @@ def _claves(lado: dict) -> set:
     return {e["clave"] for e in lado["empresas"]}
 
 
-def _retencion_de(pares: list[dict], clave: str) -> dict:
+def _retencion_de(pares: list[dict], clave: str | set) -> dict:
     """Para la ficha de competidor: los contratos suyos que se renovaron, si los retuvo,
-    y los que ganó a otro."""
-    suyos = [p for p in pares if clave in _claves(p["previo"])]
+    y los que ganó a otro. `clave` puede ser el conjunto de sus razones sociales
+    normalizadas, unidas por NIF como en el ranking."""
+    claves = {clave} if isinstance(clave, str) else set(clave)
+
+    def es_suyo(lado):
+        return bool(claves & _claves(lado))
+
+    suyos = [p for p in pares if es_suyo(p["previo"])]
     resueltos = [p for p in suyos if p["repite"] is not None]
     return {
         "resueltos": len(resueltos),
-        "retenidos": sum(1 for p in resueltos if clave in _claves(p["siguiente"])),
-        "perdidos": [p for p in resueltos if clave not in _claves(p["siguiente"])],
+        "retenidos": sum(1 for p in resueltos if es_suyo(p["siguiente"])),
+        "perdidos": [p for p in resueltos if not es_suyo(p["siguiente"])],
         "ganados_a_otros": [p for p in pares if p["repite"] is not None
-                            and clave in _claves(p["siguiente"])
-                            and clave not in _claves(p["previo"])],
+                            and es_suyo(p["siguiente"])
+                            and not es_suyo(p["previo"])],
         "en_marcha": [p for p in suyos if p["repite"] is None],
     }
 
