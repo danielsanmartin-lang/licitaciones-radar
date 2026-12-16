@@ -1561,9 +1561,13 @@ is the worst place to find out.
 python3 -m unittest discover -s tests -t .
 ```
 
-They also run on every push, on Python 3.9 — the minimum stated above, and the one that
-breaks without anyone noticing on a machine with a newer Python — and on 3.13, on Linux
-and macOS. The recipe is in `.github/workflows/tests.yml`.
+They also run on every pull request and on every push to `main`, on Python 3.9 — the
+minimum stated above, and the one that breaks without anyone noticing on a machine with a
+newer Python — and on 3.13, on Linux and macOS. The recipe is in
+`.github/workflows/tests.yml`. Locally, `tests/test_python_minimo.py` catches that same
+breakage before pushing: if the machine has a Python 3.9 (on a Mac with Apple's developer
+tools, `/usr/bin/python3` is one), it compiles the whole project and imports its modules
+with it, in under a second.
 
 The tests include verified real tenders (among them LANTIK's awareness office, €915,000,
 and a phishing platform with no CPV code and no clue other than the typo «phising») and

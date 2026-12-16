@@ -16,11 +16,20 @@
 #
 # Cuidado con RADAR_SIN_PROGRESO: definirla aquí «para que no ensucie el log» tumbaría
 # seis pruebas del indicador de progreso, que precisamente comprueban que pinta.
+#
+# Una pasada por commit y no dos. Con `push` y `pull_request` a secas, cada commit de una
+# rama con PR lanzaba las pruebas dos veces —una por el push y otra por el PR—, y los
+# runners de macOS van justos: en el PR de la 2.12.0 uno de los dos jobs de macOS se
+# canceló tras quince minutos sin máquina («not acquired by Runner») y llegó el correo de
+# fallo con el código bien. Ahora el PR prueba sus commits y `push` solo prueba `main`,
+# que es lo que se publica; una rama sin PR se puede probar a mano (`workflow_dispatch`).
 name: pruebas
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   pruebas:
