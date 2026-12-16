@@ -282,9 +282,14 @@ def claves_partner(con) -> list[tuple[str, str]]:
     return [(f[0], f[1]) for f in con.execute("SELECT clave, nombre FROM partners")]
 
 
+_SEPARA_PALABRAS = re.compile(r"[\s-]+")
+
+
 def _palabras_empresa(clave: str) -> str:
     # El guion de las UTE separa como un espacio; los bordes, para buscar palabras enteras.
-    return f" {re.sub(r'[\s-]+', ' ', clave).strip()} "
+    # Sin la expresión dentro de la f-string: con barra invertida no compila antes de 3.12.
+    palabras = _SEPARA_PALABRAS.sub(" ", clave).strip()
+    return f" {palabras} "
 
 
 def partner_de(adjudicatario: str | None, partners: list[tuple[str, str]],
