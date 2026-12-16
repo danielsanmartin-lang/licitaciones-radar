@@ -6,9 +6,9 @@ from __future__ import annotations
 
 import sqlite3
 
-from .. import db
+from .. import categorias, db
 from ._comun import (_GRUPO, _entrada_expedientes, _normalizar_busqueda, Ambito, empresas_en,
-                     normalizar_empresa)
+                     nombre_de_empresa, normalizar_empresa)
 
 
 # --- Favoritos ----------------------------------------------------------------------
@@ -55,6 +55,35 @@ def fijar_favorito(con: sqlite3.Connection, tipo: str, nombre: str, favorito: bo
         con.execute("DELETE FROM favoritos WHERE tipo = ? AND clave = ?", (tipo, clave))
     con.commit()
     return favoritos(con)
+
+
+# --- Partners -----------------------------------------------------------------------
+#
+# Marcados a mano: no hay de dónde sacarlos. Fuera se les conoce por el nombre comercial
+# y aquí salen por la razón social, y muchos no ganan nada que se vea en la base: quien
+# los conoce es quien los marca.
+
+
+def partners(con: sqlite3.Connection) -> list[dict]:
+    """Los partners por orden alfabético, como los favoritos."""
+    return [{"nombre": f["nombre"], "clave": f["clave"]} for f in con.execute(
+        "SELECT clave, nombre FROM partners ORDER BY nombre COLLATE NOCASE")]
+
+
+def fijar_partner(con: sqlite3.Connection, nombre: str, partner: bool) -> list[dict]:
+    """Marca o desmarca una empresa como partner. Devuelve todos, para repintar."""
+    clave = normalizar_empresa(nombre)
+    if not clave:
+        raise ValueError("falta el nombre")
+    if partner:
+        con.execute(
+            """INSERT INTO partners (clave, nombre, creado_en) VALUES (?, ?, ?)
+               ON CONFLICT(clave) DO UPDATE SET nombre = excluded.nombre""",
+            (clave, nombre.strip(), db.ahora()))
+    else:
+        con.execute("DELETE FROM partners WHERE clave = ?", (clave,))
+    con.commit()
+    return partners(con)
 
 
 def _fichas_del_ambito(ambito: Ambito | None) -> tuple[str, list]:
@@ -187,8 +216,8 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
 
     salida = []
     for datos in agrupado.values():
-        # Se muestra la variante más larga: suele ser la razón social completa.
-        datos["empresa"] = max(datos["variantes"], key=len)
+        # La variante más larga, que suele ser la razón social completa, salvo una UTE.
+        datos["empresa"] = nombre_de_empresa(datos["variantes"])
         organo_g = datos.pop("_organo_g")
         datos["organos"] = len(datos["organos"] | {o for _, o in organo_g.values() if o})
         datos["nifs"] = sorted(datos["nifs"])
@@ -215,8 +244,15 @@ def competencia(con: sqlite3.Connection, *, ambito: Ambito | None = None,
     return adjudicatarios(con, ambito=ambito, limite=limite)["items"]
 
 
+# Buscando, con menos de estas empresas en el ámbito elegido se mira también en «Toda la
+# IT», y de allí se enseñan como mucho LIMITE_OTRO_AMBITO. Con más, lo buscado ya está.
+UMBRAL_BUSCAR_FUERA = 5
+LIMITE_OTRO_AMBITO = 5
+
+
 def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
-                   q: str | None = None, limite: int = 20) -> dict:
+                   q: str | None = None, limite: int = 20,
+                   buscar_fuera: bool = True) -> dict:
     """El ranking de `competencia`, con buscador y con cuántas empresas hay.
 
     La pestaña Organismos tenía buscador y Adjudicatarios no, y el ranking enseña las
@@ -225,6 +261,14 @@ def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
     y sobre la razón social ya normalizada, para que «s2 grupo slu» encuentre «S2 GRUPO
     SOLUCIONES DE SEGURIDAD, S.L.U.». El puesto y las cifras son los del ranking entero:
     buscar filtra, no recalcula.
+
+    Si lo buscado sale poco o nada en el ámbito elegido, se busca también en «Toda la IT»
+    y lo que solo está allí va en `otro_ambito` (`total`: cuántas). El ámbito por defecto
+    son tus perfiles, y una empresa que gana sobre todo fuera de ellos parecía no existir:
+    «TRC» traía TRC BAT y una UTE de un CSIRT, y no TRC Informática, con 111
+    adjudicaciones de IT. Sin nada en ninguno de los dos, `otro_ambito` va igual, con
+    `total` 0, para poder decirlo. Solo con pocos resultados, porque cuesta un segundo; y
+    en toda la base no se busca: son 17 s, y lo que no es IT no es competencia.
     """
     # Entra por `_entrada_expedientes`, la de la ficha de la empresa y del «Quién gana» de
     # la Analítica, y cuenta EXPEDIENTES (`g`). Antes contaba anuncios y no quitaba lo
@@ -249,7 +293,21 @@ def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
         if not buscado or buscado in _normalizar_busqueda(e["empresa"])
         or (clave_buscada and clave_buscada in (normalizar_empresa(e["empresa"]) or ""))
     ]
-    return {"total": len(elegidas), "distintos": distintas, "items": elegidas[:limite]}
+    salida = {"total": len(elegidas), "distintos": distintas, "items": elegidas[:limite]}
+    en_toda_la_it = ambito is not None and ambito.categoria == categorias.TODA_LA_IT
+    if (buscado and buscar_fuera and not en_toda_la_it
+            and len(elegidas) < UMBRAL_BUSCAR_FUERA):
+        it = Ambito.de(categoria=categorias.TODA_LA_IT)
+        # Todas las que casan, no las primeras: hay que quitar las que ya salen aquí.
+        fuera = adjudicatarios(con, ambito=it, q=q, limite=10_000,
+                               buscar_fuera=False)["items"]
+        aqui = {normalizar_empresa(e["empresa"]) for e in elegidas}
+        solo_fuera = [e for e in fuera if normalizar_empresa(e["empresa"]) not in aqui]
+        if solo_fuera or not elegidas:
+            salida["otro_ambito"] = {"categoria": categorias.TODA_LA_IT,
+                                     "nombre": it.etiqueta, "total": len(solo_fuera),
+                                     "items": solo_fuera[:LIMITE_OTRO_AMBITO]}
+    return salida
 
 
 def contratos_de(con: sqlite3.Connection, empresa: str, *,

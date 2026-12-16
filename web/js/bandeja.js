@@ -11,7 +11,7 @@ const MAS_FILTROS = [
   ['procedimiento', 'f-procedimiento'], ['importe_max', 'f-importe-max'],
   ['fuente', 'f-fuente'], ['nivel_admin', 'f-nivel-admin'],
   ['publicada_desde', 'f-desde'], ['publicada_hasta', 'f-hasta'],
-  ['sda', 'f-sda'],
+  ['sda', 'f-sda'], ['partner', 'f-partner'],
 ];
 
 function valoresMasFiltros() {
@@ -29,7 +29,7 @@ function ponerMasFiltros(valores = {}) {
 function cuantosMasFiltros() {
   const v = valoresMasFiltros();
   const sueltos = ['organo', 'empresa', 'cpv', 'procedimiento', 'importe_max', 'fuente',
-                   'nivel_admin', 'sda']
+                   'nivel_admin', 'sda', 'partner']
     .filter((k) => v[k]).length;
   return sueltos + (v.publicada_desde || v.publicada_hasta ? 1 : 0);
 }
@@ -93,6 +93,7 @@ function describirMasFiltros() {
   };
   if (v.organo) partes.push({ etiqueta: `organismo «${v.organo}»`, quitar: quitarCampo('f-organo') });
   if (v.empresa) partes.push({ etiqueta: `empresa «${v.empresa}»`, quitar: quitarCampo('f-empresa') });
+  if (v.partner) partes.push({ etiqueta: 'ganadas por un partner', quitar: quitarCampo('f-partner') });
   if (v.cpv) partes.push({ etiqueta: `CPV ${textoOpcion('f-cpv')}`, quitar: quitarCampo('f-cpv') });
   if (v.procedimiento) {
     partes.push({ etiqueta: `procedimiento ${v.procedimiento.toLowerCase()}`,
@@ -246,14 +247,12 @@ function query(extra = {}) {
 
 // --- Qué cubre y qué no ----------------------------------------------------
 //
-// Los límites de la herramienta, en su vista al pie de la barra lateral. Las cifras salen
-// del dato y no escritas a mano —si TED empezara a publicar región, el número baja
-// solo—; el resto es prosa fija porque no depende de la base. Ningún porcentaje cableado
-// aquí: eso envejece en silencio y acaba mintiendo.
+// Los límites de la herramienta, en su vista al pie de la barra lateral. Lo único que sale
+// del dato es desde cuándo hay histórico de cada fuente; el resto es prosa fija, sin
+// cifras: un recuento o un porcentaje cableado aquí envejece en silencio y acaba
+// mintiendo, y lo que importa es qué consecuencia tiene cada límite, no cuántos toca.
 function pintarCobertura(c) {
   if (!c) return;
-  const sinCom = c.sin_comunidad.toLocaleString('es-ES');
-  const total = c.expedientes.toLocaleString('es-ES');
 
   const desde = {};
   for (const f of c.fuentes || []) desde[f.fuente] = f.desde;
@@ -262,10 +261,11 @@ function pintarCobertura(c) {
     .filter(([, d]) => d).map(([n, d]) => `${n} desde ${d}`).join(', ');
 
   const puntos = [
-    [`TED no publica región.`,
-     ` ${sinCom} de ${total} expedientes se quedan sin comunidad ` +
-     `(${c.sin_comunidad_ted.toLocaleString('es-ES')} vienen de TED): no entran en el ` +
-     `reparto por comunidad ni los encuentra el filtro territorial.`],
+    ['Algunas licitaciones no traen comunidad.',
+     ' TED, el diario europeo, no publica la región, y a veces tampoco se puede deducir ' +
+     'del órgano que contrata. Esas licitaciones sí las ves en la Bandeja y en las ' +
+     'búsquedas, con la comunidad en blanco, pero desaparecen en cuanto filtras por una ' +
+     'comunidad y no cuentan en los gráficos por comunidad de la Analítica.'],
     ['La comunidad es la del órgano que contrata, no la del trabajo.',
      ' Las compras centralizadas del Estado se firman en Madrid, así que «Madrid» no es ' +
      'el mercado madrileño: es España comprando desde Madrid.'],
@@ -274,10 +274,7 @@ function pintarCobertura(c) {
     ['No se busca dentro de los PDF.',
      ' Solo en el título, el objeto y la descripción de los lotes, así que un pliego que ' +
      'solo menciona tu producto por dentro no aparece.'],
-    ['Los contratos menores están desactivados.',
-     ' De 6.572 de muestra solo pasaban 2 el filtro, y uno traía el importe mal.'],
-    ['En el reparto por comunidad, los contratos de más de 50 M€ salen de las barras.',
-     ' No caben en la misma escala; van al pie de cada gráfico con su nombre y su importe.'],
+    ['Los contratos menores están desactivados.', ''],
   ];
   const lista = $('cobertura-lista');
   lista.textContent = '';
@@ -606,6 +603,12 @@ function pildora(texto, { clase = '', ico = null, titulo = '' } = {}) {
   return el;
 }
 
+// La ganó un partner, o una UTE con uno dentro. Se marcan a mano, en Adjudicatarios o en
+// la ficha de la empresa; `nombre` es el partner y no la adjudicataria, que puede ser la UTE.
+function pildoraPartner(nombre) {
+  return pildora('partner', { clase: 'partner', titulo: `${nombre} es partner` });
+}
+
 // --- Fichas que llegaron cerradas ---------------------------------------------
 //
 // Las que el radar recibió ya adjudicadas y sin fecha límite (ver `anotar_llego_cerrada`
@@ -885,6 +888,7 @@ function tarjeta(it) {
   if (it.adjudicatario) {
     meta.appendChild(pildora(`ganó ${it.adjudicatario.slice(0, 38)}`, { clase: 'incumbente' }));
   }
+  if (it.partner) meta.appendChild(pildoraPartner(it.partner));
   const crit = resumenCriterios(it);
   if (crit) {
     const sub = it.peso_subjetivo > 0 ? ` (${Math.round(it.peso_subjetivo)} % juicio de valor)` : '';
@@ -1018,9 +1022,9 @@ async function cargarLista(reset = true) {
     $('vacio').textContent = activos.length
       ? 'Nada con estos filtros.'
       : 'Sin coincidencias todavía. En «Términos de búsqueda» puedes forzar una búsqueda.';
-    // Lo que gana una empresa ya no está en plazo: con «Solo abiertas» no sale nunca.
-    // Se dice y se ofrece, pero no se desmarca solo.
-    if ($('f-empresa').value.trim() && $('vivas').checked) {
+    // Lo que gana una empresa —o un partner— ya no está en plazo: con «Solo abiertas» no
+    // sale nunca. Se dice y se ofrece, pero no se desmarca solo.
+    if (($('f-empresa').value.trim() || $('f-partner').value) && $('vivas').checked) {
       $('vacio').textContent = 'Lo que ha ganado una empresa ya está adjudicado, así que con ' +
         '«Solo abiertas» no sale. ';
       const b = crear('button', 'quitar-filtros', 'Quitar «Solo abiertas»');

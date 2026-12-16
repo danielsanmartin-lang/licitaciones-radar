@@ -418,6 +418,157 @@ function bloqueAnalitica(titulo, pregunta, ancla, { alcance = '', controles = nu
   return el;
 }
 
+// --- Mosaico: las tarjetas en dos columnas, sin huecos ---------------------------------
+//
+// Las tarjetas iban de dos en dos, por filas, cada una con su altura: al lado de una lista
+// larga quedaba un hueco del alto de la diferencia, y con varias filas así la pestaña era
+// un queso. Ahora las tarjetas se apilan en dos columnas, de arriba abajo y en su orden,
+// como un muro de ladrillos (el reparto, en `repartirTramo`). Solo cambia DÓNDE se pinta
+// —la rejilla coloca, el DOM no se toca—, así que el tabulador, el lector de pantalla y
+// el PDF siguen leyendo las tarjetas en el orden en que se escribieron.
+//
+// La rejilla tiene filas de `MOSAICO_FILA` px y cada tarjeta ocupa las que mide. Una
+// tarjeta ya colocada no salta de columna al abrir su «Cómo se calcula»: crece, y las de
+// debajo bajan. Solo se reparte de nuevo si cambia el número de columnas. Las marcadas
+// con `aTodoAncho` (los calendarios de doce meses) cruzan las dos columnas y empiezan
+// por debajo de lo más bajo de las dos.
+const MOSAICO_COLUMNA_MIN = 360;
+const MOSAICO_FILA = 4;
+
+function aTodoAncho(el) {
+  if (el) el.classList.add('bloque-ancho');
+  return el;
+}
+
+function mosaico(bloques) {
+  const m = crear('div', 'mosaico');
+  for (const b of bloques) if (b) m.appendChild(b);
+  let pendiente = false;
+  // Mira el ancho del mosaico y el alto de cada tarjeta: se recoloca al cambiar la ventana,
+  // al dejar de estar oculto (mide 0 mientras su vista no se ve) y cuando una tarjeta crece.
+  const obs = new ResizeObserver(() => {
+    if (!m.isConnected) {
+      // Se ha repintado la vista y este mosaico ya no está: fuera el observador.
+      if (m._conectado) obs.disconnect();
+      return;
+    }
+    m._conectado = true;
+    if (pendiente) return;
+    pendiente = true;
+    // En el siguiente fotograma, para no cambiar tamaños dentro del aviso del observador.
+    requestAnimationFrame(() => {
+      pendiente = false;
+      colocarMosaico(m);
+    });
+  });
+  obs.observe(m);
+  for (const b of m.children) obs.observe(b);
+  return m;
+}
+
+function colocarMosaico(m) {
+  const hijos = [...m.children];
+  const ancho = m.clientWidth;
+  if (!ancho) return;
+  const hueco = parseFloat(getComputedStyle(m).columnGap) || 0;
+  const cols = hijos.length > 1 && ancho >= 2 * MOSAICO_COLUMNA_MIN + hueco ? 2 : 1;
+  const repartir = cols !== m._cols;
+  m._cols = cols;
+  if (cols === 1) {
+    m.classList.remove('en-columnas');
+    for (const h of hijos) {
+      h.style.gridColumn = '';
+      h.style.gridRow = '';
+    }
+    return;
+  }
+  m.classList.add('en-columnas');
+  // Primero el ancho de cada una —las de ancho completo ya cruzan por la hoja de estilos—
+  // y después todas las alturas de una vez: medir entre cambio y cambio obligaría a
+  // recalcular la página en cada tarjeta.
+  for (const h of hijos) {
+    if (!h.classList.contains('bloque-ancho') && !repartir && h._col !== undefined) {
+      h.style.gridColumn = String(h._col + 1);
+    }
+  }
+  const filas = hijos.map((h) => Math.max(1, Math.ceil(
+    (h.getBoundingClientRect().height + hueco) / MOSAICO_FILA)));
+  const ancha = (h) => h.classList.contains('bloque-ancho');
+  if (repartir || hijos.some((h) => !ancha(h) && h._col === undefined)) {
+    // Por tramos: las tarjetas que hay entre dos de ancho completo se reparten juntas.
+    let tramo = [];
+    const cerrar = () => {
+      const cols = repartirTramo(tramo.map((i) => filas[i]));
+      tramo.forEach((i, k) => { hijos[i]._col = cols[k]; });
+      tramo = [];
+    };
+    hijos.forEach((h, i) => {
+      if (ancha(h)) cerrar();
+      else tramo.push(i);
+    });
+    cerrar();
+  }
+  const fondo = [0, 0];
+  hijos.forEach((h, i) => {
+    if (ancha(h)) {
+      const inicio = Math.max(...fondo);
+      h.style.gridRow = `${inicio + 1} / span ${filas[i]}`;
+      fondo.fill(inicio + filas[i]);
+      return;
+    }
+    h.style.gridColumn = String(h._col + 1);
+    h.style.gridRow = `${fondo[h._col] + 1} / span ${filas[i]}`;
+    fondo[h._col] += filas[i];
+  });
+}
+
+// En qué columna va cada tarjeta de un tramo, dadas sus alturas (en filas de la rejilla).
+// Mandar cada una a la columna más baja deja el final del tramo desigualado, y ese
+// escalón es un hueco justo encima de la tarjeta de ancho completo que viene después. Así
+// que se prueban todos los repartos que no desordenan la lectura —cada tarjeta empieza a
+// la altura de la anterior, o como mucho `MOSAICO_TOLERANCIA` px más arriba— y gana el
+// que acaba con las columnas más igualadas; con empate, el que sube antes las tarjetas.
+// Sin esa holgura, exigir que ninguna empiece más arriba que la anterior dejaba el mismo
+// escalón de 200 px que se quería quitar. Son ocho tarjetas como mucho: 256
+// combinaciones, nada. Por si acaso, con muchas más se queda en lo de siempre.
+const MOSAICO_TRAMO_MAX = 12;
+const MOSAICO_TOLERANCIA = 200;
+
+function repartirTramo(altos) {
+  const n = altos.length;
+  if (n > MOSAICO_TRAMO_MAX) {
+    const fondo = [0, 0];
+    return altos.map((a) => {
+      const c = fondo[1] < fondo[0] ? 1 : 0;
+      fondo[c] += a;
+      return c;
+    });
+  }
+  const holgura = MOSAICO_TOLERANCIA / MOSAICO_FILA;
+  const cols = new Array(n);
+  let mejor = null;
+  const probar = (i, f0, f1, ultimo, suma) => {
+    if (mejor && Math.max(f0, f1) > mejor.fin) return;
+    if (i === n) {
+      const fin = Math.max(f0, f1);
+      if (!mejor || fin < mejor.fin || (fin === mejor.fin && suma < mejor.suma)) {
+        mejor = { fin, suma, cols: cols.slice() };
+      }
+      return;
+    }
+    // La izquierda primero: con todo igual, por ahí se empieza a leer.
+    for (const c of [0, 1]) {
+      const inicio = c === 0 ? f0 : f1;
+      if (inicio < ultimo - holgura) continue;
+      cols[i] = c;
+      probar(i + 1, c === 0 ? f0 + altos[i] : f0, c === 1 ? f1 + altos[i] : f1,
+             inicio, suma + inicio);
+    }
+  };
+  probar(0, 0, 0, 0, 0);
+  return mejor ? mejor.cols : [];
+}
+
 function titular(el, valor, pie) {
   const t = crear('div', 'titular');
   t.appendChild(crear('span', 'titular-valor', valor));

@@ -415,6 +415,11 @@
                     <option value="vigentes">Solo SDA vigentes</option>
                     <option value="sin">Sin SDA</option>
                   </select>
+                  <select id="f-partner" aria-label="Partners"
+                          title="Las adjudicaciones que se llevó un partner, solo o en UTE. Los partners se marcan en Adjudicatarios">
+                    <option value="">Cualquier adjudicataria</option>
+                    <option value="1">Ganadas por un partner</option>
+                  </select>
                   <label class="fecha">Publicada desde <input type="date" id="f-desde"></label>
                   <label class="fecha">hasta <input type="date" id="f-hasta"></label>
                   <button id="mas-filtros-quitar" class="quitar-filtros">Quitar estos filtros</button>
@@ -530,6 +535,7 @@
                 <input type="search" id="vencimientos-q" placeholder="Buscar en objeto, órgano, incumbente, expediente…" autocomplete="off">
                 <select id="vencimientos-perfil" class="selector-ambito" aria-label="Perfil"></select>
                 <label class="check"><input type="checkbox" id="vencimientos-descartados"> Ver descartados</label>
+                <label class="check" title="Los contratos que tiene adjudicados un partner, solo o en UTE: la renovación se prepara con él"><input type="checkbox" id="vencimientos-partners"> Solo de partners</label>
               </div>
               <div id="calendario-vencimientos" class="analitica"></div>
               <div class="ventanas" id="ventanas"></div>
@@ -556,6 +562,7 @@
                 empresa para ver su ficha.
               </p>
               <div id="adjudicatarios-favoritos" class="favoritos"></div>
+              <div id="adjudicatarios-partners" class="favoritos partners"></div>
               <div class="filtros">
                 <input type="search" id="adjudicatarios-q" placeholder="Buscar una empresa…" autocomplete="off">
                 <select id="adjudicatarios-ambito" class="selector-ambito" aria-label="Ámbito"></select>
@@ -601,6 +608,7 @@
               <div class="detalle-barra">
                 <div class="detalle-acciones">
                   <button id="competidor-favorito" class="boton-sec boton-favorito" aria-pressed="false" hidden>☆ Añadir a favoritos</button>
+                  <button id="competidor-partner" class="boton-sec boton-partner" aria-pressed="false" hidden>Marcar como partner</button>
                   <button id="competidor-pdf" class="boton-sec">Exportar PDF</button>
                   <select id="competidor-ambito" class="selector-ambito" aria-label="Ámbito"></select>
                 </div>

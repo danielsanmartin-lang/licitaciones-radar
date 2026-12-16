@@ -91,14 +91,16 @@ async function cargarVencimientos() {
     for (const [k, v] of Object.entries(extra)) if (v) p.set(k, v);
     return p.toString();
   };
-  $('vencimientos-exportar').href = '/api/vencimientos.xlsx?' + params({
-    descartados: $('vencimientos-descartados').checked ? '1' : '' });
+  const marcas = () => ({
+    descartados: $('vencimientos-descartados').checked ? '1' : '',
+    partners: $('vencimientos-partners').checked ? '1' : '',
+  });
+  $('vencimientos-exportar').href = '/api/vencimientos.xlsx?' + params(marcas());
 
   const cont = $('lista-vencimientos');
   let d;
   try {
-    d = await pedirJSON('/api/vencimientos?' + params({
-      descartados: $('vencimientos-descartados').checked ? '1' : '' }));
+    d = await pedirJSON('/api/vencimientos?' + params(marcas()));
   } catch {
     if (carga.terminar()) {
       cont.innerHTML = '<p class="vacio">No se pudieron cargar los vencimientos.</p>';
@@ -137,9 +139,11 @@ async function cargarVencimientos() {
   }
 
   const plural = d.total === 1 ? 'contrato vence' : 'contratos vencen';
+  const soloPartners = $('vencimientos-partners').checked;
   $('total-ventana').innerHTML =
     `<strong>${d.total.toLocaleString('es-ES')}</strong> ${plural} en los próximos ` +
     `${meses} meses, por <strong>${fmtImporte(d.importe_total)}</strong> en total` +
+    (soloPartners ? ', solo de partners' : '') +
     (q ? ' con la búsqueda <strong></strong>.' : '.');
   // El texto buscado va por textContent: lo ha escrito el usuario y no es HTML.
   if (q) $('total-ventana').querySelector('strong:last-child').textContent = `«${q}»`;
@@ -148,9 +152,11 @@ async function cargarVencimientos() {
       ` ${d.descartados_ocultos.toLocaleString('es-ES')} descartados en la prospección no salen.`));
   }
 
-  if (!d.items.length && q) {
+  if (!d.items.length && (q || soloPartners)) {
+    const que = [soloPartners && 'de un partner', q && `que case con «${q}»`]
+      .filter(Boolean).join(' ');
     cont.appendChild(crear('p', 'vacio',
-      `Nada que case con «${q}» vence en los próximos ${meses} meses.`));
+      `Nada ${que} vence en los próximos ${meses} meses. Prueba con un plazo más largo.`));
   } else if (!d.items.length) {
     cont.innerHTML = `<p class="vacio">Nada vence en los próximos ${meses} meses.
       Para verlo hace falta histórico de adjudicaciones:
@@ -301,6 +307,7 @@ function tarjetaProspecto(it, tipo) {
     ? enlacesEmpresas(it.adjudicatario)
     : document.createTextNode('no publicado'));
   meta.appendChild(incumbente);
+  if (it.partner) meta.appendChild(pildoraPartner(it.partner));
   meta.appendChild(pildora(fmtImporte(it.importe), { clase: 'importe' }));
   if (it.fecha_fin) {
     meta.appendChild(pildora(`${tipo === 'vencido' ? 'venció' : 'vence'} ` +

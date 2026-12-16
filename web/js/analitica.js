@@ -140,8 +140,9 @@ function pintarBaja(d) {
   if (!d.suficiente) {
     return insuficiente(el, `${d.minimo_comparables} adjudicaciones comparables`, 'datos');
   }
-  titular(el, `${fmtDecimal(d.mediana)} %`,
-          `de baja mediana · sobre ${d.comparables.toLocaleString('es-ES')} adjudicaciones`);
+  conAyuda(titular(el, `${fmtDecimal(d.mediana)} %`,
+          `de baja mediana · sobre ${d.comparables.toLocaleString('es-ES')} adjudicaciones`),
+    AYUDA_BAJA);
   el.appendChild(columnasDeTramos(d.tramos, (v) => `${v} %`, 'expedientes',
     (i, t) => irADesglose({ origen: 'analitica', bloque: 'baja', clave: i,
                             titulo: 'Importe al que se cierran',
@@ -902,7 +903,7 @@ function pintarCompetencia(d) {
   const bajasValidas = (d.baja_por_ofertas || []).filter((b) => b.baja_mediana !== null);
   if (bajasValidas.length >= 2) {
     const sub = crear('div', 'bloque-lista');
-    sub.appendChild(crear('h4', '', 'Baja mediana según nº de ofertas'));
+    sub.appendChild(conAyuda(crear('h4', '', 'Baja mediana según nº de ofertas'), AYUDA_BAJA));
     tablaEscueta(sub, bajasValidas.map((b) => [
       b.etiqueta, `${fmtDecimal(b.baja_mediana)} % (${fmtEntero(b.comparables)} adj.)`, true,
     ]));
@@ -990,7 +991,7 @@ function pintarComparativaPerfiles(d) {
     ['Perfil', false], ['Exp.', true], ['Abiertas', true],
     ['Importe med.', true], ['Baja med.', true], ['Plazo', true], ['1 oferta', true],
   ]) {
-    headTr.appendChild(crear('th', num ? 'num' : '', txt));
+    headTr.appendChild(ayudaSiBaja(crear('th', num ? 'num' : '', txt), txt));
   }
   thead.appendChild(headTr);
   tabla.appendChild(thead);
@@ -1047,7 +1048,7 @@ function pintarCifrasClave(d) {
   const comparado = comparacionCifras(d);
   for (const [etiqueta, valor, pie, ancla] of cifras) {
     const b = crear('button', 'cifra-clave');
-    b.appendChild(crear('span', 't', etiqueta));
+    b.appendChild(ayudaSiBaja(crear('span', 't', etiqueta), etiqueta));
     b.appendChild(crear('span', 'n', valor));
     b.appendChild(crear('span', 's', pie));
     if (comparado[ancla]) b.appendChild(crear('span', 'comparado', comparado[ancla]));
@@ -1174,72 +1175,71 @@ async function cargarAnalitica() {
 
   cont.appendChild(pintarCifrasClave(d));
 
+  // Cada capítulo, sus tarjetas en orden; el mosaico las reparte en dos columnas sin
+  // huecos (ver `mosaico`). Las de doce meses van a todo el ancho, y por eso al principio
+  // o al final de su capítulo: en medio partirían el mosaico y dejarían un escalón encima.
   const capitulos = [
     {
       id: 'cap-ritmo',
       titulo: 'Ritmo, importes y plazos',
-      filas: [
-        [pintarCalendario(d.calendario)],
-        [pintarImportes(d.importes), pintarBaja(d.baja)],
-        [pintarPlazo(d.plazo), pintarCiclo(d.ciclo)],
-        [d.duracion ? pintarDuracion(d.duracion) : null,
-         d.desiertas ? pintarDesiertas(d.desiertas) : null],
+      bloques: [
+        aTodoAncho(pintarCalendario(d.calendario)),
+        pintarImportes(d.importes), pintarBaja(d.baja),
+        pintarPlazo(d.plazo), pintarCiclo(d.ciclo),
+        d.duracion ? pintarDuracion(d.duracion) : null,
+        d.desiertas ? pintarDesiertas(d.desiertas) : null,
       ],
     },
     {
       id: 'cap-territorio',
       titulo: 'Territorio',
-      filas: [
-        [
-          pintarTerritorio(d.comunidades.adjudicadas, {
-            titulo: 'Dónde se ha adjudicado',
-            pregunta: '¿Dónde se ha repartido el dinero y cuántas operaciones se cierran?',
-            ancla: 'comunidades-adjudicadas',
-            bloque: 'comunidades-adjudicadas',
-            claveEstado: 'adjudicadas',
-          }),
-          pintarTerritorio(d.comunidades.activas, {
-            titulo: 'Dónde queda dinero en juego',
-            pregunta: '¿Dónde hay presupuesto o pliegos con el plazo todavía abierto?',
-            ancla: 'comunidades-activas',
-            bloque: 'comunidades-activas',
-            claveEstado: 'activas',
-            alcance: 'Siempre a hoy',
-          }),
-        ],
+      bloques: [
+        pintarTerritorio(d.comunidades.adjudicadas, {
+          titulo: 'Dónde se ha adjudicado',
+          pregunta: '¿Dónde se ha repartido el dinero y cuántas operaciones se cierran?',
+          ancla: 'comunidades-adjudicadas',
+          bloque: 'comunidades-adjudicadas',
+          claveEstado: 'adjudicadas',
+        }),
+        pintarTerritorio(d.comunidades.activas, {
+          titulo: 'Dónde queda dinero en juego',
+          pregunta: '¿Dónde hay presupuesto o pliegos con el plazo todavía abierto?',
+          ancla: 'comunidades-activas',
+          bloque: 'comunidades-activas',
+          claveEstado: 'activas',
+          alcance: 'Siempre a hoy',
+        }),
       ],
     },
     {
       id: 'cap-actores',
       titulo: 'Actores y competencia',
-      filas: [
-        [pintarOrganos(d.organos, g.mercado), pintarAdjudicatarios(d.adjudicatarios)],
-        [pintarEstacionalidad(d.estacionalidad)],
-        [pintarCuota(d.cuota)],
-        [pintarCpv(d.cpv), pintarProcedimiento(d.procedimiento)],
-        [d.competencia ? pintarCompetencia(d.competencia) : null,
-         d.niveles_admin ? pintarNivelesAdmin(d.niveles_admin) : null],
+      bloques: [
+        pintarOrganos(d.organos, g.mercado), pintarAdjudicatarios(d.adjudicatarios),
+        d.niveles_admin ? pintarNivelesAdmin(d.niveles_admin) : null,
+        d.competencia ? pintarCompetencia(d.competencia) : null,
+        pintarCpv(d.cpv), pintarProcedimiento(d.procedimiento),
+        aTodoAncho(pintarCuota(d.cuota)),
+        aTodoAncho(pintarEstacionalidad(d.estacionalidad)),
       ],
     },
     {
       id: 'cap-oportunidad',
       titulo: 'Oportunidad y cartera',
-      filas: [
-        [pintarConsultas(d.consultas), pintarIncumbentes(d.incumbentes)],
-        [pintarRenovaciones(d.renovaciones, g.mercado),
-         d.cartera ? pintarCartera(d.cartera) : null],
-        [d.actividad ? pintarActividad(d.actividad) : null,
-         d.comparativa_perfiles ? pintarComparativaPerfiles(d.comparativa_perfiles) : null],
+      bloques: [
+        pintarConsultas(d.consultas), pintarIncumbentes(d.incumbentes),
+        pintarRenovaciones(d.renovaciones, g.mercado),
+        d.cartera ? pintarCartera(d.cartera) : null,
+        d.actividad ? pintarActividad(d.actividad) : null,
+        d.comparativa_perfiles ? pintarComparativaPerfiles(d.comparativa_perfiles) : null,
       ],
     },
   ];
 
   const navCaps = $('analitica-capitulos');
   for (const cap of capitulos) {
-    const filasLimpias = cap.filas
-      .map((f) => f.filter(Boolean))
-      .filter((f) => f.length > 0);
-    if (!filasLimpias.length) continue;
+    const bloques = cap.bloques.filter(Boolean);
+    if (!bloques.length) continue;
     const h = crear('h2', 'analitica-capitulo', cap.titulo);
     h.id = cap.id;
     cont.appendChild(h);
@@ -1249,10 +1249,6 @@ async function cargarAnalitica() {
       btn.addEventListener('click', () => irAAncla(cap.id, { esBloque: false }));
       navCaps.appendChild(btn);
     }
-    for (const fila of filasLimpias) {
-      const caja = crear('div', 'pareja');
-      fila.forEach((b) => caja.appendChild(b));
-      cont.appendChild(caja);
-    }
+    cont.appendChild(mosaico(bloques));
   }
 }
