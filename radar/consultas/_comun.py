@@ -253,6 +253,79 @@ def normalizar_empresa(nombre: str | None) -> str | None:
     return re.sub(r"\s+", " ", t).strip() or None
 
 
+def _es_ute(nombre: str) -> bool:
+    """Si la adjudicataria es una UTE. Sobre el nombre tal cual y no sobre la clave:
+    `normalizar_empresa` quita «UTE» como quita «S.L.»."""
+    texto = re.sub(r"[.,;:()\"'\-]", " ", _normalizar_busqueda(nombre))
+    return bool(re.search(r"(^|\s)(ute|u\s+t\s+e|union temporal)(\s|$)", texto))
+
+
+def nombre_de_empresa(variantes) -> str:
+    """El nombre que se enseña de una empresa con varias razones sociales: la más larga,
+    que suele ser la completa, pero no la de una UTE. Las variantes de la misma empresa
+    se juntan también por NIF, y PLACSP publica a veces la UTE con el NIF de una de sus
+    socias: Telefónica salía en «Toda la IT» como «UTE Telefonica Soluciones…», y al
+    marcarla como partner se guardaba la UTE y no ella."""
+    variantes = list(variantes)
+    return max(variantes, key=lambda v: (not _es_ute(v), len(v)))
+
+
+# --- Partners ---------------------------------------------------------------------
+#
+# Se reconocen por la razón social normalizada, como los favoritos, y también dentro de
+# una UTE: «UTE TRC INFORMATICA - GRUPALIA» es «trc informatica - grupalia», y ahí está
+# «trc informatica» como palabras enteras. Medias palabras no: «trc» no es «trc bat».
+
+
+def claves_partner(con) -> list[tuple[str, str]]:
+    """Los partners como `(clave, nombre)`, para `partner_de`."""
+    return [(f[0], f[1]) for f in con.execute("SELECT clave, nombre FROM partners")]
+
+
+_SEPARA_PALABRAS = re.compile(r"[\s-]+")
+
+
+def _palabras_empresa(clave: str) -> str:
+    # El guion de las UTE separa como un espacio; los bordes, para buscar palabras enteras.
+    # Sin la expresión dentro de la f-string: con barra invertida no compila antes de 3.12.
+    palabras = _SEPARA_PALABRAS.sub(" ", clave).strip()
+    return f" {palabras} "
+
+
+def partner_de(adjudicatario: str | None, partners: list[tuple[str, str]],
+               _claves: dict | None = None) -> str | None:
+    """El nombre del partner que está entre las adjudicatarias, o None.
+
+    `_claves` guarda las normalizaciones entre llamadas: son veinte expresiones regulares
+    por nombre, y Vencimientos pasa por miles.
+    """
+    if not adjudicatario or not partners:
+        return None
+    for nombre in empresas_en(adjudicatario):
+        if _claves is not None and nombre in _claves:
+            clave = _claves[nombre]
+        else:
+            clave = normalizar_empresa(nombre)
+            if _claves is not None:
+                _claves[nombre] = clave
+        if not clave:
+            continue
+        texto = _palabras_empresa(clave)
+        for clave_partner, nombre_partner in partners:
+            if _palabras_empresa(clave_partner) in texto:
+                return nombre_partner
+    return None
+
+
+def anotar_partners(con, items: list[dict], campo: str = "adjudicatario") -> list[dict]:
+    """Pone en cada item `partner`: el nombre del partner que lo ganó, o None."""
+    partners = claves_partner(con)
+    claves: dict = {}
+    for it in items:
+        it["partner"] = partner_de(it.get(campo), partners, claves)
+    return items
+
+
 # Ventana de vencimiento. La fecha de fin es la publicada o, si no hay, la estimada (ver
 # `model.fin_estimado`): es lo que hace que un contrato del feed de plataformas agregadas
 # —que no publica la adjudicación— entre en las ventanas.

@@ -9,7 +9,8 @@ from datetime import date
 from .. import db
 from ._comun import (_a_fecha, _anuncios_del_ambito, _GRUPO, _importe, _mediana_redondeada,
                      _memo_fichas, _nombre_procedimiento, _normalizar_busqueda,
-                     _por_expediente, Ambito, empresas_en, normalizar_empresa)
+                     _por_expediente, _es_ute, Ambito, empresas_en, nombre_de_empresa,
+                     normalizar_empresa)
 from ._bandeja import _tarjetas
 from ._empresas import _emparejar_nifs, _enlazar_por_nif, _ranking_empresas
 from ._vencimientos import _clave_mejor_fin
@@ -366,7 +367,7 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
         organos = {(e["anuncios_filas"][0]["organo"] or "").strip() for e in expedientes}
 
         return {
-            "empresa": max(variantes, key=len),
+            "empresa": nombre_de_empresa(variantes),
             "variantes": variantes,
             "nifs": nifs_emp,
             "ambito": ambito.etiqueta,
@@ -451,15 +452,6 @@ def _mercado(con, ambito: Ambito) -> dict:
         return {"precio": _precio_y_tamano(adjudicados), "ganan": ganan, "nombres": nombres}
 
     return _memo_fichas(con, ("mercado", ambito), calcular)
-
-
-def _es_ute(nombre: str) -> bool:
-    """Si la adjudicataria es una UTE. Sobre el nombre tal cual y no sobre la clave:
-    `normalizar_empresa` quita «UTE» como quita «S.L.»."""
-    import re
-
-    texto = re.sub(r"[.,;:()\"'\-]", " ", _normalizar_busqueda(nombre))
-    return bool(re.search(r"(^|\s)(ute|u\s+t\s+e|union temporal)(\s|$)", texto))
 
 
 def _rivales_y_socios(mercado: dict, clave: str | set, organos: set) -> dict:

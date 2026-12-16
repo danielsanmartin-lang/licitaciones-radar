@@ -22,6 +22,28 @@ function fmtFecha(iso) {
   return d.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+// --- Ayuda al pasar el ratón -----------------------------------------------
+//
+// «Baja» es jerga de contratación pública y sale en el panel, las fichas y la Analítica.
+// Un solo texto para todos los sitios, para que no digan cosas distintas.
+const AYUDA_BAJA = 'Baja: cuánto por debajo del presupuesto de licitación (sin IVA) se ' +
+  'adjudicó. Una baja del 15 % es adjudicar por el 85 % de lo presupuestado. Se da la ' +
+  'mediana: la mitad de los contratos se adjudicó con más baja y la otra mitad con menos.';
+
+// Subrayado punteado y cursor de ayuda: lo que avisa de que hay explicación. Va en la
+// etiqueta y no en el botón entero, que sigue siendo un botón.
+function conAyuda(el, texto) {
+  el.title = texto;
+  el.classList.add('con-ayuda');
+  return el;
+}
+
+// Las etiquetas que hablan de bajas («Baja mediana», «Baja med.», «Bajas de…») llevan la
+// ayuda. Así las tablas y las cifras clave no tienen que saber qué fila la necesita.
+function ayudaSiBaja(el, texto) {
+  return /^bajas?\b/i.test(texto || '') ? conAyuda(el, AYUDA_BAJA) : el;
+}
+
 // --- Aviso de carga --------------------------------------------------------
 
 // Con histórico en la base, algunas consultas recorren cientos de miles de filas y

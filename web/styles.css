@@ -1231,6 +1231,16 @@ progress:not([value]) { opacity: .7; }
 .pill.fin-estimado { background: transparent; color: var(--ambar); cursor: help;
                      outline: 1px solid var(--ambar); outline-offset: -1px; }
 .pill.fin-aproximado { outline-style: dashed; }
+
+/* Adjudicatarios: lo buscado no sale en el ámbito elegido y se enseña de «Toda la IT». */
+.otro-ambito { display: flex; flex-wrap: wrap; align-items: center; gap: var(--e-2);
+               padding: var(--e-2) 0; color: var(--texto-sec); }
+.otro-ambito p { margin: 0; }
+
+/* Etiqueta con explicación al pasar el ratón (`conAyuda`): «Baja mediana», «Bajas de este
+   organismo». El subrayado punteado avisa de que hay algo que leer. */
+.con-ayuda { cursor: help; text-decoration: underline dotted;
+             text-decoration-color: var(--texto-sec); text-underline-offset: 3px; }
 .pill.renovacion:hover { text-decoration: underline; }
 .prospeccion-apartado { margin-top: var(--e-6); }
 .apartado-titulo { margin: 0 0 var(--e-1); font-size: var(--txt-lg); font-weight: 600; }
@@ -1327,7 +1337,7 @@ progress:not([value]) { opacity: .7; }
 
 /* --- Adjudicatarios -------------------------------------------------------- */
 
-.fila-empresa .cifras { display: flex; gap: var(--e-5); font-variant-numeric: tabular-nums; color: var(--texto-sec); font-size: var(--txt-sm); }
+.fila-empresa .cifras { display: flex; align-items: center; gap: var(--e-5); font-variant-numeric: tabular-nums; color: var(--texto-sec); font-size: var(--txt-sm); }
 .fila-empresa .cifras b { font-weight: 600; color: var(--texto); }
 /* --- Fichas de organismo y competidor -------------------------------------------- */
 
@@ -1385,6 +1395,26 @@ progress:not([value]) { opacity: .7; }
 }
 .estrella:hover { background: var(--relleno); color: var(--ambar); }
 .estrella.activa, .boton-favorito.activa { color: var(--ambar); }
+
+/* Partners: la misma fila que favoritos, en verde, justo debajo; el botón de cada fila del
+   listado y el de la cabecera de la ficha; y la etiqueta de lo que ganó uno. */
+.favoritos.partners { margin-top: calc(-1 * var(--e-2)); }
+.partners-titulo { color: var(--verde); }
+.marca-partner {
+  height: 24px;
+  padding: 0 var(--e-2);
+  border: 1px solid var(--borde);
+  border-radius: 999px;
+  background: none;
+  font: inherit;
+  font-size: var(--txt-xs);
+  color: var(--texto-ter);
+  cursor: pointer;
+  transition: border-color var(--transicion), color var(--transicion);
+}
+.marca-partner:hover { border-color: var(--verde); color: var(--verde); }
+.marca-partner.activa, .boton-partner.activa { color: var(--verde); border-color: var(--verde); }
+.pill.partner { background: var(--verde-tenue); color: var(--verde); font-weight: 600; }
 
 /* Una fila del listado de organismos: el nombre y sus cifras, como las de empresa. */
 .fila-organismo .cifras { display: flex; gap: var(--e-5); font-variant-numeric: tabular-nums; color: var(--texto-sec); font-size: var(--txt-sm); }
@@ -2075,14 +2105,23 @@ progress:not([value]) { opacity: .7; }
 /* Mientras llega otro rango, lo de antes se queda a la vista y apagado: no salta nada de
    sitio y se ve qué va a cambiar. */
 .analitica.recargando { opacity: .45; pointer-events: none; }
-/* Dos columnas cuando caben, una cuando no, sin un solo corte fijo. Cada tarjeta con su
-   altura: estiradas a la de la más alta, quedaba un hueco enmarcado que se lee como fallo. */
-.analitica .pareja {
+/* El mosaico de tarjetas (ver `mosaico` en graficos.js): una columna hasta que caben dos
+   de 360 px. En dos, la rejilla tiene filas de 4 px y cada tarjeta ocupa las que mide, en
+   la columna que menos ocupa: sin los huecos que dejaban las filas de dos tarjetas de
+   alturas distintas. El hueco vertical va dentro de las filas que ocupa cada tarjeta. */
+.mosaico {
   display: grid;
   gap: var(--e-3);
-  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
+.mosaico.en-columnas {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 4px;
+  row-gap: 0;
+}
+/* Los calendarios de doce meses cruzan las dos columnas (`aTodoAncho`). */
+.mosaico.en-columnas > .bloque-ancho { grid-column: 1 / -1; }
 
 /* Las cifras clave: fichas de cifra que llevan a su tarjeta. */
 .cifras-clave {
@@ -2812,10 +2851,10 @@ mark.resaltado {
   /* En bloque y no en rejilla: WebKit no respeta `break-inside` en los hijos de una
      rejilla, y las tarjetas se partían entre dos páginas. Una columna, que en A4 es lo que
      cabe de todas formas. Las cifras clave sí van en rejilla 3×2 para no comer media página. */
-  .analitica, .analitica .pareja { display: block; }
+  .analitica, .mosaico, .mosaico.en-columnas { display: block; }
   .cifras-clave { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--e-2); }
   .analitica-capitulo { break-after: avoid; page-break-after: avoid; }
-  .analitica .pareja > *, .analitica > * { margin-bottom: var(--e-2); }
+  .mosaico > *, .analitica > * { margin-bottom: var(--e-2); }
   .bloque, .cifra-clave, .tarjeta {
     box-shadow: none;
     break-inside: avoid;

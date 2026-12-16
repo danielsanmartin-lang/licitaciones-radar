@@ -287,6 +287,16 @@ CREATE TABLE IF NOT EXISTS favoritos (
     PRIMARY KEY (tipo, clave)
 );
 
+-- Empresas partner, marcadas a mano desde su ficha o desde Adjudicatarios: las tarjetas
+-- que ganó una llevan la etiqueta y la Bandeja y Vencimientos se pueden filtrar por
+-- ellas. `clave` es la razón social normalizada, como en `favoritos`, y una UTE en la
+-- que entra también cuenta (`consultas.partner_de`).
+CREATE TABLE IF NOT EXISTS partners (
+    clave     TEXT PRIMARY KEY,
+    nombre    TEXT NOT NULL,
+    creado_en TEXT NOT NULL
+);
+
 -- Qué adjudicación de lo que sigues se ha enseñado ya en el aviso de «Se ha adjudicado
 -- algo que sigues» (ver `avisos_adjudicacion`). Por expediente, como `prospeccion`: si
 -- el adjudicatario cambia, se vuelve a avisar.

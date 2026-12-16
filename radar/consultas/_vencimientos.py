@@ -11,7 +11,8 @@ from .. import db
 from ..model import (normalizar, ORIGEN_FIN_APROXIMADA, ORIGEN_FIN_ESTIMADA,
                      ORIGEN_FIN_PUBLICADA)
 from ._comun import (_entrada_expedientes, _GRUPO, _normalizar_busqueda, Ambito,
-                     BASE_FIN_SQL, FIN_SQL, normalizar_empresa, ORIGEN_FIN_SQL)
+                     anotar_partners, BASE_FIN_SQL, FIN_SQL, normalizar_empresa,
+                     ORIGEN_FIN_SQL)
 
 
 EN_VENTANA = (
@@ -113,7 +114,8 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
         e["prospeccion"] = estados.get(clave) or {"clave": clave, "estado": "pendiente",
                                                   "nota": None, "actualizado_en": None}
         salida.append(e)
-    return salida
+    # El incumbente, si es un partner: la renovación se prepara con él, no contra él.
+    return anotar_partners(con, salida)
 
 
 def _clave_organo(e: dict) -> str:
@@ -163,7 +165,7 @@ def _casa_busqueda_prospeccion(e: dict, palabras: list[str]) -> bool:
 
 def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
                  perfil: str | None = None, ver_descartados: bool = False,
-                 q: str | None = None,
+                 q: str | None = None, solo_partners: bool = False,
                  limite_apartados: int | None = LIMITE_SECCION_PROSPECCION) -> dict:
     """La lista de prospección: contratos ya adjudicados que vencen pronto.
 
@@ -183,8 +185,9 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     descartados en la prospección se cuentan pero no se listan, salvo con
     `ver_descartados`.
 
-    `q` filtra los tres apartados y sus recuentos (ver `_casa_busqueda_prospeccion`).
-    El calendario de renovaciones (`por_mes`) no: es la foto del ámbito entero.
+    `q` filtra los tres apartados y sus recuentos (ver `_casa_busqueda_prospeccion`), y
+    `solo_partners` deja los que tiene adjudicados un partner, solo o en UTE. El
+    calendario de renovaciones (`por_mes`) no: es la foto del ámbito entero.
     """
     from .. import relicitacion
 
@@ -195,6 +198,8 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     palabras = _normalizar_busqueda(q).split()
     if palabras:
         expedientes = [e for e in expedientes if _casa_busqueda_prospeccion(e, palabras)]
+    if solo_partners:
+        expedientes = [e for e in expedientes if e["partner"]]
     # Cuándo debería salir el pliego que lo renueva (ver `radar/relicitacion.py`).
     relicitacion.anotar(con, expedientes)
 

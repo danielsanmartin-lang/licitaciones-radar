@@ -6,8 +6,8 @@ import json
 import sqlite3
 
 from .. import categorias, enlaces
-from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marcas_protegidos, DIAS_NUEVA,
-                     ESTADOS_PROTEGIDOS, ORDEN_POR_DEFECTO, ORDENES)
+from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marcas_protegidos, anotar_partners,
+                     DIAS_NUEVA, ESTADOS_PROTEGIDOS, ORDEN_POR_DEFECTO, ORDENES)
 from ._bandeja import _condiciones, anotar_llego_cerrada
 
 
@@ -181,7 +181,7 @@ def otras(
 
     return {
         "total": total,
-        "items": anotar_llego_cerrada(con, enlaces.anotar(con, items)),
+        "items": anotar_partners(con, anotar_llego_cerrada(con, enlaces.anotar(con, items))),
         "por_categoria": por_categoria,
         "clasificacion_pendiente": not categorias.al_dia(con),
     }

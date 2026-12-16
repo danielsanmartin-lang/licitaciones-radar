@@ -108,8 +108,8 @@ async function cargarAdjudicatarios() {
     (d.total === d.distintos ? `${n(d.total)} empresas` : `${n(d.total)} de ${n(d.distintos)} empresas`)
     + (d.items.length < d.total ? ` · las ${n(d.items.length)} que más contratos ganan` : '');
   if (!d.items.length) {
-    if (q && d.distintos) {
-      cont.appendChild(crear('p', 'vacio', 'Ninguna empresa con ese nombre en este ámbito.'));
+    if (q && (d.distintos || d.otro_ambito)) {
+      pintarOtroAmbito(cont, d.otro_ambito);
       return;
     }
     cont.innerHTML = `<p class="vacio">Aún no hay adjudicaciones en la base.
@@ -117,25 +117,71 @@ async function cargarAdjudicatarios() {
     return;
   }
 
-  for (const e of d.items) {
-    const el = document.createElement('article');
-    el.className = 'tarjeta fila-empresa';
-    el.innerHTML = `
-      <div>
-        <h3></h3>
-        <div class="organo">${e.organos} organismo${e.organos === 1 ? '' : 's'} distinto${e.organos === 1 ? '' : 's'}</div>
-      </div>
-      <div class="cifras">
-        <span><b>${e.contratos}</b> contratos</span>
-        <span><b>${fmtImporte(e.importe)}</b></span>
-      </div>`;
-    el.querySelector('h3').textContent = e.empresa;
-    el.prepend(botonEstrella('empresa', e.empresa, e.favorito));
-    // Con el mismo ámbito que el ranking: si no, la ficha de una empresa de cloud
-    // enseñaría solo lo que casa con los perfiles y no cuadraría con su cifra.
-    el.addEventListener('click', () => abrirFicha('competidor', e.empresa, ambitoAdjudicatarios));
-    cont.appendChild(el);
+  for (const e of d.items) cont.appendChild(filaEmpresa(e, ambitoAdjudicatarios));
+  if (d.otro_ambito && d.otro_ambito.total) pintarOtroAmbito(cont, d.otro_ambito, true);
+}
+
+// Una empresa del ranking. Abre su ficha con el ámbito en que se contó: si no, la ficha
+// de una empresa de cloud enseñaría solo lo que casa con los perfiles y no cuadraría con
+// su cifra.
+function filaEmpresa(e, ambito) {
+  const el = document.createElement('article');
+  el.className = 'tarjeta fila-empresa';
+  el.innerHTML = `
+    <div>
+      <h3></h3>
+      <div class="organo">${e.organos} organismo${e.organos === 1 ? '' : 's'} distinto${e.organos === 1 ? '' : 's'}</div>
+    </div>
+    <div class="cifras">
+      <span><b>${e.contratos}</b> contratos</span>
+      <span><b>${fmtImporte(e.importe)}</b></span>
+    </div>`;
+  el.querySelector('h3').textContent = e.empresa;
+  el.prepend(botonEstrella('empresa', e.empresa, e.favorito));
+  // Una UTE con un partner dentro lleva la etiqueta; el botón es para marcar a la empresa.
+  if (e.con_partner && !e.partner) {
+    el.querySelector('.organo').append(' · ', pildoraPartner(e.con_partner));
   }
+  const marca = crear('button', 'marca-partner');
+  alternarPartner(marca, e.empresa, e.partner, ['Partner', '✓ Partner']);
+  el.querySelector('.cifras').prepend(marca);
+  el.addEventListener('click', () => abrirFicha('competidor', e.empresa, ambito));
+  return el;
+}
+
+// Buscar no se queda corto: si en tus perfiles sale poco o nada, el servidor ha mirado
+// también en «Toda la IT» (`otro_ambito`, con las que solo están allí). Una empresa que
+// gana fuera de tus perfiles parecía no existir: «TRC» traía TRC BAT y no TRC Informática,
+// con 111 adjudicaciones de IT. Sin `otro_ambito` y sin nada es que ya se miraba Toda la IT.
+// `hayAqui`: debajo de las que sí salen en este ámbito.
+function pintarOtroAmbito(cont, otro, hayAqui = false) {
+  const aviso = crear('div', 'otro-ambito');
+  cont.appendChild(aviso);
+  const fueraDeIT = 'Puede que gane fuera de la IT (formación, asesoría legal, obras…), ' +
+    'que esta lista no recorre.';
+  if (!otro) {
+    aviso.appendChild(crear('p', '', `Ninguna empresa con ese nombre en este ámbito. ${fueraDeIT}`));
+    return;
+  }
+  if (!otro.total) {
+    aviso.appendChild(crear('p', '',
+      `Ninguna empresa con ese nombre en este ámbito ni en ${otro.nombre}. ${fueraDeIT}`));
+    return;
+  }
+  const n = otro.total;
+  const cuantas = n === 1 ? '1 empresa' : `${n.toLocaleString('es-ES')} empresas`;
+  aviso.appendChild(crear('p', '', hayAqui
+    ? `En ${otro.nombre} hay ${cuantas} más con ese nombre, que no ` +
+      `${n === 1 ? 'sale' : 'salen'} en este ámbito:`
+    : `En este ámbito no hay ninguna con ese nombre; en ${otro.nombre}, sí (${cuantas}):`));
+  const valor = 'categoria:' + otro.categoria;
+  const b = crear('button', 'boton-sec', `Ver la lista en ${otro.nombre}`);
+  b.addEventListener('click', () => {
+    $('adjudicatarios-ambito').value = valor;
+    $('adjudicatarios-ambito').dispatchEvent(new Event('change'));
+  });
+  aviso.appendChild(b);
+  for (const e of otro.items) cont.appendChild(filaEmpresa(e, valor));
 }
 
 // --- Favoritos -------------------------------------------------------------------
@@ -213,6 +259,77 @@ function botonEstrella(tipo, nombre, activo) {
     } catch { /* se queda como estaba, que es la verdad */ }
   });
   return b;
+}
+
+// --- Partners --------------------------------------------------------------------
+//
+// Empresas partner, marcadas a mano: en cada fila de Adjudicatarios y en la cabecera de
+// su ficha. Una fila de botones encima del listado, como la de favoritos, abre su ficha
+// en «Toda la IT»: los partners ganan sobre todo fuera de tus perfiles, y es ahí donde
+// se ve dónde ganan y con quién pierden. Las tarjetas que ganó uno llevan la etiqueta, y
+// la Bandeja y Vencimientos se pueden filtrar por ellos.
+
+let partnersActuales = [];
+
+async function cargarPartners() {
+  try {
+    partnersActuales = (await pedirJSON('/api/partners')).items;
+  } catch { /* sin la lista se ve el listado igual */ }
+  pintarPartners();
+}
+
+const ambitoPartners = () => (TEMAS.toda_la_it ? 'categoria:' + TEMAS.toda_la_it.clave : '');
+
+function pintarPartners() {
+  const cont = $('adjudicatarios-partners');
+  cont.innerHTML = '';
+  cont.appendChild(crear('span', 'favoritos-titulo partners-titulo', 'Partners'));
+  if (!partnersActuales.length) {
+    cont.appendChild(crear('span', 'pista',
+      'Pulsa «Partner» junto a una empresa, o en su ficha, para verla aquí y saber dónde gana.'));
+    return;
+  }
+  for (const p of partnersActuales) {
+    const b = crear('button', 'favorito', p.nombre);
+    b.title = `Abrir la ficha de ${p.nombre} en toda la IT`;
+    b.addEventListener('click', () => abrirFicha('competidor', p.nombre, ambitoPartners()));
+    cont.appendChild(b);
+  }
+}
+
+async function cambiarPartner(nombre, partner) {
+  const r = await fetch('/api/partners', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nombre, partner }),
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || 'No se ha podido guardar el partner.');
+  partnersActuales = d.items;
+  pintarPartners();
+}
+
+// Un botón que marca o desmarca a la empresa. `textos`: [sin marcar, marcado]. No abre
+// la ficha, aunque esté dentro de una fila que sí la abre.
+function alternarPartner(b, nombre, activo, textos) {
+  let marcado = Boolean(activo);
+  const pintar = () => {
+    b.textContent = marcado ? textos[1] : textos[0];
+    b.classList.toggle('activa', marcado);
+    b.setAttribute('aria-pressed', marcado ? 'true' : 'false');
+    b.title = marcado ? `Quitar a ${nombre} de los partners` : `Marcar a ${nombre} como partner`;
+  };
+  pintar();
+  b.hidden = false;
+  b.onclick = async (ev) => {
+    ev.stopPropagation();
+    try {
+      await cambiarPartner(nombre, !marcado);
+      marcado = !marcado;
+      pintar();
+      avisarToast(marcado ? 'Marcada como partner' : 'Quitada de los partners');
+    } catch { /* se queda como estaba, que es la verdad */ }
+  };
 }
 
 // El botón de la cabecera de la ficha. `nombre` es el de la ficha y no el pulsado: en la
@@ -368,6 +485,7 @@ async function cargarFicha() {
   const id = `ficha-${f.tipo}`;
   $(`${f.tipo}-ambito`).value = f.ambito;
   $(`${f.tipo}-favorito`).hidden = true;
+  $('competidor-partner').hidden = true;
   $('vista-titulo').textContent = f.nombre;
   $('vista-sub').textContent = '';
   const carga = empezarCarga(id, esMercado(f.ambito)
@@ -389,6 +507,10 @@ async function cargarFicha() {
     return;
   }
   pintarFavoritoFicha(f.tipo, f.tipo === 'organismo' ? d.organo : d.empresa, d.favorito);
+  if (f.tipo === 'competidor') {
+    alternarPartner($('competidor-partner'), d.empresa, d.partner,
+                    ['Marcar como partner', '✓ Partner']);
+  }
   if (f.tipo === 'organismo') pintarFichaOrganismo(cont, d, f.ambito);
   else pintarFichaCompetidor(cont, d, f.ambito);
 }
@@ -397,7 +519,7 @@ function filaCifras(cifras) {
   const fila = crear('div', 'cifras-clave');
   for (const [etiqueta, valor, pie] of cifras.filter(Boolean)) {
     const c = crear('div', 'cifra-clave fija');
-    c.appendChild(crear('span', 't', etiqueta));
+    c.appendChild(ayudaSiBaja(crear('span', 't', etiqueta), etiqueta));
     c.appendChild(crear('span', 'n', valor));
     if (pie) c.appendChild(crear('span', 's', pie));
     fila.appendChild(c);
@@ -408,13 +530,6 @@ function filaCifras(cifras) {
 // Una mediana de dos casos no es una mediana: por debajo de tres no se enseña.
 const MINIMO_MEDIANA_FICHA = 3;
 
-function parejas(cont, filas) {
-  for (const fila of filas) {
-    const caja = crear('div', 'pareja');
-    fila.filter(Boolean).forEach((b) => caja.appendChild(b));
-    cont.appendChild(caja);
-  }
-}
 
 // Los contratos que vencen: con el incumbente enlazado, que es la llamada que se hace.
 // `conOrgano` en la del competidor: allí cada contrato es de un organismo distinto.
@@ -552,7 +667,7 @@ function tablaComparada(el, cabecera, filas) {
   const cuerpo = crear('tbody');
   for (const fila of filas) {
     const f = crear('tr');
-    fila.forEach((t, i) => f.appendChild(crear('td', i ? 'num' : '', t)));
+    fila.forEach((t, i) => f.appendChild(i ? crear('td', 'num', t) : ayudaSiBaja(crear('td', '', t), t)));
     cuerpo.appendChild(f);
   }
   tabla.appendChild(cuerpo);
@@ -590,7 +705,16 @@ function textoLotesEncajan(it) {
 // mercado, que sigue siendo una referencia.
 function pintarBajasPanel(b) {
   const caja = $('p-bajas');
-  if (!b) return;
+  const lineas = lineasBajas(b);
+  if (!lineas.length) return;
+  const ul = caja.querySelector('ul');
+  for (const t of lineas) ul.appendChild(crear('li', '', t));
+  caja.hidden = false;
+}
+
+// Las frases de «Bajas de este organismo», aparte para que «Copiar ficha» lleve las mismas.
+function lineasBajas(b) {
+  if (!b) return [];
   const pct = (v) => `${fmtDecimal(v)} %`;
   const contratos = (n) => `${fmtEntero(n)} ${n === 1 ? 'contrato' : 'contratos'}`;
   const linea = (f, prefijo) => {
@@ -607,10 +731,7 @@ function pintarBajasPanel(b) {
       : f.nombre[0].toLowerCase() + f.nombre.slice(1);
     if (f.mediana !== null || f.mercado !== null) lineas.push(linea(f, `En ${nombre}`));
   }
-  if (!lineas.length) return;
-  const ul = caja.querySelector('ul');
-  for (const t of lineas) ul.appendChild(crear('li', '', t));
-  caja.hidden = false;
+  return lineas;
 }
 
 // Histórico de bajas por tipo de servicio (ver `radar/bajas.py`): lo que rebaja este
@@ -618,6 +739,7 @@ function pintarBajasPanel(b) {
 function bloqueBajas(d) {
   const el = bloqueAnalitica('Bajas por tipo de servicio',
     '¿Cuánto por debajo del presupuesto adjudica, en lo tuyo y frente al resto?');
+  conAyuda(el.querySelector('h3'), AYUDA_BAJA);
   const b = d.bajas;
   if (!b) {
     nota(el, 'Ningún expediente de IT adjudicado con los dos importes publicados.');
@@ -938,14 +1060,14 @@ function pintarFichaOrganismo(cont, d, ambito) {
 
   const bloqueContacto = bloqueContactoOrganismo(d);
   const bloqueCrit = bloqueCriteriosCompetenciaOrganismo(d);
-  const bloquesExtras = [bloqueContacto, bloqueCrit].filter(Boolean);
-  parejas(cont, [
-    ...(bloquesExtras.length ? [bloquesExtras] : []),
-    [meses, gana],
-    [bloqueProveedor(d, ambito), bloqueComoCompra(d, ambito)],
-    [bloqueVencen(d, ambito, '¿Qué contratos suyos se acaban y quién los tiene ahora?'),
-     bloqueBajas(d)],
-  ]);
+  // En mosaico, como la Analítica: dos columnas sin los huecos de las filas de dos.
+  cont.appendChild(mosaico([
+    bloqueContacto, bloqueCrit,
+    meses, gana,
+    bloqueProveedor(d, ambito), bloqueComoCompra(d, ambito),
+    bloqueVencen(d, ambito, '¿Qué contratos suyos se acaban y quién los tiene ahora?'),
+    bloqueBajas(d),
+  ]));
   cont.appendChild(bloqueTarjetas('Qué tiene abierto', '¿Qué se le puede presentar hoy?',
     d.abiertos, 'Nada abierto ahora mismo.'));
   cont.appendChild(bloqueTarjetas('Sus expedientes', 'Lo que ya no está en plazo, de lo más reciente a lo más antiguo.',
@@ -1033,14 +1155,14 @@ function pintarFichaCompetidor(cont, d, ambito) {
     nota(m, d.variantes.join(' · '));
   }
 
-  parejas(cont, [
-    [anios, donde],
-    [clientes, bloqueVencen(d, ambito,
-      '¿Qué contratos suyos se acaban? Es la ocasión de quitárselos.', true)],
-    [bloqueRetencion(d, ambito), bloqueRivales(d, ambito)],
-    [bloquePrecio(d), bloqueDondeTeGano(d, ambito)],
-    [contratos],
-  ]);
+  cont.appendChild(mosaico([
+    anios, donde,
+    clientes, bloqueVencen(d, ambito,
+      '¿Qué contratos suyos se acaban? Es la ocasión de quitárselos.', true),
+    bloqueRetencion(d, ambito), bloqueRivales(d, ambito),
+    bloquePrecio(d), bloqueDondeTeGano(d, ambito),
+    aTodoAncho(contratos),
+  ]));
 }
 
 // --- Desglose: de una barra a sus expedientes ----------------------------------------

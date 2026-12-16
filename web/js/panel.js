@@ -236,7 +236,11 @@ function mostrarVista(vista, { ficha = null, apilar = true } = {}) {
     otras: cargarOtras,
     siguiendo: cargarSiguiendo,
     vencimientos: cargarVencimientos,
-    adjudicatarios: () => { cargarFavoritos(); return cargarAdjudicatarios(); },
+    adjudicatarios: () => {
+      cargarFavoritos();
+      cargarPartners();
+      return cargarAdjudicatarios();
+    },
     organismos: () => { cargarFavoritos(); return cargarOrganismos(); },
     organismo: cargarFicha,
     competidor: cargarFicha,
@@ -345,6 +349,7 @@ function pintarLotesPanel(lotes, terminos) {
         adj += ` por ${fmtImporte(l.importe_adjudicacion)}`;
       }
       detalles.push(adj);
+      if (l.partner) detalles.push(`${l.partner} es partner`);
     }
     if (l.num_ofertas !== null && l.num_ofertas !== undefined && l.num_ofertas > 0) {
       detalles.push(l.num_ofertas === 1 ? '1 oferta' : `${l.num_ofertas} ofertas`);
@@ -494,7 +499,7 @@ async function abrirPanel(id) {
     </details>
     <div id="p-consulta" hidden></div>
     <div id="p-bajas" hidden>
-      <h4>Bajas de este organismo</h4>
+      <h4 class="con-ayuda" title="${AYUDA_BAJA}">Bajas de este organismo</h4>
       <ul class="bajas-lineas"></ul>
     </div>
     <h4>Notas</h4>
@@ -522,7 +527,10 @@ async function abrirPanel(id) {
     // casa con alguno; si no —viene de «Otras»—, con toda la IT, que es donde la ficha
     // tiene algo que contar. Desde la ficha se puede cambiar.
     if (k === 'Órgano') dd.appendChild(enlaceFicha(v, 'organismo', v, ambitoFicha));
-    else if (k === 'Adjudicatario') dd.appendChild(enlacesEmpresas(v, ambitoFicha));
+    else if (k === 'Adjudicatario') {
+      dd.appendChild(enlacesEmpresas(v, ambitoFicha));
+      if (d.partner) dd.appendChild(pildoraPartner(d.partner));
+    }
     else if (k === 'Contacto órgano') {
       const piezas = [];
       if (d.organo_telefono) {
@@ -654,8 +662,8 @@ async function abrirPanel(id) {
 
   const enlaces = [];
   if (d.url_detalle) enlaces.push({ url: d.url_detalle, tipo: 'Oficial', nombre: 'Ficha en la plataforma oficial' });
-  const docs = Array.isArray(d.documentos) && d.documentos.length ? d.documentos : null;
-  if (docs) {
+  const docs = documentosUnicos(d);
+  if (docs.length) {
     for (const doc of docs) {
       if (doc && doc.url) enlaces.push({ url: doc.url, tipo: doc.tipo || 'Documento', nombre: doc.nombre || doc.tipo || 'Documento' });
     }
@@ -696,19 +704,127 @@ async function abrirPanel(id) {
   abrirCajon();
 }
 
+// --- Documentos sin repetir ---------------------------------------------------
+//
+// PLACSP publica cada documento dos veces: como adjunto del pliego, con su extensión
+// («PPT FC FAMP 2026.pdf», GetDocumentByIdServlet), y como documento publicado, sin ella
+// («PPT FC FAMP 2026», docAccCmpnt). En el acuerdo marco de la FAMP eran 37 enlaces para
+// 25 documentos. Se reconocen por el nombre sin extensión ni mayúsculas y se queda el
+// primero; sin nombre, por la dirección.
+function documentosUnicos(d) {
+  const docs = Array.isArray(d.documentos) ? d.documentos : [];
+  const vistos = new Set();
+  const salida = [];
+  for (const doc of docs) {
+    if (!doc || !doc.url) continue;
+    const nombre = (doc.nombre || '').trim().toLowerCase()
+      .replace(/\.(pdf|docx?|xlsx?|odt|ods|zip|rtf|txt)$/i, '').replace(/\s+/g, ' ');
+    const clave = nombre || doc.url;
+    if (vistos.has(clave) || vistos.has(doc.url)) continue;
+    vistos.add(clave);
+    vistos.add(doc.url);
+    salida.push(doc);
+  }
+  return salida;
+}
+
 // --- Copiar la ficha ---------------------------------------------------------
 //
 // Para pegar una licitación en Slack o en un correo con un clic: el título, los mismos
-// campos que enseña la ficha, la descripción y los enlaces. Sin «Por qué ha entrado», el
-// triaje, las notas ni el historial: eso es trabajo interno, no información del pliego.
-// Va en HTML —Slack lo pega con negritas, viñetas y enlaces— y en texto plano para donde
-// no se admita formato.
+// campos que enseña la ficha, la descripción y, debajo, lo que la ficha cuenta en sus
+// apartados —el detalle de los criterios de adjudicación, los lotes, la consulta previa
+// enlazada y las bajas del organismo—, más los enlaces. La ficha fue creciendo y la copia
+// se había quedado en los campos de arriba: quien la recibía no veía cómo se puntúa.
+// Sin «Por qué ha entrado», el triaje, las notas ni el historial: eso es trabajo interno,
+// no información del pliego. Va en HTML —Slack lo pega con negritas, viñetas y enlaces— y
+// en texto plano para donde no se admita formato.
 
 const LARGO_DESCRIPCION_COPIADA = 400;
+const LARGO_DESCRIPCION_LOTE_COPIADA = 160;
+// Un acuerdo marco con sesenta lotes no cabe en un mensaje: los primeros y cuántos faltan.
+const MAXIMO_LOTES_COPIADOS = 15;
+// Ni sus treinta anexos: los pliegos primero, y el resto, en la ficha oficial.
+const MAXIMO_DOCUMENTOS_COPIADOS = 8;
+const RE_PLIEGO = /^(pcap|ppt|pliego)|pliego|prescripciones|cl[aá]usulas/i;
 
 function escaparHTML(texto) {
   return String(texto).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function recortar(texto, largo) {
+  const t = (texto || '').replace(/\s+/g, ' ').trim();
+  return t.length > largo ? t.slice(0, largo).replace(/\s+\S*$/, '') + '…' : t;
+}
+
+// Los apartados de la ficha, en líneas de texto: [título, [líneas]].
+function seccionesParaCopiar(d) {
+  const secciones = [];
+
+  const criterios = (d.criterios || []).map((c) => {
+    const tipo = c.tipo === 'SUBJ' ? 'Juicio de valor' : c.es_precio ? 'Precio' : 'Automático';
+    const peso = c.peso !== null && c.peso !== undefined ? ` · ${fmtDecimal(c.peso, 1)} pts` : '';
+    // Muchos órganos repiten el nombre del criterio al principio de su explicación
+    // («Metodología» y «Metodología conforme al epígrafe 5»): entonces, solo la explicación.
+    const desc = recortar(c.descripcion, LARGO_DESCRIPCION_COPIADA);
+    const nota = recortar(c.nota, LARGO_DESCRIPCION_COPIADA);
+    const repite = desc && nota && nota.toLowerCase().startsWith(desc.toLowerCase());
+    const texto = repite ? nota : [desc || '(sin descripción)', nota && `(${nota})`]
+      .filter(Boolean).join(' ');
+    return `${tipo}${peso} · ${texto}`;
+  });
+  if (criterios.length) secciones.push(['Criterios de adjudicación', criterios]);
+
+  const lotes = d.lotes_detalle || [];
+  if (lotes.length) {
+    const lineas = lotes.slice(0, MAXIMO_LOTES_COPIADOS).map((l) => {
+      const prefijo = l.lote ? `Lote ${l.lote}` : 'Lote';
+      const partes = [l.nombre ? `${prefijo} · ${recortar(l.nombre, LARGO_DESCRIPCION_LOTE_COPIADA)}` : prefijo];
+      if (l.importe !== null && l.importe !== undefined) partes.push(fmtImporte(l.importe));
+      if (l.descripcion && l.descripcion !== l.nombre) {
+        partes.push(recortar(l.descripcion, LARGO_DESCRIPCION_LOTE_COPIADA));
+      }
+      if (l.adjudicatario) {
+        let adj = `ganó ${l.adjudicatario}`;
+        if (l.importe_adjudicacion !== null && l.importe_adjudicacion !== undefined) {
+          adj += ` por ${fmtImporte(l.importe_adjudicacion)}`;
+        }
+        partes.push(adj);
+      }
+      if (l.num_ofertas > 0) partes.push(l.num_ofertas === 1 ? '1 oferta' : `${l.num_ofertas} ofertas`);
+      return (l.encaja ? '[encaja] ' : '') + partes.join(' · ');
+    });
+    if (lotes.length > MAXIMO_LOTES_COPIADOS) {
+      lineas.push(`… y ${lotes.length - MAXIMO_LOTES_COPIADOS} lotes más en la ficha oficial`);
+    }
+    secciones.push([`Lotes (${lotes.length})`, lineas]);
+  }
+
+  // Los enlaces que se han descartado a mano no son de esta licitación: fuera.
+  if (d.licitaciones_de_la_consulta && !d.licitaciones_de_la_consulta.preparando) {
+    const lineas = (d.licitaciones_de_la_consulta.candidatas || [])
+      .filter((c) => c.decision !== 'no')
+      .map((c) => [c.objeto || '(sin objeto)',
+                   c.publicada && `publicada ${fmtFecha(c.publicada)}`,
+                   c.importe && fmtImporte(c.importe), c.estado,
+                   c.adjudicatario && `ganó ${c.adjudicatario}`,
+                   `coincidencia ${c.nivel}`].filter(Boolean).join(' · '));
+    if (lineas.length) secciones.push(['Licitaciones que salieron de esta consulta', lineas]);
+  } else {
+    const lineas = (d.consultas_previas || [])
+      .filter((c) => c.decision !== 'no')
+      .map((c) => [c.objeto || '(sin objeto)',
+                   c.fecha_publicacion && `consulta del ${fmtFecha(c.fecha_publicacion)}`,
+                   `coincidencia ${c.nivel}`].filter(Boolean).join(' · '));
+    if (lineas.length) secciones.push(['Viene de una consulta previa', lineas]);
+  }
+
+  const bajas = lineasBajas(d.bajas);
+  if (bajas.length) {
+    secciones.push(['Bajas de este organismo (cuánto por debajo del presupuesto adjudica)',
+                    bajas]);
+  }
+  return secciones;
 }
 
 function fichaParaCopiar(d, campos, finFicha) {
@@ -722,33 +838,50 @@ function fichaParaCopiar(d, campos, finFicha) {
   if (cerrada) {
     filas.push(['Plazo', `${cerrada.etiqueta} (${cerrada.corto}), sin plazo para presentarse`]);
   }
-  let descripcion = (d.descripcion || '').replace(/\s+/g, ' ').trim();
-  if (descripcion.length > LARGO_DESCRIPCION_COPIADA) {
-    descripcion = descripcion.slice(0, LARGO_DESCRIPCION_COPIADA).replace(/\s+\S*$/, '') + '…';
-  }
+  const encaja = recortar(textoLotesEncajan(d), LARGO_DESCRIPCION_COPIADA);
+  const descripcion = recortar(d.descripcion, LARGO_DESCRIPCION_COPIADA);
+  const secciones = seccionesParaCopiar(d);
   const enlaces = [];
   if (d.url_detalle) enlaces.push(['Ficha en la plataforma oficial', d.url_detalle]);
-  if (Array.isArray(d.documentos) && d.documentos.length) {
-    for (const doc of d.documentos) {
-      if (doc && doc.url) enlaces.push([`${doc.tipo || 'Documento'}: ${doc.nombre || 'Documento'}`, doc.url]);
+  // Una entrada sin dirección es una línea de texto: «… y N documentos más».
+  const docs = documentosUnicos(d);
+  if (docs.length) {
+    // Orden estable: los pliegos delante, y cada grupo en el orden en que se publicó.
+    const esPliego = (doc) => RE_PLIEGO.test(doc.tipo || '') || RE_PLIEGO.test(doc.nombre || '');
+    const ordenados = [...docs.filter(esPliego), ...docs.filter((doc) => !esPliego(doc))];
+    for (const doc of ordenados.slice(0, MAXIMO_DOCUMENTOS_COPIADOS)) {
+      enlaces.push([`${doc.tipo || 'Documento'}: ${doc.nombre || 'Documento'}`, doc.url]);
+    }
+    const fuera = ordenados.length - MAXIMO_DOCUMENTOS_COPIADOS;
+    if (fuera > 0) {
+      enlaces.push([`… y ${fuera} ${fuera === 1 ? 'documento más' : 'documentos más'} ` +
+                    'en la ficha oficial', null]);
     }
   } else {
     (d.urls_pliegos || []).forEach((u, i) => enlaces.push([`Pliego / documento ${i + 1}`, u]));
   }
+  if (d.organo_perfil_url) enlaces.push(['Perfil del contratante del órgano', d.organo_perfil_url]);
+  if (d.organo_web) enlaces.push(['Web del órgano', d.organo_web]);
 
   const texto = [
     `*${titulo}*`,
+    ...(encaja ? [encaja] : []),
     ...filas.map(([k, v]) => `• ${k}: ${v}`),
     ...(descripcion ? ['', descripcion] : []),
-    ...(enlaces.length ? ['', ...enlaces.map(([t, u]) => `• ${t}: ${u}`)] : []),
+    ...secciones.flatMap(([t, lineas]) => ['', `*${t}*`, ...lineas.map((l) => `• ${l}`)]),
+    ...(enlaces.length ? ['', ...enlaces.map(([t, u]) => (u ? `• ${t}: ${u}` : `• ${t}`))] : []),
   ].join('\n');
+  const lista = (items) => `<ul>${items.map((l) => `<li>${escaparHTML(l)}</li>`).join('')}</ul>`;
   const html =
     `<p><b>${escaparHTML(titulo)}</b></p>` +
+    (encaja ? `<p><i>${escaparHTML(encaja)}</i></p>` : '') +
     `<ul>${filas.map(([k, v]) => `<li><b>${escaparHTML(k)}:</b> ${escaparHTML(v)}</li>`).join('')}</ul>` +
     (descripcion ? `<p>${escaparHTML(descripcion)}</p>` : '') +
+    secciones.map(([t, lineas]) => `<p><b>${escaparHTML(t)}</b></p>${lista(lineas)}`).join('') +
     (enlaces.length
-      ? `<ul>${enlaces.map(([t, u]) =>
-          `<li><a href="${escaparHTML(u)}">${escaparHTML(t)}</a></li>`).join('')}</ul>`
+      ? `<ul>${enlaces.map(([t, u]) => (u
+          ? `<li><a href="${escaparHTML(u)}">${escaparHTML(t)}</a></li>`
+          : `<li>${escaparHTML(t)}</li>`)).join('')}</ul>`
       : '');
   return { html, texto };
 }

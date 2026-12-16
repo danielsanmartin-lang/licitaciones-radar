@@ -121,6 +121,7 @@ def _filtros_bandeja(params: dict) -> dict:
         importe_max=float(params["importe_max"]) if params.get("importe_max") else None,
         sda=params.get("sda") or None,
         nivel_admin=params.get("nivel_admin") or None,
+        partner=params.get("partner") == "1",
         orden=params.get("orden", consultas.ORDEN_POR_DEFECTO),
     )
 
@@ -427,7 +428,7 @@ class Manejador(BaseHTTPRequestHandler):
             self._json(consultas.vencimientos(
                 self.con, meses=meses, perfil=params.get("perfil") or None,
                 ver_descartados=params.get("descartados") == "1",
-                q=params.get("q") or None))
+                q=params.get("q") or None, solo_partners=params.get("partners") == "1"))
 
         elif partes.path == "/api/adjudicatarios":
             try:
@@ -441,13 +442,29 @@ class Manejador(BaseHTTPRequestHandler):
             datos = consultas.adjudicatarios(self.con, ambito=ambito, limite=limite,
                                              q=params.get("q") or None)
             favoritas = consultas.claves_favoritas(self.con, "empresa")
-            datos["items"] = [
-                {**it, "favorito": consultas.normalizar_empresa(it["empresa"]) in favoritas}
-                for it in datos["items"]]
+            partners = consultas.claves_partner(self.con)
+
+            claves_partner = {c for c, _ in partners}
+
+            # `partner`: es ella, y el botón de la fila la desmarca. `con_partner`: el partner
+            # que lleva dentro, aunque sea una UTE, que es lo que dice la etiqueta.
+            def marcar(items):
+                return [{**it,
+                         "favorito": consultas.normalizar_empresa(it["empresa"]) in favoritas,
+                         "partner": consultas.normalizar_empresa(it["empresa"]) in claves_partner,
+                         "con_partner": consultas.partner_de(it["empresa"], partners)}
+                        for it in items]
+
+            datos["items"] = marcar(datos["items"])
+            if "otro_ambito" in datos:
+                datos["otro_ambito"]["items"] = marcar(datos["otro_ambito"]["items"])
             self._json(datos)
 
         elif partes.path == "/api/favoritos":
             self._json(consultas.favoritos(self.con))
+
+        elif partes.path == "/api/partners":
+            self._json({"items": consultas.partners(self.con)})
 
         elif partes.path == "/api/contratos-empresa":
             empresa = params.get("empresa")
@@ -488,8 +505,14 @@ class Manejador(BaseHTTPRequestHandler):
             # Aparte de la ficha, que va en caché: marcar o desmarcar no la invalida.
             tipo = "organismo" if partes.path == "/api/organismo" else "empresa"
             nombre = ficha.get("organo") if tipo == "organismo" else ficha.get("empresa")
-            self._json({**ficha, "favorito": consultas.clave_favorito(tipo, nombre)
-                        in consultas.claves_favoritas(self.con, tipo)})
+            extra = {"favorito": consultas.clave_favorito(tipo, nombre)
+                     in consultas.claves_favoritas(self.con, tipo)}
+            if tipo == "empresa":
+                # Exacta, y no «hay un partner dentro»: el botón de la ficha marca o desmarca
+                # esta empresa, y la ficha de una UTE con un partner no es la del partner.
+                extra["partner"] = consultas.normalizar_empresa(nombre) in {
+                    c for c, _ in consultas.claves_partner(self.con)}
+            self._json({**ficha, **extra})
 
         elif partes.path == "/api/motivos-descarte":
             self._json({"items": consultas.motivos_descarte(self.con)})
@@ -729,6 +752,8 @@ class Manejador(BaseHTTPRequestHandler):
             # Si llegó ya adjudicada y sin plazo, el panel lo explica (ver
             # `consultas.anotar_llego_cerrada`): la misma regla que la tarjeta.
             consultas.anotar_llego_cerrada(self.con, [d])
+            # Si la ganó un partner, la ficha y cada lote lo dicen, como la tarjeta.
+            consultas.anotar_partners(self.con, [d, *d["lotes_detalle"]])
             # De una consulta previa, qué pliego ha salido de ella; de un pliego, de qué
             # consulta viene. Ver `enlaces.py`.
             if d.get("fuente") == enlaces.FUENTE_CONSULTAS:
@@ -797,7 +822,7 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo = consultas.prospeccion_excel(
                 self.con, meses=meses, perfil=params.get("perfil") or None,
                 ver_descartados=params.get("descartados") == "1",
-                q=params.get("q") or None)
+                q=params.get("q") or None, solo_partners=params.get("partners") == "1")
             self._descarga(
                 cuerpo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 f"vencimientos-{meses}-meses-{date.today().isoformat()}.xlsx")
@@ -1049,6 +1074,15 @@ class Manejador(BaseHTTPRequestHandler):
                 self._json(consultas.fijar_favorito(
                     self.con, str(cuerpo.get("tipo") or ""), str(cuerpo.get("nombre") or ""),
                     cuerpo["favorito"]))
+            except ValueError as exc:
+                self._error(str(exc))
+
+        elif partes.path == "/api/partners":
+            if not isinstance(cuerpo.get("partner"), bool):
+                return self._error("partner debe ser true o false")
+            try:
+                self._json({"items": consultas.fijar_partner(
+                    self.con, str(cuerpo.get("nombre") or ""), cuerpo["partner"])})
             except ValueError as exc:
                 self._error(str(exc))
 

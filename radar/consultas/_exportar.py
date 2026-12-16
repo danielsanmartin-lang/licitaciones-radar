@@ -60,14 +60,16 @@ def _fila_prospeccion(e: dict) -> list:
 
 
 def prospeccion_excel(con: sqlite3.Connection, *, meses: int = 6, perfil: str | None = None,
-                      ver_descartados: bool = False, q: str | None = None) -> bytes:
+                      ver_descartados: bool = False, q: str | None = None,
+                      solo_partners: bool = False) -> bytes:
     """La lista de Vencimientos en un `.xlsx`: la ventana elegida, lo vencido hace poco y
     lo que no tiene fecha, cada cosa en su hoja y entera, sin el recorte de la pantalla.
-    Con `q`, solo lo que casa con la búsqueda, como en pantalla."""
+    Con `q` o `solo_partners`, solo lo que se ve en pantalla."""
     from ..excel import Hoja, libro
 
     v = vencimientos(con, meses=meses, perfil=perfil, limite=100_000,
-                     ver_descartados=ver_descartados, q=q, limite_apartados=None)
+                     ver_descartados=ver_descartados, q=q, solo_partners=solo_partners,
+                     limite_apartados=None)
     columnas = _columnas_prospeccion()
     hojas = [
         Hoja(f"Vencen en {meses} meses", columnas, [_fila_prospeccion(e) for e in v["items"]]),

@@ -68,6 +68,8 @@ $('analitica-perfil').addEventListener('change', () => {
   ambitoAnalitica = $('analitica-perfil').value;
   cargarAnalitica();
 });
+// «Solo de partners» en Vencimientos (los partners se marcan en Adjudicatarios).
+$('vencimientos-partners').addEventListener('change', () => cargarVencimientos());
 $('adjudicatarios-ambito').addEventListener('change', () => {
   ambitoAdjudicatarios = $('adjudicatarios-ambito').value;
   cargarAdjudicatarios();

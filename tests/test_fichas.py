@@ -215,6 +215,38 @@ class TestAdjudicatarios(Base):
             self.assertEqual(e, sin[e["empresa"]])
         self.assertEqual(consultas.adjudicatarios(self.con, q="nadie")["items"], [])
 
+    def test_si_no_sale_en_tus_perfiles_busca_en_toda_la_it(self):
+        """TRC, partner, no tiene ni una adjudicación en los perfiles y 111 en IT: buscarla
+        daba una lista vacía, como si no existiera."""
+        lic = self.alta("trc", perfil=None, adjudicatario="TRC INFORMATICA, S.L.",
+                        importe_adjudicacion=1_000.0)
+        self.con.execute("INSERT INTO categorias (licitacion_id, categoria) VALUES (?, ?)",
+                         (lic, "software"))
+        self.con.commit()
+        d = consultas.adjudicatarios(self.con, q="trc informatica")
+        self.assertEqual(d["items"], [])
+        fuera = d["otro_ambito"]
+        self.assertEqual((fuera["categoria"], fuera["nombre"], fuera["total"]),
+                         ("it", "Toda la IT", 1))
+        self.assertEqual([e["empresa"] for e in fuera["items"]], ["TRC INFORMATICA, S.L."])
+        # Con algo en tus perfiles, debajo van las que solo están en Toda la IT, sin repetir
+        # las de aquí aunque también estén allí.
+        bat = self.alta("bat", adjudicatario="TRC BAT, S.L.", importe_adjudicacion=500.0)
+        self.con.execute("INSERT INTO categorias (licitacion_id, categoria) VALUES (?, ?)",
+                         (bat, "software"))
+        self.con.commit()
+        d = consultas.adjudicatarios(self.con, q="trc")
+        self.assertEqual([e["empresa"] for e in d["items"]], ["TRC BAT, S.L."])
+        self.assertEqual([e["empresa"] for e in d["otro_ambito"]["items"]],
+                         ["TRC INFORMATICA, S.L."])
+        # Si en Toda la IT no hay nada más, no hay nada que decir; mirándola ya, tampoco.
+        self.assertNotIn("otro_ambito", consultas.adjudicatarios(self.con, q="s2 grupo"))
+        it = consultas.Ambito.de(categoria="it")
+        self.assertNotIn("otro_ambito", consultas.adjudicatarios(self.con, ambito=it, q="nadie"))
+        # Si tampoco está en Toda la IT se dice igual, con total 0.
+        fuera = consultas.adjudicatarios(self.con, q="nadie")["otro_ambito"]
+        self.assertEqual((fuera["total"], fuera["items"]), (0, []))
+
     def test_competencia_sigue_devolviendo_la_lista(self):
         self.assertEqual(consultas.competencia(self.con, limite=1),
                          consultas.adjudicatarios(self.con, limite=1)["items"])

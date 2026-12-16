@@ -18,8 +18,8 @@ from ._comun import (_CERRADOS_SQL, _codigos_cpv, _condicion_viva, _DESDE_BANDEJ
                      _MEMO_FICHAS, _MEMO_FICHAS_MAXIMO, _nombre_procedimiento,
                      _normalizar_busqueda, _PLAZO_SIN_VENCER, _SEPARADORES_EMPRESAS,
                      _VISIBLE, Ambito, CPV_DEL_PRODUCTO, DIAS_NUEVA, DIVISIONES_CPV,
-                     ESTADOS_CERRADOS, ESTADOS_PROTEGIDOS, normalizar_empresa,
-                     ORDEN_POR_DEFECTO, ORDENES)
+                     ESTADOS_CERRADOS, ESTADOS_PROTEGIDOS, anotar_partners, claves_partner,
+                     normalizar_empresa, ORDEN_POR_DEFECTO, ORDENES, partner_de)
 
 
 _RE_PALABRA = re.compile(r"\w+", re.UNICODE)
@@ -121,6 +121,7 @@ def _condiciones(
     importe_max: float | None = None,
     sda: str | None = None,
     nivel_admin: str | None = None,
+    partner: bool = False,
     por_lote: bool = False,
 ) -> tuple[list[str], list]:
     """Construye el WHERE de la bandeja. Lo comparten la lista y los contadores.
@@ -228,7 +229,7 @@ def _condiciones(
         con, where, params, organo=organo, empresa=empresa, cpv=cpv,
         procedimiento=procedimiento, publicada_desde=publicada_desde,
         publicada_hasta=publicada_hasta, importe_max=importe_max, sda=sda,
-        nivel_admin=nivel_admin, importe=importe)
+        nivel_admin=nivel_admin, partner=partner, importe=importe)
     return where, params
 
 
@@ -281,6 +282,14 @@ def _empresas_que_casan(con, texto: str) -> list[str]:
     return salida
 
 
+def _empresas_partner(con) -> list[str]:
+    """Las adjudicatarias de la Bandeja que son un partner o una UTE con uno dentro."""
+    partners = claves_partner(con)
+    claves: dict = {}
+    return [n for n in _valores_de_la_bandeja(con, "adjudicatario")
+            if partner_de(n, partners, claves)]
+
+
 def _procedimientos_crudos(con, nombre: str) -> list[str]:
     """Los valores tal como los publica la fuente que se pintan como `nombre`:
     «Abierto» trae también «Obert»."""
@@ -318,7 +327,7 @@ SDA_SIN = "sin"
 
 def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa, cpv,
                              procedimiento, publicada_desde, publicada_hasta,
-                             importe_max, sda=None, nivel_admin=None,
+                             importe_max, sda=None, nivel_admin=None, partner=False,
                              importe="l.importe_referencia") -> None:
     """Añade a `where` los de «Más filtros». Todos van por anuncio, como los de siempre,
     salvo las fechas, que van por expediente: «publicada» es la PRIMERA publicación, la de
@@ -328,6 +337,9 @@ def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa,
         _en_lista(where, params, "l.organo", _organos_que_casan(con, organo))
     if empresa and empresa.strip():
         _en_lista(where, params, "l.adjudicatario", _empresas_que_casan(con, empresa))
+    if partner:
+        # Lo que ganó un partner: como el de empresa, con los nombres ya resueltos.
+        _en_lista(where, params, "l.adjudicatario", _empresas_partner(con))
     if cpv:
         if not (cpv.isdigit() and len(cpv) in (2, 8)):
             raise ValueError("el CPV tiene que ser una división (2 cifras) o un código (8)")
@@ -521,6 +533,7 @@ def bandeja(
     importe_max: float | None = None,
     sda: str | None = None,
     nivel_admin: str | None = None,
+    partner: bool = False,
     orden: str = ORDEN_POR_DEFECTO,
     limite: int = 200,
     offset: int = 0,
@@ -538,7 +551,8 @@ def bandeja(
         puntuacion_min=puntuacion_min, cerradas=cerradas, fase=fase,
         organo=organo, empresa=empresa, cpv=cpv, procedimiento=procedimiento,
         publicada_desde=publicada_desde, publicada_hasta=publicada_hasta,
-        importe_max=importe_max, sda=sda, nivel_admin=nivel_admin, por_lote=True,
+        importe_max=importe_max, sda=sda, nivel_admin=nivel_admin, partner=partner,
+        por_lote=True,
     )
     where, params = _condiciones(con, **filtros)
     orden_sql = ORDENES.get(orden, ORDENES[ORDEN_POR_DEFECTO])
@@ -609,6 +623,7 @@ def bandeja(
 
     items = enlaces.anotar(con, [_preparar_item(dict(f)) for f in filas])
     anotar_llego_cerrada(con, items)
+    anotar_partners(con, items)
     return {"total": total, "total_sin_filtros": total_sin_filtros, "items": items}
 
 
@@ -887,4 +902,4 @@ def _tarjetas(con, expedientes: list[dict]) -> list[dict]:
         d["primera_publicacion"] = e["primera_publicacion"]
         items.append(_preparar_item(d))
     orden = {e["id"]: i for i, e in enumerate(expedientes)}
-    return enlaces.anotar(con, sorted(items, key=lambda d: orden[d["id"]]))
+    return anotar_partners(con, enlaces.anotar(con, sorted(items, key=lambda d: orden[d["id"]])))

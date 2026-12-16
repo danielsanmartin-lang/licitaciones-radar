@@ -9,7 +9,7 @@ import sqlite3
 from datetime import datetime
 
 from .. import enlaces
-from ._comun import _entrada_expedientes, _GRUPO, _marca_visita, ESTADOS_PROTEGIDOS
+from ._comun import _entrada_expedientes, _marca_visita, ESTADOS_PROTEGIDOS
 from ._bandeja import contar, sin_revisar_por_plazo
 from ._siguiendo import _novedades, _siguiendo_en_plazo, _ultima_busqueda, _ultima_visita
 
@@ -106,26 +106,17 @@ def resumen(con: sqlite3.Connection, *, en_marcha: bool = False,
 
 
 def cobertura(con) -> dict:
-    """Los agujeros de esta base, en cifras, para que la pantalla no tenga que inventarlas.
+    """Lo que de los límites de esta base cambia con los datos, para «Qué cubre y qué no».
 
-    Solo lo que cambia con los datos: cuántos expedientes se quedan sin comunidad —y por
-    tanto fuera del reparto territorial y del filtro— y desde cuándo tiene histórico cada
-    fuente, que es muy desigual. El resto de las limitaciones son prosa fija y viven en la
-    interfaz, porque no dependen de la base.
+    Solo desde cuándo tiene histórico cada fuente, que es muy desigual. El resto de las
+    limitaciones son prosa fija y viven en la interfaz, sin cifras: cuántos expedientes
+    se quedan sin comunidad se decía aquí, y lo que hace falta saber es qué pasa con ellos
+    (se ven, pero el filtro territorial no los encuentra), no cuántos son.
 
-    Se calcula sobre expedientes y entrando por `matches`, como la Analítica, para que las
-    dos pestañas no digan cosas distintas.
+    Entra por `matches`, como la Analítica, para que las dos pestañas no digan cosas
+    distintas.
     """
     entrada, params = _entrada_expedientes()
-    fila = con.execute(
-        "SELECT COUNT(*) AS expedientes,"
-        "       COUNT(CASE WHEN cc IS NULL THEN 1 END) AS sin_comunidad,"
-        "       COUNT(CASE WHEN cc IS NULL AND fu LIKE '%ted%' THEN 1 END) AS sin_comunidad_ted"
-        "  FROM ("
-        f"   SELECT {_GRUPO} AS g, MAX(l.ccaa) AS cc,"
-        "          GROUP_CONCAT(DISTINCT l.fuente) AS fu"
-        f"  {entrada} GROUP BY g)", params
-    ).fetchone()
     fuentes = [
         {"fuente": f["fuente"], "desde": f["desde"], "hasta": f["hasta"]}
         for f in con.execute(
@@ -135,9 +126,7 @@ def cobertura(con) -> dict:
             f"{entrada} AND l.fecha_publicacion IS NOT NULL"
             " GROUP BY l.fuente ORDER BY l.fuente", params)
     ]
-    datos = {k: fila[k] for k in fila.keys()}
-    datos["fuentes"] = fuentes
-    return datos
+    return {"fuentes": fuentes}
 
 
 # Cómo se llama cada fuente en pantalla. El nombre técnico («placsp:agregadas») es el que
