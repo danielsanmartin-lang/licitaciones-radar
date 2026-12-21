@@ -6,14 +6,28 @@ quedaba rastro: una ampliación de plazo pasaba sin que nadie la viera.
 
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from radar import avisos_cambios, db
 from radar.model import Licitacion
 
 
+class Hoy(date):
+    """El 1 de diciembre de 2026. Las fechas de estas pruebas son fijas, y con el reloj de
+    verdad dejaron de pasar el día que uno de sus plazos quedó a menos de tres días."""
+
+    @classmethod
+    def today(cls):
+        return date(2026, 12, 1)
+
+
 class TestAvisosCambios(unittest.TestCase):
     def setUp(self):
+        parche = mock.patch.object(avisos_cambios, "date", Hoy)
+        parche.start()
+        self.addCleanup(parche.stop)
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.con = db.conectar(Path(self.dir.name) / "t.db")

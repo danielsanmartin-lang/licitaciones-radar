@@ -184,6 +184,18 @@ class TestServidor(unittest.TestCase):
         reevaluar.assert_not_called()
 
 
+    def test_sugerencias_de_terminos(self):
+        perfiles = [matching.Perfil("P", terminos_fuertes=["phishing"])]
+        with mock.patch.object(matching, "cargar_perfiles", return_value=perfiles):
+            self.assertEqual(self.pedir("GET", "/api/sugerencias-terminos"),
+                             (200, {"perfiles": []}))
+        ruta = "/api/sugerencias-terminos"
+        self.assertEqual(self.pedir("POST", ruta, {"perfil": "P", "terminos": ["x"]})[0], 200)
+        for malo in ({}, {"perfil": "P"}, {"perfil": "P", "terminos": "x"},
+                     {"perfil": "P", "terminos": [1]}):
+            self.assertEqual(self.pedir("POST", ruta, malo)[0], 400)
+
+
 class TestConsultaFts(unittest.TestCase):
     def test_lo_que_fallaba(self):
         casos = {

@@ -204,6 +204,102 @@ async function decidirEquipo(accion) {
   caja.hidden = true;
 }
 
+// --- Términos que quizá faltan ------------------------------------------------
+//
+// Añadir solo escribe el término en su caja, como si lo hubieras tecleado: quien decide es
+// «Guardar y aplicar», y antes se puede ver qué cambiaría.
+
+async function cargarSugerencias() {
+  const cont = $('lista-sugerencias');
+  const btn = $('buscar-sugerencias');
+  btn.disabled = true;
+  cont.textContent = '';
+  cont.appendChild(crear('p', 'pista', 'Comparando con lo que se queda fuera… unos diez segundos.'));
+  let d;
+  try {
+    const r = await fetch('/api/sugerencias-terminos');
+    d = await r.json();
+  } catch {
+    d = { error: 'No se pudo contactar con el radar.' };
+  } finally {
+    btn.disabled = false;
+  }
+  cont.textContent = '';
+  if (d.error) {
+    cont.appendChild(crear('p', 'pista', d.error));
+    return;
+  }
+  if (!d.perfiles.length) {
+    cont.appendChild(crear('p', 'pista', 'Nada que proponer: no hay nada parecido fuera de la Bandeja.'));
+    return;
+  }
+  for (const p of d.perfiles) {
+    cont.appendChild(crear('h4', '', p.perfil));
+    for (const s of p.sugerencias) cont.appendChild(pintarSugerencia(p.perfil, s));
+  }
+}
+
+function pintarSugerencia(perfil, s) {
+  const el = crear('div', 'sugerencia');
+  el.appendChild(crear('p', 'sugerencia-terminos', s.terminos.map((t) => `«${t}»`).join(' · ')));
+  const n = (v) => `${v.toLocaleString('es-ES')} expediente${v === 1 ? '' : 's'}`;
+  el.appendChild(crear('p', 'pista', `Traería ${n(s.entran)} que hoy no ves · ` +
+    (s.tipo === 'variante' ? `otras formas de escribir «${s.origen}»`
+      : `sale en ${n(s.dentro)} de los que ya entran`)));
+
+  const lista = crear('ul');
+  for (const e of s.ejemplos) {
+    const li = crear('li');
+    li.append(enlaceTexto(recortar(e.objeto, 110), e.id), crear('p', 'pista',
+      [e.organo, e.importe_referencia ? fmtImporteCorto(e.importe_referencia) : '',
+        fmtFecha(e.fecha_publicacion)].filter(Boolean).join(' · ')));
+    lista.appendChild(li);
+  }
+  el.appendChild(lista);
+
+  const botones = crear('div', 'botones');
+  const boton = (texto, alPulsar) => {
+    const b = crear('button', 'boton-sec', texto);
+    b.type = 'button';
+    b.addEventListener('click', alPulsar);
+    botones.appendChild(b);
+  };
+  const anadir = (campo, donde) => {
+    anadirTerminos(perfil, campo, s.terminos);
+    el.textContent = '';
+    el.appendChild(crear('p', 'pista', `Añadido a ${donde}: ${s.terminos.join(', ')}. ` +
+      'Falta «Guardar y aplicar».'));
+  };
+  boton('Añadir', () => anadir('terminos_fuertes', 'los términos fuertes'));
+  if (s.entran_ambiguo) {
+    boton(`Añadir como ambiguo (${s.entran_ambiguo})`,
+      () => anadir('terminos_debiles', 'los términos ambiguos'));
+  }
+  boton('No me sirve', async () => {
+    try {
+      const r = await fetch('/api/sugerencias-terminos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ perfil, terminos: s.terminos }),
+      });
+      if (!r.ok) throw new Error();
+      el.remove();
+    } catch {
+      $('ajustes-aviso').textContent = 'No se ha podido guardar que no te sirve.';
+    }
+  });
+  el.appendChild(botones);
+  return el;
+}
+
+function anadirTerminos(perfil, campo, terminos) {
+  const i = perfilesOriginales.findIndex((p) => p.nombre === perfil);
+  const area = $('lista-perfiles').querySelector(
+    `.perfil-caja[data-indice="${i}"] textarea[data-campo="${campo}"]`);
+  const lineas = area.value.split('\n').filter((l) => l.trim() !== '');
+  area.value = [...lineas, ...terminos.filter((t) => !lineas.includes(t))].join('\n');
+}
+
 function leerAjustes() {
   // Los espacios de los extremos NO se recortan: hay términos que los llevan a
   // propósito para casar una palabra suelta. «spf » con espacio busca la sigla SPF;

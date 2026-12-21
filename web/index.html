@@ -678,6 +678,19 @@
               <div class="aviso-equipo" id="aviso-equipo" role="status" hidden></div>
               <div class="consejos" id="consejos"></div>
               <div id="lista-perfiles"></div>
+              <!-- Lo parecido que no entra (ver radar/sugerencias.py). Con un botón y no al
+                   abrir la pestaña: recorre todo lo de IT y tarda unos diez segundos. -->
+              <div class="sugerencias">
+                <div class="sugerencias-cab">
+                  <div>
+                    <strong>Términos que quizá te faltan</strong>
+                    <p class="pista">Compara lo que entra en la Bandeja con lo parecido que se
+                      queda fuera, y propone las palabras que lo traerían.</p>
+                  </div>
+                  <button id="buscar-sugerencias" class="boton-sec">Buscar términos</button>
+                </div>
+                <div id="lista-sugerencias" aria-live="polite"></div>
+              </div>
               <div class="acciones-ajustes">
                 <button id="previsualizar" class="boton-sec">Ver qué cambiaría</button>
                 <button id="guardar-perfiles" class="boton-pri">Guardar y aplicar</button>

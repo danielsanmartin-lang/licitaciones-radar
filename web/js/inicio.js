@@ -126,6 +126,7 @@ $('terminada-ver').addEventListener('click', () => {
   mostrarVista('resumen');
 });
 $('terminada-cerrar').addEventListener('click', () => { $('busqueda-terminada').hidden = true; });
+$('buscar-sugerencias').addEventListener('click', () => cargarSugerencias());
 $('previsualizar').addEventListener('click', () => previsualizarAjustes());
 $('auto-intervalo').addEventListener('change', (e) =>
   guardarAutomatica({ intervalo_min: Number(e.target.value) }));

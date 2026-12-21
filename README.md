@@ -813,8 +813,8 @@ carries each lot's amount. Before 2.9.0 only the first lot's was stored, and com
 with the budget of all of them invented discounts (measured: 62 % of those pairs gave
 over 50 %). With per-lot detail, if every lot was awarded the totals are compared; if
 some were left void, only the awarded ones against their own budget. What was downloaded
-before 2.9.0 lacks that detail, so its multi-lot notices stay out until that history is
-processed again.
+before 2.9.0 lacks that detail, so its multi-lot notices stay out until they are reread with
+`python3 radar.py completar`.
 
 Giving a body's figure means going through the discounts of all IT, some 70,000
 procurement files: 5 s with a cold disk, right after opening the app. Up to 2.10.0 the
@@ -1034,6 +1034,7 @@ python3 radar.py export salida.csv            # exporta a CSV
 python3 radar.py programar                    # descarga automática cada mañana
 python3 radar.py estado                       # cifras y salud de las fuentes
 python3 radar.py doctor                       # ¿está todo en su sitio?
+python3 radar.py completar                    # rellena lo guardado con los ZIP ya descargados (una vez)
 python3 radar.py compactar                    # devuelve al disco lo que la base ocupa sin usar
 python3 radar.py actualizar --solo-comprobar  # ¿hay una versión nueva del programa?
 python3 radar.py actualizar                   # la instala
@@ -1046,6 +1047,15 @@ through everything anyway; and `match` always looks at everything — that is wh
 for. That full pass commits batch by batch, so while it runs you can keep triaging and
 writing notes: it used to hold the database the whole time and whatever you saved ended
 in «la base de datos está ocupada».
+
+`completar` is a one-off, for a database with history from before 2.9.0. Since that version
+the number of bids, award criteria, extensions, the buyer's contact details and the amount
+of each lot are read, but only for what came in from then on: out of 533 notices in the
+inbox, 9 had the number of bids and «¿Cuántos compiten?» (How many compete?) was empty. The
+data was in the ZIPs in `data/cache`, and this rereads them: it downloads nothing, creates
+no records and changes no matches, and you can keep triaging while it runs. What was already
+known is not overwritten, and result data is only copied if the winner is the same.
+`completar 2025,2026` looks at just those years.
 
 `compactar` is for every now and then. SQLite does not shrink the file when a record is
 rewritten, and with PLACSP's republications the unused space piles up; it also moves the
@@ -1203,6 +1213,17 @@ has one box per term type, one word per line. Before saving, **«Ver qué cambia
 (See what would change) tells you how many tenders come in and drop out with the new
 terms, with examples: changing a word blind across more than a hundred thousand records
 is the quickest way to fill the inbox with noise.
+
+**«Términos que quizá te faltan»** (Terms you may be missing), below the profiles, looks for
+the opposite: similar tenders that do **not** get in today. It compares each profile's
+matches with the rest of the IT market and proposes two things: other ways of writing a
+strong term («proteccion de correo» when you search for «proteccion del correo electronico»)
+and words that go with what already gets in and are rare elsewhere, such as a brand
+(«proofpoint»). Each proposal says how many procurement files it would bring in, with your
+exclusions and minimum amount applied, and shows examples. **Añadir** (Add) writes it into
+its box without saving; **No me sirve** (Not useful) stops it from coming back. They are
+proposals: some will be noise, which is what the examples are for. It only learns from what
+gets in through a strong term, and not from what you have discarded.
 
 When you save, everything already downloaded is re-evaluated without downloading anything
 again. A copy of the previous file is kept in `config/perfiles.anterior.json`.

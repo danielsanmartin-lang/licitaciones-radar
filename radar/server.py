@@ -578,6 +578,18 @@ class Manejador(BaseHTTPRequestHandler):
                 "equipo_pendiente": Sincronizador().situacion() == PENDIENTE,
             })
 
+        elif partes.path == "/api/sugerencias-terminos":
+            # Lo parecido que no entra, con los términos GUARDADOS (ver `sugerencias`).
+            # Unos diez segundos: se pide con un botón, no al abrir la pestaña.
+            from .matching import cargar_perfiles
+            from .sugerencias import sugerir
+
+            try:
+                perfiles = cargar_perfiles()
+            except (OSError, ValueError) as exc:
+                return self._error(f"No se pudo leer perfiles.json: {exc}", 500)
+            self._json({"perfiles": sugerir(self.con, perfiles)})
+
         elif partes.path == "/api/busqueda-estado":
             activa = busqueda.en_marcha()
             detalle = busqueda.detalle_progreso() if activa else None
@@ -972,6 +984,16 @@ class Manejador(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self._error("ids debe ser una lista de números")
             self._json({"ok": True, "deshechas": db.desmarcar_vistas(self.con, ids)})
+
+        elif partes.path == "/api/sugerencias-terminos":
+            from .sugerencias import descartar
+
+            nombre, terminos = cuerpo.get("perfil"), cuerpo.get("terminos")
+            if (not isinstance(nombre, str) or not isinstance(terminos, list)
+                    or not terminos or not all(isinstance(t, str) for t in terminos)):
+                return self._error("Faltan el perfil o los términos.")
+            descartar(self.con, nombre, terminos)
+            self._json({"ok": True})
 
         elif partes.path == "/api/perfiles-equipo":
             # La lista nueva del equipo, cuando no se aplicó sola: verla, usarla o

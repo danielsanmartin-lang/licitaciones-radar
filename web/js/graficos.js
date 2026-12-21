@@ -358,7 +358,9 @@ function filaBarraProporcion(etiqueta, parte, total, opciones = {}) {
 // a 3:1 de contraste, y el número escrito es lo que lo hace legible igual.
 //
 // `partes`: [{ nombre, valor, clase }]
-function barraApilada(partes) {
+// Con `soloPct`, lo que se reparte ya es un porcentaje (el peso de cada criterio) y no hay
+// una cuenta de expedientes que enseñar.
+function barraApilada(partes, { soloPct = false } = {}) {
   const total = partes.reduce((s, p) => s + p.valor, 0) || 1;
   const caja = crear('div', 'apilada');
   const barra = crear('div', 'apilada-barra');
@@ -369,15 +371,16 @@ function barraApilada(partes) {
     const seg = crear('span', `apilada-seg ${p.clase}`);
     seg.style.flexGrow = String(p.valor);
     seg.tabIndex = 0;
-    conTooltip(seg, p.nombre, [{ valor: fmtEntero(p.valor), nombre: porcentaje }],
+    conTooltip(seg, p.nombre, [soloPct ? { valor: porcentaje, nombre: '' }
+      : { valor: fmtEntero(p.valor), nombre: porcentaje }],
                p.alPulsar ? p.pista || '' : '');
     barra.appendChild(seg);
 
     const li = crear('li');
     li.appendChild(crear('span', `muestra rect ${p.clase}`));
     li.appendChild(crear('span', 'apilada-nombre', p.nombre));
-    li.appendChild(crear('strong', '', fmtEntero(p.valor)));
-    li.appendChild(crear('span', 'apilada-pct', porcentaje));
+    li.appendChild(crear('strong', '', soloPct ? porcentaje : fmtEntero(p.valor)));
+    if (!soloPct) li.appendChild(crear('span', 'apilada-pct', porcentaje));
     lista.appendChild(li);
     // Con `alPulsar`, el tramo y su fila de la leyenda llevan a esas fichas.
     if (p.alPulsar) {

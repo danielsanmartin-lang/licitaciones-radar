@@ -557,16 +557,22 @@ VERSION_CCAA_TED = "1"
 CAMPOS_FIN = ("fecha_formalizacion", "fecha_anuncio_adjudicacion",
               "fecha_fin_estimada", "fin_origen", "fin_base")
 
-CAMPOS_ENRIQUECIDOS = (
-    "peso_precio", "peso_tecnico", "peso_subjetivo",
-    "num_ofertas", "oferta_mas_baja", "oferta_mas_alta",
-    "ofertas_pyme", "adjudicatario_pyme",
-    "nif_adjudicatario",
-    "organo_telefono", "organo_email", "organo_web", "organo_perfil_url",
-    "prorroga_texto", "prorroga_meses",
-    "nivel_admin", "organo_padre", "dir3",
-    "documentos",
+# Lo que se sabe del resultado: cuántos se presentaron, a qué precios y quién es el que
+# ganó. Solo vale para el ganador del que habla (ver `completar_enriquecidos`).
+GRUPO_RESULTADO = ("num_ofertas", "oferta_mas_baja", "oferta_mas_alta",
+                   "ofertas_pyme", "adjudicatario_pyme", "nif_adjudicatario")
+
+# Por grupos, porque se rellenan enteros o nada: el peso del precio de una versión con el
+# técnico de otra sería un reparto de criterios que no publicó nadie.
+GRUPOS_ENRIQUECIDOS = (
+    ("peso_precio", "peso_tecnico", "peso_subjetivo"),
+    GRUPO_RESULTADO,
+    ("organo_telefono", "organo_email", "organo_web", "organo_perfil_url"),
+    ("prorroga_texto", "prorroga_meses"),
+    ("nivel_admin", "organo_padre", "dir3"),
+    ("documentos",),
 )
+CAMPOS_ENRIQUECIDOS = tuple(c for grupo in GRUPOS_ENRIQUECIDOS for c in grupo)
 
 
 def rellenar_fin_estimado_si_toca(con: sqlite3.Connection) -> int | None:
@@ -1322,6 +1328,55 @@ def guardar(con: sqlite3.Connection, lic) -> str:
     return "actualizada"
 
 
+def completar_enriquecidos(con: sqlite3.Connection, llega: dict) -> bool:
+    """Rellena en una ficha YA guardada lo que un radar anterior a la 2.9.0 no leía.
+
+    `llega` es la misma ficha releída de un ZIP: `fuente`, `id_externo`,
+    `fecha_actualizacion`, `adjudicatario`, los `CAMPOS_ENRIQUECIDOS` y, si trae el
+    resultado de cada lote, `raw`. Devuelve si ha escrito algo. No crea fichas, no toca la
+    huella y no versiona: ninguno de estos campos cambia lo que se avisa ni los perfiles.
+
+    - Nunca cambia un dato que ya estaba, ni siquiera con la MISMA versión. Medido: de
+      22.944 fichas con datos, 554 los traían distintos en el ZIP, y entre ellos NIF de
+      personas que la fuente ya había enmascarado («***9760**») y volvían a salir enteros.
+    - Si es la misma versión que la guardada, rellena cada campo que falte. Y su `raw` sustituye al guardado si este no tenía
+      el importe de cada lote, que es lo que deja fuera de las bajas a los contratos con
+      varios lotes (ver `consultas._comun._par_de_baja`).
+    - Si es otra, solo rellena los grupos que estén vacíos enteros. Y el del resultado, solo
+      si el ganador es el mismo: el NIF y el número de ofertas de una adjudicación que
+      luego se anuló no son los de la buena.
+    """
+    prev = con.execute(
+        f"""SELECT id, fecha_actualizacion, adjudicatario, {", ".join(CAMPOS_ENRIQUECIDOS)}
+              FROM licitaciones WHERE fuente = ? AND id_externo = ?""",
+        (llega["fuente"], llega["id_externo"]),
+    ).fetchone()
+    if prev is None:
+        return False
+
+    a, b = _instante(llega.get("fecha_actualizacion")), _instante(prev["fecha_actualizacion"])
+    misma = a is not None and a == b
+    cambios: dict = {}
+    for grupo in GRUPOS_ENRIQUECIDOS:
+        if not misma:
+            if any(prev[c] is not None for c in grupo):
+                continue
+            if grupo is GRUPO_RESULTADO and llega.get("adjudicatario") != prev["adjudicatario"]:
+                continue
+        cambios.update((c, llega[c]) for c in grupo
+                       if prev[c] is None and llega.get(c) is not None)
+    if misma and llega.get("raw"):
+        guardado = con.execute("SELECT raw FROM licitaciones WHERE id = ?",
+                               (prev["id"],)).fetchone()[0]
+        if '"adjudicaciones"' not in (guardado or ""):
+            cambios["raw"] = llega["raw"]
+    if not cambios:
+        return False
+    con.execute(f"UPDATE licitaciones SET {', '.join(c + ' = ?' for c in cambios)} WHERE id = ?",
+                [*cambios.values(), prev["id"]])
+    return True
+
+
 def _completar_desde_anterior(con, lic_id: int, prev, fila: dict, momento: str) -> None:
     """Lo único que se aprovecha de una versión anterior a la guardada.
 
@@ -1331,7 +1386,12 @@ def _completar_desde_anterior(con, lic_id: int, prev, fila: dict, momento: str) 
     `completar_fechas_para_estimar`), sin que la versión vieja borre ni cambie nada. No
     se copian `CAMPOS_FIN` tal cual, como hace la rama «igual»: el fin estimado de una
     versión todavía sin adjudicar es «ninguno», y pisaría el de la buena.
+
+    Y los campos de la 2.9.0 que falten, con las reglas de `completar_enriquecidos`. Sin
+    esto, `ingest --backfill` no los rellenaba justo en lo que más se ha movido: las fichas
+    que el feed diario actualizó después del ZIP.
     """
+    completar_enriquecidos(con, fila)
     nuevas = {
         c: prev[c] or fila[c]
         for c in ("fecha_formalizacion", "fecha_anuncio_adjudicacion")
