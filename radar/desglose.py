@@ -1,6 +1,6 @@
 """De una barra, una baldosa o una celda de un gráfico a los expedientes que cuenta.
 
-Pulsar «febrero» en «Cuándo sale el trabajo» tiene que enseñar exactamente los
+Pulsar «febrero» en «Ritmo de publicación» tiene que enseñar exactamente los
 expedientes que suman esa columna: ni uno más ni uno menos. Por eso aquí no se vuelve a
 escribir ninguna regla. Cada desglose sale de la MISMA función que alimenta su gráfico
 (`consultas._filas_calendario`, `_filas_baja`, `_filas_comunidades`…) y reparte con la

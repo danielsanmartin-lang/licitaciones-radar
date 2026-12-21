@@ -186,7 +186,7 @@ class TestParidad(Base):
             self.assertEqual(self.total(**base, **kw), esperado, (ambito, desde, kw))
             comprobados += 1
 
-        # Cuándo sale el trabajo: un mes del año son ese mes de todos los años, y cada
+        # Ritmo de publicación: un mes del año son ese mes de todos los años, y cada
         # año de la lista es el punto o la parte de la media de ese año.
         por_mes: dict = {}
         for m in d["calendario"]["meses"]:

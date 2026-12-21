@@ -815,12 +815,26 @@ de competidor (ver [qué hay al pulsar un gráfico](#analítica)).
 
 ### Analítica
 
-Las preguntas que no son «qué hay hoy». Arriba, una fila de cifras clave; debajo, veinte
-bloques, cada uno con una pregunta de venta delante, en el orden en que se leen:
+Las preguntas que no son «qué hay hoy». Tiene dos partes: una **portada** que se lee en un
+minuto y, debajo, el **detalle**, en cuatro capítulos de los que se abre uno cada vez.
+
+La portada:
+
+| Parte | Contesta a |
+|---|---|
+| Titulares | lo que ha cambiado o hay que saber, en tres frases como mucho. Un cambio de un año a otro solo sale si es grande **y** no puede ser azar (un 1 %), y si el importe vuelve a donde estaba hace dos años lo dice en lugar de llamarlo caída |
+| Cuatro cifras clave | importe mediano, baja mediana, con una sola oferta y días hasta adjudicar, con los dos últimos años a la misma fecha y la tendencia por trimestres |
+| Ritmo de publicación | en qué meses hay que estar preparado: este año, sobre la banda de lo que dieron los anteriores |
+| Lo que vence | cuántos contratos se acaban en seis meses, con incumbente conocido, y los doce meses que vienen con los cuatro primeros en color |
+| Con más ofertas, más baja | cuánto se baja según cuántas empresas se presentan |
+| El contrato típico | importe, baja, plazo, días hasta adjudicar y duración: la mediana y entre qué valores está la mitad central |
+| Quién gana | las seis empresas que se llevan más contratos, contra quién vas a competir |
+| Qué decide | cuánto pesan el precio, la técnica automática y el juicio de valor, y cuántas veces no gana la más barata |
+
+Y el detalle, cada bloque con una pregunta de venta delante:
 
 | Bloque | Contesta a |
 |---|---|
-| Cuándo sale el trabajo | en qué meses hay que estar preparado. Diciembre publica el doble que agosto, y eso se planifica en septiembre |
 | Tamaño de los contratos | de qué tamaño son estas operaciones de verdad |
 | Importe al que se están cerrando los contratos | cuánto por debajo del presupuesto se están cerrando |
 | Cuánto tiempo tengo para presentar | cuántos días hay del anuncio al cierre del plazo: si lo veo hoy, si da tiempo a escribir la oferta |
@@ -831,14 +845,12 @@ bloques, cada uno con una pregunta de venta delante, en el orden en que se leen:
 | Top comunidades por licitaciones activas | dónde queda dinero en juego, con el plazo todavía abierto |
 | Top comunidades por número de licitaciones activas | dónde hay más pliegos abiertos ahora mismo |
 | Quién compra | qué órganos de contratación repiten, y a quién merece la pena ir a ver |
-| Quién gana | qué empresas se llevan más expedientes, contra quién vas a competir |
 | Cuándo publica cada uno | un mapa de calor de los diez órganos que más compran por los doce meses: cuándo llamar a cada uno |
 | Cuota de mercado | las cinco empresas que más ganan desde 2024 y el resto, año a año, con la diferencia en puntos entre los dos últimos: quién crece y quién se cae |
 | Qué compran exactamente | en qué CPV cae tu producto, con enlace para afinar los términos |
 | Cómo se compra | por qué puerta se entra: abierto, simplificado, restringido o por invitación |
 | De consulta previa a pliego | cuánto tarda una consulta preliminar de mercado en convertirse en licitación (en todo el mercado: unos 130 días de mediana), y qué consultas de tu ámbito siguen abiertas sin pliego. Es el aviso más temprano que hay |
 | ¿Se puede desbancar al incumbente? | cuántas renovaciones se queda la misma empresa, quién retiene más y qué organismos cambian más (ver [cómo se sabe qué contrato renueva a cuál](#las-fichas-de-organismo-y-de-competidor)) |
-| A quién llamo antes del pliego | cuántos contratos se acaban en seis meses, con incumbente conocido, y el calendario de los doce meses que vienen |
 | Qué tengo de verdad hoy | si esto es un pipeline o un archivo histórico. **Cada cifra y cada tramo de su barra se pueden pulsar** y llevan a la Bandeja con exactamente esas licitaciones |
 
 Se filtra por **ámbito** y por uno de tres rangos (este año, últimos 24 meses, todo desde
@@ -846,10 +858,14 @@ Se filtra por **ámbito** y por uno de tres rangos (este año, últimos 24 meses
 siempre) y las consultas previas (todo el histórico) ignoran el rango a propósito y lo
 dicen, porque un filtro que se ignora en silencio es peor que uno que falta.
 
-Con **este año**, cada cifra clave se compara con **las mismas fechas del año anterior**
-(del 1 de enero al día de hoy de hace un año, no el año entero): «↓ 21 % frente a 2025» en
-los expedientes, y la mediana de entonces en el resto. En color de texto y no en verde o
-rojo, porque subir no siempre es bueno: una baja que sube es margen que se pierde.
+Las cifras clave se comparan siempre **a la misma fecha de cada año** (del 1 de enero al día
+del último dato, no el año entero). Lo que solo se sabe al adjudicar —la baja, las ofertas,
+los días— se mira además con la misma perspectiva: de los años anteriores cuentan las
+adjudicaciones que ya habían salido tal día como hoy, y un trimestre no enseña su cifra
+hasta seis meses después de acabar. Sin eso, lo reciente parecería siempre más rápido y con
+menos competencia, porque lo primero que se adjudica es lo fácil. Con menos de 20 casos en
+un año, o de 10 en un trimestre, no hay cifra. Todo en color de texto y no en verde o rojo,
+porque subir no siempre es bueno: una baja que sube es margen que se pierde.
 
 El enlace de consulta a licitación solo junta lo **seguro**: mismo NIF de órgano y mismo
 número de expediente, sin mayúsculas ni espacios, con la licitación publicada después.
@@ -861,9 +877,9 @@ no la apertura, para no retrasarla; hasta entonces el bloque dice que se está p
 Los nombres de órgano y de empresa de «Quién compra», «Quién gana», el mapa de calor y la
 cuota llevan a sus fichas.
 
-**Y todo lo demás lleva a sus expedientes.** Pulsar febrero en «Cuándo sale el trabajo», el
+**Y todo lo demás lleva a sus expedientes.** Pulsar febrero en «Ritmo de publicación», el
 País Vasco en el mapa, un tramo de importes, una celda del mapa de calor, un trozo de la
-cuota o un mes de «A quién llamo» abre una lista con **exactamente** los expedientes que
+cuota o un mes de «Lo que vence» abre una lista con **exactamente** los expedientes que
 cuenta ese elemento: el mismo número del tooltip, que lo avisa con «Pulsa para ver los
 15». Van con la tarjeta de siempre, que abre la licitación, y **«‹»** vuelve al gráfico a
 la misma altura. También con el teclado: Tab hasta la columna y Enter.
@@ -875,7 +891,7 @@ prueba recorre cada elemento de cada gráfico para que no se separen nunca. Tres
 esa lista:
 
 - **Un mes del año son ese mes de todos los años del periodo**, del más reciente al más
-  antiguo: la columna es la media de unos y el punto, el del año en curso.
+  antiguo: la línea es este año y la banda, los anteriores.
 - **Cada tarjeta lleva delante la cifra que la mete ahí** —el mayor importe publicado, la
   baja, los días de plazo, el importe adjudicado, cuándo acaba—, porque no siempre es la de
   la tarjeta: el importe de un tramo es el mayor publicado del expediente, y la tarjeta

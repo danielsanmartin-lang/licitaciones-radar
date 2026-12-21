@@ -857,12 +857,26 @@ competitor's (see [what clicking a chart shows](#analítica-analytics)).
 
 ### Analítica (Analytics)
 
-The questions that are not "what is out there today". At the top, a row of key figures;
-below, twenty blocks, each led by a sales question, in the order they are read:
+The questions that are not "what is out there today". It has two parts: a **front page** you
+can read in a minute and, below it, the **detail**, in four chapters opened one at a time.
+
+The front page:
+
+| Part | Answers |
+|---|---|
+| Headlines | what has changed or what you need to know, in three sentences at most. A year-on-year change only appears if it is large **and** cannot be chance (1 %), and if the amount is back where it was two years ago it says so instead of calling it a fall |
+| Four key figures | median amount, median discount, share with a single bid and days to award, with the last two years at the same date and the quarterly trend |
+| Ritmo de publicación (Publication pace) | which months you need to be ready for: this year, over the band of what previous years gave |
+| Lo que vence (What is expiring) | how many contracts end within six months, with a known incumbent, and the next twelve months with the first four in colour |
+| Con más ofertas, más baja (More bids, bigger discount) | how big the discount is depending on how many companies bid |
+| El contrato típico (The typical contract) | amount, discount, time to bid, days to award and duration: the median and where the middle half falls |
+| Quién gana (Who wins) | the six companies that win the most contracts, and who you will be competing against |
+| Qué decide (What decides) | the weight of price, automatic technical criteria and value judgement, and how often the cheapest does not win |
+
+And the detail, each block led by a sales question:
 
 | Block | Answers |
 |---|---|
-| Cuándo sale el trabajo (When the work comes out) | which months you need to be ready for. December publishes twice as much as August, and that gets planned in September |
 | Tamaño de los contratos (Contract size) | how big these deals really are |
 | Importe al que se están cerrando los contratos (Value contracts are being awarded at) | how far below budget they are being awarded |
 | Cuánto tiempo tengo para presentar (How long I have to bid) | how many days there are from notice to deadline: if I see it today, whether there is time to write the bid |
@@ -873,13 +887,11 @@ below, twenty blocks, each led by a sales question, in the order they are read:
 | Top comunidades por licitaciones activas (Top regions by active tenders) | where there is money still in play, with the deadline still open |
 | Top comunidades por número de licitaciones activas (Top regions by number of active tenders) | where the most tenders are open right now |
 | Quién compra (Who buys) | which contracting authorities keep coming back, and which are worth going to see |
-| Quién gana (Who wins) | which companies win the most procurement files, and who you will be competing against |
 | Cuándo publica cada uno (When each one publishes) | a heatmap of the ten bodies that buy most by the twelve months: when to call each one |
 | Cuota de mercado (Market share) | the five companies that win most since 2024 and the rest, year by year, with the difference in points between the last two: who grows and who falls |
 | Qué compran exactamente (What exactly they buy) | which CPV codes your product falls under, with a link to fine-tune the terms |
 | Cómo se compra (How they buy) | the way in: open, simplified, restricted or by-invitation procedure |
 | De consulta previa a pliego (From preliminary consultation to tender) | how long a preliminary market consultation takes to become a tender (market-wide: about 130 days median), and which consultations in your scope are still open with no tender. It is the earliest warning there is |
-| A quién llamo antes del pliego (Who to call before the tender) | how many contracts end within six months, with a known incumbent, and the calendar of the next twelve months |
 | ¿Se puede desbancar al incumbente? (Can the incumbent be unseated?) | how many renewals stay with the same company, who keeps most and which bodies change most (see [how a contract is matched to its renewal](#contracting-body-and-competitor-profiles)) |
 | Qué tengo de verdad hoy (What I really have today) | whether this is a pipeline or a historical archive. **Every figure and every segment of its bar is clickable** and leads to the Inbox with exactly those tenders |
 
@@ -889,10 +901,14 @@ share (always since 2024) and preliminary consultations (the whole history) deli
 ignore the range and say so, because a filter that is silently ignored is worse than one
 that is missing.
 
-With **this year**, each key figure is compared with **the same dates of the previous
-year** (from 1 January to today's date a year ago, not the whole year): «↓ 21 % frente a
-2025» for procurement files, and that year's median for the rest. In text colour and not
-green or red, because going up is not always good: a discount that rises is margin lost.
+The key figures are always compared **at the same date of each year** (from 1 January to the
+day of the latest data, not the whole year). What is only known at award — the discount, the
+bids, the days — is also seen from the same vantage point: for previous years only the awards
+already out by that date count, and a quarter shows no figure until six months after it ends.
+Without that, recent months would always look faster and less contested, because the easy ones
+are awarded first. With fewer than 20 cases in a year, or 10 in a quarter, there is no figure.
+All in text colour and not green or red, because going up is not always good: a discount that
+rises is margin lost.
 
 The consultation-to-tender link only joins what is **certain**: same contracting body
 tax ID and same file number, ignoring case and spaces, with the tender published later.
@@ -904,9 +920,9 @@ opening, so as not to delay it; until then the block says it is being prepared.
 The body and company names in «Quién compra», «Quién gana», the heatmap and market share
 lead to their profiles.
 
-**Everything else leads to its procurement files.** Clicking February in «Cuándo sale el
-trabajo», the Basque Country on the map, an amount band, a heatmap cell, a slice of the
-market share or a month in «A quién llamo» opens a list with **exactly** the files that
+**Everything else leads to its procurement files.** Clicking February in «Ritmo de
+publicación», the Basque Country on the map, an amount band, a heatmap cell, a slice of the
+market share or a month in «Lo que vence» opens a list with **exactly** the files that
 element counts: the same number as the tooltip, which says so with «Pulsa para ver los 15»
 (click to see the 15). They use the usual card, which opens the tender, and **«‹»** goes
 back to the chart at the same scroll position. It works from the keyboard too: Tab to the
@@ -919,7 +935,7 @@ the same calculation as the chart, and a test walks every element of every chart
 two never drift apart. Three things about that list:
 
 - **A month of the year means that month in every year of the period**, newest first: the
-  column is the average of some of them and the dot is the current year's.
+  line is this year and the band, the previous ones.
 - **Each card leads with the figure that put it there** — the largest published amount, the
   discount, the days to bid, the awarded amount, when it ends — because it is not always
   the card's own: an amount band uses the file's largest published amount, while the card
