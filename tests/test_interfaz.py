@@ -130,6 +130,19 @@ class TestEstilos(unittest.TestCase):
         cuerpo = JS.split("async function cargarFicha()", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("? 'ficha-competidor' : 'ficha-organismo').textContent = ''", cuerpo)
 
+    def test_lo_que_webkit_no_sabe_hacer_y_chrome_si(self):
+        """La app es WebKit y las pruebas a mano suelen hacerse en Chrome: esto se escapa."""
+        # Un `<button>` no se recorta a dos líneas: el recorte va en el texto de dentro.
+        regla = re.search(r"\n\.objeto-texto \{([^}]*)\}", CSS_SIN_COMENTARIOS)
+        self.assertIsNotNone(regla)
+        self.assertIn("-webkit-line-clamp: 2", regla.group(1))
+        self.assertIn("crear('span', 'objeto-texto'", JS)
+        # Dentro de un flex, al imprimir corta los renglones entre dos hojas.
+        papel = CSS_SIN_COMENTARIOS.split("@media print", 1)[1]
+        self.assertRegex(papel, r"\.contratos \{ display: block; \}")
+        # Y una gráfica que estaba escondida se imprimía en el primer fotograma.
+        self.assertIn("animation: none !important", papel)
+
     def test_las_clases_del_marcado_tienen_regla(self):
         clases: set[str] = set()
         for m in re.findall(r'class="([^"]*)"', HTML_SIN_COMENTARIOS):

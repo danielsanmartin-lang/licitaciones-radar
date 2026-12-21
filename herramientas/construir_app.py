@@ -220,6 +220,10 @@ def escribir_plist(contents: Path, version: str) -> None:
         "CFBundleExecutable": EJECUTABLE,
         "CFBundleIconFile": "AppIcon",
         "CFBundlePackageType": "APPL",
+        # Sin esto macOS da por hecho que la app está en inglés, y el panel de guardar el
+        # PDF salía con «Save As» y «Cancel» en un Mac en español.
+        "CFBundleDevelopmentRegion": "es",
+        "CFBundleLocalizations": ["es"],
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
         "LSMinimumSystemVersion": MINIMO_MACOS,

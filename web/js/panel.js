@@ -147,11 +147,21 @@ window.volverAtras = volver;
 // Un nombre que lleva a su ficha. Para dentro de una tarjeta, que ya abre la licitación
 // al pulsarla: el clic en el nombre se queda en el nombre.
 function enlaceFicha(texto, tipo, nombre, ambito = '') {
-  const b = crear('button', 'enlace-ficha', texto);
+  // En línea y no un `<button>`, que hace caja propia: con un nombre de dos renglones, lo
+  // que va detrás («· Madrid») se quedaba solo en el tercero.
+  const b = crear('span', 'enlace-ficha', texto);
   b.title = tipo === 'organismo' ? 'Ver la ficha del organismo' : 'Ver la ficha de la empresa';
-  b.addEventListener('click', (e) => {
+  b.tabIndex = 0;
+  b.setAttribute('role', 'button');
+  const abrir = (e) => {
     e.stopPropagation();
     abrirFicha(tipo, nombre, ambito);
+  };
+  b.addEventListener('click', abrir);
+  b.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    abrir(e);
   });
   return b;
 }

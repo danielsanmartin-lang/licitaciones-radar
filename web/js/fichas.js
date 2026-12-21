@@ -644,7 +644,9 @@ function objetoLegible(texto) {
 
 // El objeto de un contrato, que abre la ficha de la licitación.
 function enlaceObjeto(texto, id) {
-  const b = crear('button', 'enlace-ficha objeto', objetoLegible(texto));
+  // El texto, dentro: WebKit —la ventana de la app— no recorta a dos líneas un botón.
+  const b = crear('button', 'enlace-ficha objeto');
+  b.appendChild(crear('span', 'objeto-texto', objetoLegible(texto)));
   b.title = texto || '';
   b.addEventListener('click', () => abrirPanel(id));
   return b;

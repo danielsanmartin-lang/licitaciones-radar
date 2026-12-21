@@ -1487,11 +1487,14 @@ progress:not([value]) { opacity: .7; }
 .contrato-fecha.cerca { background: var(--acento-tenue); }
 .contrato-fecha.cerca strong { color: var(--acento-texto); }
 .contrato-cuerpo { min-width: 0; }
-.contrato .objeto {
+.objeto-texto {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+}
+.contrato .objeto {
+  display: block;
   width: 100%;
   font-size: var(--txt-md);
   font-weight: 500;
@@ -2642,7 +2645,7 @@ progress:not([value]) { opacity: .7; }
 .tt-clave.serie-marca { background: var(--texto); }
 .cifra-clave .barra { height: 5px; margin-top: 10px; border-radius: 3px; background: var(--banda); }
 .cifra-clave .barra .barra-relleno { border-radius: 3px; }
-.etiqueta-detalle { margin-left: 7px; font-size: 11.5px; color: var(--texto-ter); }
+.etiqueta-detalle { margin-left: 7px; white-space: nowrap; font-size: 11.5px; color: var(--texto-ter); }
 .fila-barra:hover .barra-relleno { filter: brightness(1.12); }
 .barra-parcial { opacity: .4; }
 
@@ -3056,6 +3059,9 @@ mark.resaltado {
     --sombra-2: 0 2px 6px rgb(7 14 52 / .08), 0 24px 60px rgb(7 14 52 / .18);
   }
 
+  /* Sin animaciones: lo que estaba escondido empieza la suya al imprimir, y la gráfica
+     salía con las barras en el primer fotograma, casi a cero. */
+  *, ::before, ::after { animation: none !important; transition: none !important; }
   html, body { height: auto; overflow: visible; background: #fff; }
   body {
     font-size: 11.5px;
@@ -3084,11 +3090,18 @@ mark.resaltado {
      cabe de todas formas. Las cifras clave sí van en rejilla para no comer media página. */
   .analitica, .mosaico, .mosaico.en-columnas { display: block; }
   .cifras-clave { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--e-2); }
-  .capitulo-titulo { break-after: avoid; page-break-after: avoid; }
   /* En papel no hay pestañas: salen los cuatro capítulos, cada uno con su título. */
   .analitica .capitulo[hidden] { display: block !important; }
   .analitica .capitulo-titulo { display: block; }
-  .detalle-cab { margin-top: var(--e-4); }
+  .detalle-cab { break-before: page; page-break-before: always; margin-top: 0; }
+  /* WebKit no hace caso de `break-after: avoid` y dejaba el título solo al pie de la hoja.
+     Con el hueco de una tarjeta dentro, que el margen devuelve, se va con la que sigue. */
+  .analitica .capitulo-titulo {
+    padding-bottom: 340px;
+    margin-bottom: calc(var(--e-2) - 340px) !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
   .contenido:has(#vista-analitica:not([hidden])),
   .contenido:has(#vista-organismo:not([hidden])),
   .contenido:has(#vista-competidor:not([hidden])) { background: #fff; }
@@ -3108,7 +3121,10 @@ mark.resaltado {
   /* Una lista entera no cabe en una hoja: que parta entre fila y fila, no toda a la siguiente. */
   .bloque:has(.larga) { break-inside: auto; page-break-inside: auto; }
   .bloque-cab { break-inside: avoid; page-break-inside: avoid; break-after: avoid; page-break-after: avoid; }
-  .contrato .objeto { display: block; -webkit-line-clamp: none; }
+  .objeto-texto { display: block; -webkit-line-clamp: none; }
+  /* Y la lista en bloque: dentro de un flex, WebKit —con el que imprime la app— corta los
+     renglones por la mitad y manda la lista entera a la hoja siguiente. */
+  .contratos { display: block; }
   .contrato, .fila-barra { break-inside: avoid; page-break-inside: avoid; }
   .contacto-tira { box-shadow: none; break-inside: avoid; page-break-inside: avoid; }
 }
