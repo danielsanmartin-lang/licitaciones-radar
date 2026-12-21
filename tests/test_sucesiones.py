@@ -81,6 +81,18 @@ class TestEmparejamiento(Base):
                          ("Servicio de concienciación en ", "Servicio de concienciación en "))
         self.assertTrue(p["repite"], "la misma empresa con dos razones sociales")
 
+    def test_la_misma_empresa_mal_escrita_se_reconoce_por_el_nif(self):
+        """«Technolgy» y «Technology» con el mismo NIF: contaba como cambio de proveedor."""
+        self.alta("a", "Suministro de antivirus de correo", publicada=-700,
+                  ganador="Fujitsu Technolgy Solutions SA", nif_adjudicatario="A28472819")
+        self.alta("b", "Suministro de antivirus de correo", publicada=-300,
+                  ganador="Fujitsu Technology Solutions SA", nif_adjudicatario="A28472819")
+        self.assertEqual([p["repite"] for p in self.pares()], [True])
+        self.alta("rival", "Otra cosa", publicada=-200, ganador="Acme SL")
+        f = consultas.ficha_competidor(self.con, "Acme SL")
+        self.assertEqual([(r["empresa"], r["expedientes"]) for r in f["rivales"]["rivales"]],
+                         [("Fujitsu Technology Solutions SA", 2)])
+
     def test_no_empareja_lo_que_no_se_parece_ni_lo_demasiado_cercano(self):
         self.alta("a", "Formación en ciberseguridad", publicada=-500, ganador="Acme SL")
         self.alta("b", "Mantenimiento de servidores del CPD", publicada=-200, ganador="Beta SL")

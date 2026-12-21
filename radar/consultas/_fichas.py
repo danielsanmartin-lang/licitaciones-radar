@@ -16,8 +16,8 @@ from ._empresas import _emparejar_nifs, _enlazar_por_nif, _ranking_empresas
 from ._vencimientos import _clave_mejor_fin
 from ._quien_repite import (_cambios_de_proveedor, _ganadores, _retencion_de, _sucesiones,
                             TOP_SUCESIONES)
-from ._analitica import (_clasificar_bajas, _clasificar_plazos, _recorridos,
-                         TOP_PROCEDIMIENTOS)
+from ._analitica import (_clasificar_bajas, _clasificar_plazos, _mezcla_de_criterios,
+                         _recorridos, _z_de_rangos, TITULARES, TOP_PROCEDIMIENTOS, Z_FIRME)
 
 
 # --- Fichas de organismo y de competidor ---------------------------------------------
@@ -34,6 +34,9 @@ from ._analitica import (_clasificar_bajas, _clasificar_plazos, _recorridos,
 MESES_RENOVACION_FICHA = 24
 LIMITE_EXPEDIENTES_FICHA = 100
 TOP_FICHA = 10
+# De un solo órgano hay pocos pliegos con los criterios publicados: con cinco ya se dice
+# cuánto pesa el precio, y la tarjeta dice sobre cuántos.
+MINIMO_CRITERIOS_FICHA = 5
 
 
 def _cifras_de(expedientes: list[dict]) -> dict:
@@ -207,25 +210,11 @@ def ficha_organismo(con: sqlite3.Connection, nombre: str, *,
             "nivel_admin": primero_con("nivel_admin"),
             "organo_padre": primero_con("organo_padre"),
         }
-        # Criterios y competencia de este organismo (por expediente).
-        pesos_precio = sorted(
-            p for p in (
-                next((f["peso_precio"] for f in e["anuncios_filas"] if f["peso_precio"] is not None), None)
-                for e in expedientes
-            ) if p is not None
-        )
-        pesos_tecnico = sorted(
-            p for p in (
-                next((f["peso_tecnico"] for f in e["anuncios_filas"] if f["peso_tecnico"] is not None), None)
-                for e in expedientes
-            ) if p is not None
-        )
-        pesos_subj = sorted(
-            p for p in (
-                next((f["peso_subjetivo"] for f in e["anuncios_filas"] if f["peso_subjetivo"] is not None), None)
-                for e in expedientes
-            ) if p is not None
-        )
+        # Criterios y competencia de este organismo (por expediente). Los tres pesos, del
+        # mismo anuncio: de anuncios distintos podrían no sumar 100.
+        pesos = [(f["peso_precio"], f["peso_tecnico"], f["peso_subjetivo"]) for f in (
+            next((f for f in e["anuncios_filas"] if f["peso_precio"]), None)
+            for e in expedientes) if f is not None]
         ofertas_org = sorted(
             n for n in (
                 max((f["num_ofertas"] for f in e["anuncios_filas"] if f["num_ofertas"] and f["num_ofertas"] > 0), default=None)
@@ -244,18 +233,17 @@ def ficha_organismo(con: sqlite3.Connection, nombre: str, *,
                 else:
                     gana_tecnica += 1
 
-        return {
+        mercado = _mercado(con, ambito)
+        datos = {
             "organo": nombre,
             "ambito": ambito.etiqueta,
             "nifs": sorted({f["nif_organo"] for f in anuncios if f["nif_organo"]}),
             "comunidades": sorted({f["ccaa"] for f in anuncios if f["ccaa"]}),
             "contacto": contacto,
             "criterios": {
-                "sabidos": len(pesos_precio),
-                "peso_precio_mediano": _mediana_redondeada(pesos_precio, 1) if len(pesos_precio) >= 3 else None,
-                "peso_tecnico_mediano": _mediana_redondeada(pesos_tecnico, 1) if len(pesos_tecnico) >= 3 else None,
-                "peso_subjetivo_mediano": _mediana_redondeada(pesos_subj, 1) if len(pesos_subj) >= 3 else None,
-                "solo_precio": sum(1 for p in pesos_precio if p >= 95),
+                "sabidos": len(pesos),
+                "mezcla": _mezcla_de_criterios(pesos, MINIMO_CRITERIOS_FICHA),
+                "solo_precio": sum(1 for p in pesos if p[0] >= 95),
             },
             "competencia": {
                 "sabidos": len(ofertas_org),
@@ -285,7 +273,11 @@ def ficha_organismo(con: sqlite3.Connection, nombre: str, *,
             # Lo que suele licitar con un ritmo conocido y cuándo se espera lo siguiente.
             # De lo que casa con tus perfiles, como Vencimientos.
             "relicitaciones": relicitacion.de_organismo(con, nombre),
+            "baja_mercado": mercado["precio"]["baja_mediana"],
         }
+        datos["titulares"] = _titulares_organismo(datos, _firme_frente_a(
+            expedientes, mercado)["baja"])
+        return datos
 
     return _memo_fichas(con, ("organismo", nombre, ambito), calcular)
 
@@ -366,7 +358,7 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
         mercado = _mercado(con, ambito)
         organos = {(e["anuncios_filas"][0]["organo"] or "").strip() for e in expedientes}
 
-        return {
+        datos = {
             "empresa": nombre_de_empresa(variantes),
             "variantes": variantes,
             "nifs": nifs_emp,
@@ -392,8 +384,101 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
             "precio": {"empresa": _precio_y_tamano(expedientes), "mercado": mercado["precio"]},
             "rivales": _rivales_y_socios(mercado, claves_suyas, organos - {""}),
         }
+        datos["titulares"] = _titulares_competidor(datos, _firme_frente_a(expedientes, mercado))
+        return datos
 
     return _memo_fichas(con, ("competidor", clave, ambito), calcular)
+
+
+# --- Los titulares de una ficha --------------------------------------------------------
+#
+# Lo mismo que en la Analítica (`_titulares`): aquí solo cifras, la frase la pone la
+# interfaz (`FRASES_FICHA`), y nada se presenta como una diferencia si puede ser azar.
+
+# De qué parte del total se dice que «depende» de un cliente o de un proveedor.
+PARTE_QUE_MANDA = 0.4
+
+
+def _firme_frente_a(expedientes: list[dict], mercado: dict) -> dict:
+    """Si el importe y la baja de estos expedientes se apartan de los del mercado más de lo
+    que se apartaría un puñado cualquiera."""
+    importes = sorted(e["imp"] for e in expedientes if e["imp"] is not None)
+    bajas = _clasificar_bajas(e["baja"] for e in expedientes if e["baja"])[0]
+    suyas = {"importe": importes, "baja": bajas}
+    return {k: len(v) >= 5 and abs(_z_de_rangos(sorted(v), mercado["muestras"][k])) >= Z_FIRME
+            for k, v in suyas.items()}
+
+
+def _titular_baja(suya: float | None, mercado: float | None, firme: bool) -> list[dict]:
+    if not firme or suya is None or mercado is None or abs(suya - mercado) < 2:
+        return []
+    return [{"tipo": "baja_mercado", "suya": suya, "mercado": mercado}]
+
+
+def _titular_vencen(datos: dict) -> list[dict]:
+    if not datos["vencen"]:
+        return []
+    primero = datos["vencen"][0]
+    return [{"tipo": "vencen", "contratos": len(datos["vencen"]), "meses": datos["meses_vencen"],
+             "fecha": primero["fecha_fin"], "organo": primero["organo"],
+             "adjudicatario": primero["adjudicatario"]}]
+
+
+def _titulares_competidor(datos: dict, firme: dict) -> list[dict]:
+    """Lo que hay que saber de una empresa antes de competir con ella: tres como mucho."""
+    # Uno que vence es un contrato; varios son una razón para llamar. Con uno, al final.
+    vencen = _titular_vencen(datos)
+    salida = vencen if len(datos["vencen"]) > 1 else []
+    ella, mercado = datos["precio"]["empresa"], datos["precio"]["mercado"]
+    salida += _titular_baja(ella["baja_mediana"], mercado["baja_mediana"], firme["baja"])
+    r = datos["retencion"]
+    if r["resueltos"] >= 3:
+        salida.append({"tipo": "retiene", "retenidos": r["retenidos"], "de": r["resueltos"]})
+    c = datos["cifras"]
+    mayor = max(datos["organismos"], key=lambda x: x["importe"], default=None)
+    if mayor and c["ganados"] >= 5 and c["organismos"] > 1 \
+            and mayor["importe"] >= PARTE_QUE_MANDA * c["importe"] > 0:
+        salida.append({"tipo": "cliente", "organo": mayor["organo"], "importe": mayor["importe"],
+                       "pct": round(100 * mayor["importe"] / c["importe"])})
+    if firme["importe"] and mercado["importe_mediano"]:
+        razon = ella["importe_mediano"] / mercado["importe_mediano"]
+        if razon >= 1.5 or razon <= 0.67:
+            salida.append({"tipo": "tamano", "suyo": ella["importe_mediano"],
+                           "mercado": mercado["importe_mediano"]})
+    if not salida or salida[0]["tipo"] != "vencen":
+        salida += vencen
+    return salida[:TITULARES]
+
+
+def _titulares_organismo(datos: dict, baja_firme: bool) -> list[dict]:
+    """Lo que hay que saber de un órgano antes de llamarle: tres como mucho."""
+    salida: list[dict] = []
+    if datos["abiertos"]:
+        plazos = sorted(a["fecha_limite_presentacion"] for a in datos["abiertos"]
+                        if a.get("fecha_limite_presentacion"))
+        salida.append({"tipo": "abiertos", "expedientes": len(datos["abiertos"]),
+                       "cierra": plazos[0] if plazos else None})
+    fiables = [r for r in datos["relicitaciones"] if r["confianza"] != "baja"]
+    if fiables:
+        # La que ya debería haber salido, y si no, la que antes toca.
+        r = min(fiables, key=lambda r: (not (r["retrasada"] or r["abierta"]), r["desde"]))
+        salida.append({"tipo": "proximo", "objeto": r["objeto"], "cuando": r["texto"],
+                       "ya": bool(r["retrasada"] or r["abierta"])})
+    comp = datos["competencia"]
+    if comp["sabidos"] >= 10 and 2 * comp["oferta_unica"] >= comp["sabidos"]:
+        salida.append({"tipo": "oferta_unica", "expedientes": comp["oferta_unica"],
+                       "de": comp["sabidos"]})
+    p = datos["proveedor"]
+    if p["resueltos"] >= 3:
+        salida.append({"tipo": "proveedor", "repite": p["repite"], "de": p["resueltos"]})
+    empresas, adjudicados = datos["adjudicatarios"]["empresas"], datos["cifras"]["adjudicados"]
+    if empresas and adjudicados >= 5 and datos["adjudicatarios"]["distintas"] > 1 \
+            and empresas[0]["contratos"] >= PARTE_QUE_MANDA * adjudicados:
+        salida.append({"tipo": "dominante", "empresa": empresas[0]["empresa"],
+                       "contratos": empresas[0]["contratos"], "de": adjudicados})
+    salida += _titular_baja(datos["cifras"]["baja_mediana"], datos["baja_mercado"], baja_firme)
+    salida += _titular_vencen(datos)
+    return salida[:TITULARES]
 
 
 # --- Lo que va en las fichas además de lo de siempre ----------------------------------
@@ -449,7 +534,16 @@ def _mercado(con, ambito: Ambito) -> dict:
                 ganan[organo][clave] += 1
                 if len(nombre) > len(nombres.get(clave, "")):
                     nombres[clave] = nombre
-        return {"precio": _precio_y_tamano(adjudicados), "ganan": ganan, "nombres": nombres}
+        return {
+            "precio": _precio_y_tamano(adjudicados), "ganan": ganan, "nombres": nombres,
+            "canonica": _enlazar_por_nif([f for e in adjudicados for f in e["adjudicados"]], {}),
+            # Las listas enteras, para saber si alguien se aparta de ellas de verdad.
+            "muestras": {
+                "importe": sorted(e["imp"] for e in adjudicados if e["imp"] is not None),
+                "baja": sorted(_clasificar_bajas(
+                    e["baja"] for e in adjudicados if e["baja"])[0]),
+            },
+        }
 
     return _memo_fichas(con, ("mercado", ambito), calcular)
 
@@ -459,7 +553,8 @@ def _rivales_y_socios(mercado: dict, clave: str | set, organos: set) -> dict:
 
     `clave` puede ser el conjunto de sus razones sociales: con una sola, la otra forma
     de su nombre («Técnicos Asociados Informática» frente a «… (TAISA)») salía como su
-    propia rival."""
+    propia rival. Las rivales se juntan por NIF, que Fujitsu salía dos veces («Technology»
+    y «Technolgy»); las UTE no, que a veces llevan el NIF de una de sus socias."""
     import re
 
     claves = {clave} if isinstance(clave, str) else set(clave)
@@ -469,9 +564,10 @@ def _rivales_y_socios(mercado: dict, clave: str | set, organos: set) -> dict:
         for otra, n in mercado["ganan"].get(organo, {}).items():
             if otra in claves or patron.search(otra):
                 continue
-            d = rivales.setdefault(otra, {"empresa": mercado["nombres"][otra],
-                                          "organismos": 0, "expedientes": 0})
-            d["organismos"] += 1
+            d = rivales.setdefault(mercado["canonica"](otra),
+                                   {"nombres": set(), "organos": set(), "expedientes": 0})
+            d["nombres"].add(mercado["nombres"][otra])
+            d["organos"].add(organo)
             d["expedientes"] += n
     socios: dict = {}
     for organo_ganan in mercado["ganan"].values():
@@ -480,7 +576,9 @@ def _rivales_y_socios(mercado: dict, clave: str | set, organos: set) -> dict:
                 d = socios.setdefault(otra, {"empresa": mercado["nombres"][otra], "expedientes": 0})
                 d["expedientes"] += n
     return {
-        "rivales": sorted(rivales.values(),
+        "rivales": sorted(({"empresa": nombre_de_empresa(sorted(d["nombres"])),
+                            "organismos": len(d["organos"]), "expedientes": d["expedientes"]}
+                           for d in rivales.values()),
                           key=lambda d: (-d["organismos"], -d["expedientes"], d["empresa"])
                           )[:TOP_SUCESIONES],
         "socios": sorted(socios.values(), key=lambda d: (-d["expedientes"], d["empresa"])),

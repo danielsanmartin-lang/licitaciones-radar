@@ -20,10 +20,11 @@ PAQUETE = Path(consultas.__file__).resolve().parent
 # La capa de cada submódulo: solo puede importar de capas más bajas.
 CAPAS = {
     "_comun": 0,
-    "_bandeja": 1, "_empresas": 1, "_vencimientos": 1, "_quien_repite": 1,
-    "_otras": 2, "_siguiendo": 2, "_analitica": 2,
-    "_cabecera": 3, "_fichas": 3,
-    "_lo_nuevo": 4, "_exportar": 4,
+    "_bandeja": 1, "_empresas": 1, "_vencimientos": 1,
+    "_otras": 2, "_siguiendo": 2, "_quien_repite": 2,
+    "_analitica": 3,
+    "_cabecera": 4, "_fichas": 4,
+    "_lo_nuevo": 5, "_exportar": 5,
 }
 
 # Todo lo que tenía `radar/consultas.py` en la 2.10.0 antes de partirlo, privado incluido:

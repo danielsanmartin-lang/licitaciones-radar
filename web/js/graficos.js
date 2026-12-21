@@ -512,14 +512,27 @@ function tira({ nombre, valor, p25, mediana, p75, formato, alPulsar }) {
 // descifra. Solo cambia cómo se pinta —la ficha se abre con el nombre entero, que sigue
 // en el tooltip— y solo si viene todo en mayúsculas: el que ya trae minúsculas está
 // escrito como su dueño quiere. Las tildes que faltan no se inventan.
-const FORMA_JURIDICA = new RegExp('[\\s,]+(?:S\\.?\\s?[AL]\\.?\\s?[ULP]?\\.?|S\\.?\\s?COOP\\.?|'
+const FORMA_JURIDICA = new RegExp('[\\s,]+(?:S[.,]?\\s?[AL]\\.?\\s?[ULP]?\\.?|S\\.?\\s?COOP\\.?|'
   + 'SOCIEDAD (?:AN[OÓ]NIMA|LIMITADA)(?: UNIPERSONAL)?)(?:[\\s,]+(?:S\\.?M\\.?E\\.?|(?:SOCIEDAD )?\\(?UNIPERSONAL\\)?))?$', 'i');
 const PALABRAS_MENUDAS = new Set(['DE', 'DEL', 'LA', 'LAS', 'LOS', 'EL', 'Y', 'E', 'EN', 'PARA', 'POR']);
 
+// «Suministro De Licencias Para El Ministerio», como lo publica el Estado, con los artículos
+// y las preposiciones en minúscula. Solo entre dos palabras: «Lote E» se queda.
+function conMenudas(texto) {
+  return texto.replace(/(\s)(\S+)(?=\s)/g, (todo, blanco, palabra) =>
+    (PALABRAS_MENUDAS.has(palabra.toUpperCase()) ? blanco + palabra.toLowerCase() : todo));
+}
+
 function nombreEmpresa(nombre) {
-  const corto = (nombre || '').trim().replace(/[\s,;]+$/, '').replace(FORMA_JURIDICA, '')
+  // Alguna viene con la dirección: «INDRA …, S.L.U., Avda. de Bruselas 35, Alcobendas».
+  const corto = (nombre || '').trim()
+    .replace(/,\s*(?:Avda|Av|Avenida|C\/|Calle|Plaza|Pza|Paseo|Ctra|Carretera|Pol[íi]gono)[.\s].*$/i, '')
+    .replace(/[\s,;]+$/, '').replace(FORMA_JURIDICA, '')
     || nombre || '';
-  if (/[a-záéíóúñü]/.test(corto)) return corto;
+  if (/[a-záéíóúñü]/.test(corto)) {
+    // «Soluciones De Informatica Y Comunicaciones»: con mayúscula hasta en los «de».
+    return conMenudas(corto);
+  }
   return corto.split(/\s+/).map((palabra, i) => {
     if (i && PALABRAS_MENUDAS.has(palabra)) return palabra.toLowerCase();
     // Siglas: hasta tres letras, sin vocales, o con cifras o puntos («IBM», «S2», «NTT»).
@@ -568,6 +581,46 @@ function filaBarraProporcion(etiqueta, parte, total, opciones = {}) {
   const texto = `${fmtEntero(parte)} de ${fmtEntero(total)} (${Math.round(pct)} %)`;
   return filaBarra(etiqueta, pct, texto, { ...opciones, apilada: true });
 }
+
+// Lo de uno frente a lo del mercado: la barra es lo suyo y la raya, el mercado, sobre la
+// misma escala. En una tabla de dos columnas había que restar de cabeza en cada fila.
+// `suyo` y `mercado` pueden faltar (un tipo de contrato que él no hace, o sin casos).
+function filaFrente({ nombre, detalle = '', suyo, mercado, tope, formato, titulo, quien = 'suyo',
+                      alPulsar = null, pista = '' }) {
+  const hay = (v) => v !== null && v !== undefined;
+  const fila = crear('div', 'fila-barra apilada frente');
+  const rotulo = ayudaSiBaja(crear('span', 'etiqueta', nombre), nombre);
+  if (detalle) rotulo.appendChild(crear('small', 'etiqueta-detalle', detalle));
+  fila.appendChild(rotulo);
+  fila.appendChild(carrilFrente(suyo, mercado, tope));
+  const cifra = crear('span', 'valor', hay(suyo) ? formato(suyo) : '—');
+  fila.appendChild(cifra);
+  conTooltip(fila, titulo || nombre, [
+    { valor: hay(suyo) ? formato(suyo) : '—', nombre: quien, clase: 'serie-1' },
+    { valor: hay(mercado) ? formato(mercado) : '—', nombre: 'el mercado', clase: 'serie-marca' },
+  ], pista);
+  if (alPulsar) hacerPulsable(fila, alPulsar);
+  return fila;
+}
+
+function carrilFrente(suyo, mercado, tope) {
+  const x = (v) => `${Math.min(100, 100 * v / (tope || 1)).toFixed(1)}%`;
+  const carril = crear('div', 'barra');
+  if (suyo) {
+    const relleno = crear('div', 'barra-relleno');
+    relleno.style.width = x(suyo);
+    carril.appendChild(relleno);
+  }
+  if (mercado !== null && mercado !== undefined) {
+    const marca = crear('span', 'barra-marca');
+    marca.style.left = x(mercado);
+    carril.appendChild(marca);
+  }
+  return carril;
+}
+
+const leyendaFrente = (quien) => leyenda([{ nombre: quien, clase: 'serie-1' },
+  { nombre: 'el mercado', clase: 'serie-marca', forma: 'marca' }]);
 
 // Un todo partido en sus partes, con 2 px de fondo entre segmento y segmento en lugar de
 // un borde. Debajo, la leyenda con la cifra y el porcentaje: el aqua sobre blanco no llega

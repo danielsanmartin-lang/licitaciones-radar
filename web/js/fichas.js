@@ -483,10 +483,13 @@ async function cargarFicha() {
   if (!f) return;
   const pasada = ++pasadaFicha;
   const id = `ficha-${f.tipo}`;
+  // La otra ficha se vacía: sus tarjetas llevan los mismos id, y al pulsar una frase de
+  // esta se iba a la de aquella, que está escondida. Al volver a ella se pinta de nuevo.
+  $(f.tipo === 'organismo' ? 'ficha-competidor' : 'ficha-organismo').textContent = '';
   $(`${f.tipo}-ambito`).value = f.ambito;
   $(`${f.tipo}-favorito`).hidden = true;
   $('competidor-partner').hidden = true;
-  $('vista-titulo').textContent = f.nombre;
+  $('vista-titulo').textContent = f.tipo === 'competidor' ? nombreEmpresa(f.nombre) : f.nombre;
   $('vista-sub').textContent = '';
   const carga = empezarCarga(id, esMercado(f.ambito)
     ? 'Calculando… con una temática, la primera vez tarda unos segundos' : 'Calculando…');
@@ -513,166 +516,8 @@ async function cargarFicha() {
   }
   if (f.tipo === 'organismo') pintarFichaOrganismo(cont, d, f.ambito);
   else pintarFichaCompetidor(cont, d, f.ambito);
-}
-
-function filaCifras(cifras) {
-  const fila = crear('div', 'cifras-clave');
-  for (const [etiqueta, valor, pie] of cifras.filter(Boolean)) {
-    const c = crear('div', 'cifra-clave fija');
-    c.appendChild(ayudaSiBaja(crear('span', 't', etiqueta), etiqueta));
-    c.appendChild(crear('span', 'n', valor));
-    if (pie) c.appendChild(crear('span', 's', pie));
-    fila.appendChild(c);
-  }
-  return fila;
-}
-
-// Una mediana de dos casos no es una mediana: por debajo de tres no se enseña.
-const MINIMO_MEDIANA_FICHA = 3;
-
-
-// Los contratos que vencen: con el incumbente enlazado, que es la llamada que se hace.
-// `conOrgano` en la del competidor: allí cada contrato es de un organismo distinto.
-function bloqueVencen(d, ambito, pregunta, conOrgano = false) {
-  const el = bloqueAnalitica('Qué vence', pregunta);
-  if (!d.vencen.length) {
-    nota(el, `Nada con fecha de fin en los próximos ${d.meses_vencen} meses.`);
-    return el;
-  }
-  titular(el, d.vencen.length.toLocaleString('es-ES'), `en ${d.meses_vencen} meses`);
-  const lista = crear('div', 'lista-ficha');
-  for (const v of d.vencen.slice(0, 20)) {
-    const fila = crear('div', 'fila-ficha');
-    fila.appendChild(enlaceTexto(v.objeto || '(sin objeto)', v.id));
-    fila.appendChild(crear('span', 'cifra', `vence ${fmtFecha(v.fecha_fin)}`));
-    const origen = pildoraOrigenFin(v);
-    if (origen) fila.appendChild(origen);
-    const det = crear('span', 'detalle');
-    det.appendChild(document.createTextNode(`${fmtImporte(v.importe)} · `));
-    det.appendChild(enlacesEmpresas(v.adjudicatario, ambito));
-    if (conOrgano && v.organo) {
-      det.appendChild(document.createTextNode(' · '));
-      det.appendChild(enlaceFicha(v.organo, 'organismo', v.organo, ambito));
-    }
-    fila.appendChild(det);
-    lista.appendChild(fila);
-  }
-  el.appendChild(lista);
-  if (d.vencen.length > 20) nota(el, `Y ${d.vencen.length - 20} más.`);
-  return el;
-}
-
-// El objeto de un contrato, que abre la ficha de la licitación.
-function enlaceTexto(texto, id) {
-  const b = crear('button', 'enlace-ficha objeto', texto);
-  b.addEventListener('click', () => abrirPanel(id));
-  return b;
-}
-
-function bloqueTarjetas(titulo, pregunta, items, vacio, resto = 0) {
-  const el = bloqueAnalitica(titulo, pregunta);
-  if (!items.length) {
-    nota(el, vacio);
-    return el;
-  }
-  const lista = crear('div', 'lista');
-  for (const it of items) lista.appendChild(tarjeta(it));
-  el.appendChild(lista);
-  if (resto > 0) nota(el, `Y ${resto.toLocaleString('es-ES')} más, los más antiguos.`);
-  return el;
-}
-
-// --- Bloques de «quién repite» y de precio, compartidos por las dos fichas ----------
-//
-// Las renovaciones las empareja el servidor (`_sucesiones`): mismo órgano, objeto
-// parecido y publicada al menos tres meses después. Aquí solo se cuentan y se enlazan.
-
-// Las empresas de un lado de la pareja, cada una enlazada a su ficha.
-function empresasEnlazadas(lado, ambito) {
-  const frag = document.createDocumentFragment();
-  lado.empresas.forEach((e, i) => {
-    if (i) frag.appendChild(document.createTextNode(' / '));
-    frag.appendChild(enlaceFicha(e.nombre, 'competidor', e.nombre, ambito));
-  });
-  if (!lado.empresas.length) frag.appendChild(document.createTextNode('sin adjudicar todavía'));
-  return frag;
-}
-
-// Una renovación: el contrato nuevo (que abre su ficha), su fecha y quién lo tenía antes y
-// quién ahora. `conOrgano` en la del competidor, donde cada una es de un órgano distinto.
-function filaSucesion(p, ambito, conOrgano) {
-  const fila = crear('div', 'fila-ficha');
-  fila.appendChild(enlaceTexto(p.siguiente.objeto || '(sin objeto)', p.siguiente.id));
-  fila.appendChild(crear('span', 'cifra', fmtFecha(p.siguiente.fecha)));
-  const det = crear('span', 'detalle');
-  if (conOrgano) {
-    det.appendChild(enlaceFicha(p.organo, 'organismo', p.organo, ambito));
-    det.appendChild(document.createTextNode(' · '));
-  }
-  det.appendChild(document.createTextNode('antes: '));
-  det.appendChild(empresasEnlazadas(p.previo, ambito));
-  det.appendChild(document.createTextNode(' → ahora: '));
-  det.appendChild(empresasEnlazadas(p.siguiente, ambito));
-  fila.appendChild(det);
-  return fila;
-}
-
-function listaSucesiones(el, titulo, pares, ambito, conOrgano, tope = 10) {
-  if (!pares.length) return;
-  el.appendChild(crear('h4', '', titulo));
-  const lista = crear('div', 'lista-ficha');
-  for (const p of pares.slice(0, tope)) lista.appendChild(filaSucesion(p, ambito, conOrgano));
-  el.appendChild(lista);
-  if (pares.length > tope) nota(el, `Y ${pares.length - tope} más.`);
-}
-
-function metodoSucesiones(el) {
-  const m = metodo(el);
-  nota(m, 'La fuente no dice qué contrato renueva a cuál, así que se deduce: el mismo ' +
-          'órgano, publicado al menos tres meses después y con un objeto parecido (palabras ' +
-          'en común). De los candidatos se toma el más parecido, y cada contrato se empareja ' +
-          'una sola vez. Es una aproximación: dos contratos parecidos del mismo órgano no ' +
-          'siempre son el mismo servicio.');
-  return m;
-}
-
-function bloqueRetencion(d, ambito) {
-  const el = bloqueAnalitica('Clientes que retiene y que pierde',
-    '¿Cuando le toca renovar, se queda el contrato?');
-  const r = d.retencion;
-  if (!r.resueltos && !r.ganados_a_otros.length && !r.en_marcha.length) {
-    nota(el, 'Ninguno de sus contratos tiene todavía una renovación identificada en este ámbito.');
-    metodoSucesiones(el);
-    return el;
-  }
-  if (r.resueltos) {
-    titular(el, `${fmtEntero(r.retenidos)} de ${fmtEntero(r.resueltos)}`,
-      r.resueltos === 1 ? 'renovación que se quedó' : 'renovaciones que se quedó');
-  }
-  listaSucesiones(el, 'Los que perdió', r.perdidos, ambito, true);
-  listaSucesiones(el, 'Los que ganó a otro', r.ganados_a_otros, ambito, true);
-  listaSucesiones(el, 'Renovación en marcha', r.en_marcha, ambito, true);
-  metodoSucesiones(el);
-  return el;
-}
-
-// Una tabla de tres columnas con cabecera: lo de la empresa al lado de lo del mercado.
-function tablaComparada(el, cabecera, filas) {
-  const tabla = crear('table', 'tabla-escueta tabla-comparada');
-  const thead = crear('thead');
-  const tr = crear('tr');
-  cabecera.forEach((t, i) => tr.appendChild(crear('th', i ? 'num' : '', t)));
-  thead.appendChild(tr);
-  tabla.appendChild(thead);
-  const cuerpo = crear('tbody');
-  for (const fila of filas) {
-    const f = crear('tr');
-    fila.forEach((t, i) => f.appendChild(i ? crear('td', 'num', t) : ayudaSiBaja(crear('td', '', t), t)));
-    cuerpo.appendChild(f);
-  }
-  tabla.appendChild(cuerpo);
-  el.appendChild(tabla);
-  return tabla;
+  // Ya, sin esperar a su observador: al volver, el scroll se devuelve nada más pintar.
+  for (const m of cont.querySelectorAll('.mosaico')) colocarMosaico(m);
 }
 
 // «Encaja el lote 3 · Concienciación · 85.000 € (de 2,1 M€ en total)». Con varios,
@@ -734,364 +579,406 @@ function lineasBajas(b) {
   return lineas;
 }
 
-// Histórico de bajas por tipo de servicio (ver `radar/bajas.py`): lo que rebaja este
-// organismo en cada temática, con el mercado de esa temática al lado.
-function bloqueBajas(d) {
-  const el = bloqueAnalitica('Bajas por tipo de servicio',
-    '¿Cuánto por debajo del presupuesto adjudica, en lo tuyo y frente al resto?');
-  conAyuda(el.querySelector('h3'), AYUDA_BAJA);
-  const b = d.bajas;
-  if (!b) {
-    nota(el, 'Ningún expediente de IT adjudicado con los dos importes publicados.');
-    return el;
-  }
-  const pct = (v) => (v === null || v === undefined ? '—' : `${fmtDecimal(v)} %`);
-  const filas = [b.total, ...b.por_categoria].map((f) =>
-    [f.nombre, pct(f.mediana), fmtEntero(f.comparables), pct(f.mercado)]);
-  tablaComparada(el, ['', 'Este organismo', 'Contratos', 'Mercado'], filas);
-  const m = metodo(el);
-  nota(m, 'Baja = cuánto por debajo del presupuesto (sin IVA) se adjudicó, en mediana. ' +
-          `Hacen falta al menos ${b.minimo} contratos; con menos sale «—». Un expediente ` +
-          'cuenta en cada tipo de servicio que tenga. Fuera los adjudicados por lo mismo ' +
-          'que se licitó, los sobrecostes, las bajas de más del 50 % (precios unitarios) ' +
-          'y los anuncios de PLACSP con varios lotes, que comparan el primer lote con el ' +
-          'total. Siempre sobre toda la IT, sea cual sea el ámbito de la ficha.');
-  return el;
-}
+// --- Las piezas de una ficha -------------------------------------------------------
+//
+// Con el mismo aspecto que la portada de la Analítica: qué hay que saber en tres frases,
+// cuatro cifras con el mercado al lado y, debajo, las tarjetas. Las listas van en filas de
+// fecha, objeto e importe, y plegadas: enteras eran seis mil píxeles por ficha.
 
-function bloquePrecio(d) {
-  const el = bloqueAnalitica('Precio y tamaño frente al mercado',
-    '¿Compite en precio? ¿En qué tamaño de contrato juega?');
-  const ella = d.precio.empresa;
-  const mercado = d.precio.mercado;
-  const mediana = (x, campo, n, formato) =>
-    (x[n] >= MINIMO_MEDIANA_FICHA && x[campo] !== null) ? formato(x[campo]) : '—';
-  tablaComparada(el, ['', 'Ella', 'Mercado'], [
-    ['Importe mediano',
-     mediana(ella, 'importe_mediano', 'importes', fmtImporteCorto),
-     mediana(mercado, 'importe_mediano', 'importes', fmtImporteCorto)],
-    ['Baja mediana',
-     mediana(ella, 'baja_mediana', 'baja_comparables', (v) => `${fmtDecimal(v)} %`),
-     mediana(mercado, 'baja_mediana', 'baja_comparables', (v) => `${fmtDecimal(v)} %`)],
-  ]);
-  const procs = new Map(mercado.procedimientos.map((x) => [x.procedimiento, [null, x.pct]]));
-  for (const x of ella.procedimientos) {
-    procs.set(x.procedimiento, [x.pct, (procs.get(x.procedimiento) || [])[1] ?? null]);
-  }
-  const filas = [...procs.entries()]
-    .sort((a, b) => (b[1][0] ?? -1) - (a[1][0] ?? -1) || (b[1][1] ?? -1) - (a[1][1] ?? -1))
-    .map(([nombre, [suyo, total]]) =>
-      [nombre, suyo === null ? '—' : `${suyo} %`, total === null ? '—' : `${total} %`]);
-  if (filas.length) {
-    el.appendChild(crear('h4', '', 'Por qué procedimiento gana'));
-    tablaComparada(el, ['', 'Ella', 'Mercado'], filas);
-  }
-  const m = metodo(el);
-  nota(m, `El mercado es lo adjudicado en el mismo ámbito (${fmtEntero(mercado.expedientes)} ` +
-          `expedientes). Las medianas necesitan al menos ${MINIMO_MEDIANA_FICHA} casos; con ` +
-          `menos sale «—». Una baja más alta que la del mercado es que entra más barato.`);
-  return el;
-}
+// Una mediana de dos casos no es una mediana: por debajo de tres no se enseña.
+const MINIMO_MEDIANA_FICHA = 3;
+const FILAS_A_LA_VISTA = 6;
 
-function bloqueRivales(d, ambito) {
-  const el = bloqueAnalitica('Rivales y socios',
-    '¿Quién más gana en sus clientes, y con quién va en UTE?');
-  const { rivales, socios } = d.rivales;
-  if (!rivales.length) {
-    nota(el, 'Nadie más gana en sus organismos dentro de este ámbito.');
-  } else {
-    const tope = Math.max(1, ...rivales.map((x) => x.organismos));
-    for (const x of rivales) {
-      el.appendChild(filaBarra(x.empresa, 100 * x.organismos / tope,
-        `${fmtEntero(x.organismos)} en común · ${fmtEntero(x.expedientes)} contratos`,
-        { apilada: true, alPulsar: () => abrirFicha('competidor', x.empresa, ambito) }));
+// Las cuatro cifras. Cada una: { etiqueta, valor, pie, frente? }, y con `frente`
+// ({ suyo, mercado }) una barra con la raya del mercado.
+function cifrasFicha(cifras) {
+  const fila = crear('div', 'cifras-clave');
+  for (const c of cifras.filter(Boolean).slice(0, 4)) {
+    const el = crear('div', 'cifra-clave fija');
+    el.appendChild(ayudaSiBaja(crear('span', 't', c.etiqueta), c.etiqueta));
+    el.appendChild(crear('span', 'n', c.valor));
+    if (c.pie) el.appendChild(crear('span', 's', c.pie));
+    if (c.frente) {
+      const { suyo, mercado } = c.frente;
+      el.appendChild(carrilFrente(suyo, mercado, 1.25 * Math.max(suyo, mercado)));
     }
+    fila.appendChild(el);
   }
-  if (socios.length) {
-    el.appendChild(crear('h4', '', 'UTE en las que aparece'));
-    const lista = crear('div', 'lista-ficha');
-    for (const x of socios) {
-      const fila = crear('div', 'fila-ficha');
-      fila.appendChild(enlaceFicha(x.empresa, 'competidor', x.empresa, ambito));
-      fila.appendChild(crear('span', 'cifra', `${fmtEntero(x.expedientes)} contratos`));
-      lista.appendChild(fila);
-    }
-    el.appendChild(lista);
-  }
-  const m = metodo(el);
-  nota(m, '«En común» son los organismos donde las dos han ganado algo en este ámbito. Las ' +
-          'UTE son las adjudicatarias cuyo nombre la incluye y dice UTE o unión temporal.');
-  return el;
+  return fila;
 }
 
-function bloqueDondeTeGano(d, ambito) {
-  const el = bloqueAnalitica('Dónde te ha ganado',
-    '¿Qué te ha quitado de lo que presentaste?');
-  const t = d.donde_te_gano;
-  if (!t.presentadas_adjudicadas && !t.incumbente_atado.length) {
-    nota(el, 'Nada de lo que has marcado como «Presentada» está adjudicado todavía, y no has ' +
-             'descartado nada por «incumbente atado» en sus organismos.');
-    return el;
-  }
-  if (t.presentadas_adjudicadas) {
-    titular(el, `${fmtEntero(t.ganadas_por_ella)} de ${fmtEntero(t.presentadas_adjudicadas)}`,
-      'de lo que presentaste y ya está adjudicado');
-  }
-  const fila = (x) => {
-    const f = crear('div', 'fila-ficha');
-    f.appendChild(enlaceTexto(x.objeto || '(sin objeto)', x.id));
-    f.appendChild(crear('span', 'cifra', fmtFecha(x.fecha)));
-    const det = crear('span', 'detalle');
-    det.appendChild(enlaceFicha(x.organo || '(sin órgano)', 'organismo', x.organo, ambito));
-    f.appendChild(det);
-    return f;
+// Enseña las primeras filas y un botón con cuántas hay. Al imprimir salen todas (ver
+// `.plegada` en la hoja de impresión): en el papel no hay botón que pulsar.
+function plegable(el, filas, { tope = FILAS_A_LA_VISTA, clase = 'contratos', que = '' } = {}) {
+  // «larga»: en el PDF puede partirse entre dos hojas (ver la hoja de impresión).
+  const lista = crear('div', filas.length > 10 ? 'plegada larga' : 'plegada');
+  if (clase) lista.classList.add(clase);
+  filas.forEach((f, i) => { f.hidden = i >= tope; lista.appendChild(f); });
+  el.appendChild(lista);
+  if (filas.length <= tope) return lista;
+  const b = crear('button', 'boton-sec');
+  let abierta = false;
+  const pintar = () => {
+    b.textContent = abierta ? 'Ver menos' : `Ver ${que || 'los'} ${fmtEntero(filas.length)}`;
+    b.setAttribute('aria-expanded', abierta ? 'true' : 'false');
   };
-  for (const [titulo, items] of [['Se las llevó ella', t.le_gano],
-    ['Descartaste por «incumbente atado» donde ya tenía contrato', t.incumbente_atado]]) {
-    if (!items.length) continue;
-    el.appendChild(crear('h4', '', titulo));
-    const lista = crear('div', 'lista-ficha');
-    items.slice(0, 10).forEach((x) => lista.appendChild(fila(x)));
-    el.appendChild(lista);
+  b.type = 'button';
+  b.addEventListener('click', () => {
+    abierta = !abierta;
+    filas.forEach((f, i) => { f.hidden = !abierta && i >= tope; });
+    pintar();
+  });
+  pintar();
+  el.appendChild(b);
+  return lista;
+}
+
+// El objeto sin el prefijo de TED («España – Servicios de formación – …»), que se comía la
+// primera línea de cada fila. El entero sigue en la ficha de la licitación.
+function objetoLegible(texto) {
+  const limpio = (texto || '').replace(/\s+/g, ' ').trim();
+  const sin = limpio.match(/^España\s+–\s+[^–]{3,140}?\s+–\s+(.{12,})$/);
+  const objeto = (sin ? sin[1] : limpio).replace(/\.(\s\.)+/g, '.').replace(/[\s.;,]+$/, '');
+  return (/[a-záéíóúñü]/.test(objeto) ? conMenudas(objeto) : objeto) || '(sin objeto)';
+}
+
+// El objeto de un contrato, que abre la ficha de la licitación.
+function enlaceObjeto(texto, id) {
+  const b = crear('button', 'enlace-ficha objeto', objetoLegible(texto));
+  b.title = texto || '';
+  b.addEventListener('click', () => abrirPanel(id));
+  return b;
+}
+
+// Una empresa por su nombre legible, enlazada con el entero.
+function enlaceEmpresa(nombre, ambito) {
+  return enlaceFicha(nombreEmpresa(nombre), 'competidor', nombre, ambito);
+}
+
+// Las adjudicatarias de un contrato: dos como mucho y cuántas más. Un acuerdo marco puede
+// tener veinticinco, y escritas todas ocupaban media pantalla.
+function empresasBreves(texto, ambito) {
+  const frag = document.createDocumentFragment();
+  const todas = empresasEn(texto);
+  todas.slice(0, 2).forEach((e, i) => {
+    if (i) frag.append(', ');
+    frag.appendChild(enlaceEmpresa(e, ambito));
+  });
+  if (todas.length > 2) {
+    const mas = crear('span', '', ` y ${todas.length - 2} más`);
+    mas.title = todas.slice(2).map(nombreEmpresa).join(', ');
+    frag.appendChild(mas);
   }
-  const m = metodo(el);
-  nota(m, 'Sale de tu triaje, en cualquier ámbito. Lo de «incumbente atado» es aproximado: ' +
-          'que tuviera un contrato anterior en ese organismo no prueba que fuera el de ese pliego.');
+  return frag;
+}
+
+// Una fila de lista: el día en grande a la izquierda, el objeto con su detalle, y la cifra.
+// `fecha` es ISO, o [arriba, abajo] ya escrito; `partes`, trozos que se separan con « · ».
+function filaContrato({ id, objeto, fecha, partes = [], cifra = '', tituloCifra = '',
+                        pildora: pil = null, cerca = false }) {
+  const fila = crear('div', 'contrato');
+  const cuando = crear('div', cerca ? 'contrato-fecha cerca' : 'contrato-fecha');
+  let [arriba, abajo] = Array.isArray(fecha) ? fecha : ['—', ''];
+  if (typeof fecha === 'string' && fecha) {
+    arriba = `${Number(fecha.slice(8, 10))} ${MESES_CORTOS[Number(fecha.slice(5, 7)) - 1]}`;
+    abajo = fecha.slice(0, 4);
+  }
+  cuando.appendChild(crear('strong', '', arriba));
+  cuando.appendChild(crear('span', '', abajo));
+  fila.appendChild(cuando);
+  const cuerpo = crear('div', 'contrato-cuerpo');
+  cuerpo.appendChild(enlaceObjeto(objeto, id));
+  const det = crear('div', 'detalle');
+  partes.filter(Boolean).forEach((p, i) => {
+    if (i) det.append(' · ');
+    det.append(p);
+  });
+  if (pil) det.append(partes.length ? ' ' : '', pil);
+  if (det.childNodes.length) cuerpo.appendChild(det);
+  fila.appendChild(cuerpo);
+  const c = crear('span', 'cifra', cifra);
+  if (tituloCifra) c.title = tituloCifra;
+  fila.appendChild(c);
+  return fila;
+}
+
+// Un ranking de nombres largos: [{ nombre, titulo?, parte, detalle, valor, alPulsar }].
+function ranking(el, items, que) {
+  const tope = Math.max(1, ...items.map((x) => x.parte));
+  return plegable(el, items.map((x) => filaBarra(x.nombre, 100 * x.parte / tope, x.valor,
+    { apilada: true, detalle: x.detalle, titulo: x.titulo || x.nombre, filas: x.filas,
+      alPulsar: x.alPulsar })), { clase: '', que });
+}
+
+// Con su punto, si no lo trae ya: «…, S.A.» y «Suministro de…» acababan en dos.
+const fraseFinal = (texto) => (/[.…]$/.test(texto) ? texto : `${texto}.`);
+const plural = (n, uno, varios) => `${fmtEntero(n)} ${n === 1 ? uno : varios}`;
+
+// Las frases de arriba, como `FRASES` en la Analítica: el servidor dice cuáles y con qué
+// cifras (`_titulares_competidor`, `_titulares_organismo`).
+const FRASES_FICHA = {
+  vencen: (t) => [t.contratos === 1 ? 'Un contrato vence pronto'
+    : `${fmtEntero(t.contratos)} contratos vencen en ${t.meses} meses`,
+    `${t.contratos === 1 ? 'Acaba' : 'El primero acaba'} el ${fmtFecha(t.fecha)}: ` +
+    fraseFinal(fichaActual.tipo === 'competidor' ? t.organo
+      : empresasEn(t.adjudicatario).slice(0, 2).map(nombreEmpresa).join(', ')), 'vencen'],
+  baja_mercado: (t) => [t.suya < t.mercado
+    ? (fichaActual.tipo === 'competidor' ? 'Gana sin apenas competir en precio' : 'Adjudica con poca baja')
+    : (fichaActual.tipo === 'competidor' ? 'Gana bajando más que el resto' : 'Aprieta en precio más que el resto'),
+    `Baja mediana del ${porcentaje(t.suya)}; en el mercado, del ${porcentaje(t.mercado)}.`,
+    fichaActual.tipo === 'competidor' ? 'procedimiento' : 'bajas'],
+  retiene: (t) => [`Se quedó ${fmtEntero(t.retenidos)} de sus ${fmtEntero(t.de)} renovaciones`,
+    t.retenidos === t.de ? 'Todavía nadie le ha quitado un contrato al renovarse.'
+      : `Al renovarse, perdió ${fmtEntero(t.de - t.retenidos)}: ahí se le puede ganar.`, 'renueva'],
+  cliente: (t) => [`Un solo cliente es el ${t.pct} % de lo que gana`,
+    `${t.organo}: ${fmtImporteCorto(t.importe)}.`, 'clientes'],
+  tamano: (t) => [t.suyo > t.mercado ? 'Va a contratos grandes' : 'Va a contratos pequeños',
+    `Su contrato mediano es de ${fmtImporteCorto(t.suyo)}; el del mercado, de ` +
+    `${fmtImporteCorto(t.mercado)}.`, 'anios'],
+  abiertos: (t) => [t.expedientes === 1 ? 'Tiene una licitación abierta'
+    : `Tiene ${fmtEntero(t.expedientes)} licitaciones abiertas`,
+    t.cierra ? `${t.expedientes === 1 ? 'Cierra' : 'La primera cierra'} el ${fmtFecha(t.cierra)}.`
+      : 'Sin fecha de cierre publicada.', 'abiertos'],
+  proximo: (t) => [t.ya ? 'Una licitación está al caer' : `Lo próximo, hacia ${t.cuando}`,
+    fraseFinal(recortar(objetoLegible(t.objeto), 90)) + (t.ya ? ` Se esperaba en ${t.cuando}.` : ''), 'proximo'],
+  oferta_unica: (t) => [`En ${fmtEntero(t.expedientes)} de ${fmtEntero(t.de)} se presentó una sola empresa`,
+    'Presentarse ya es media competencia.', 'decide'],
+  proveedor: (t) => (2 * t.repite >= t.de
+    ? [`Repite proveedor en ${fmtEntero(t.repite)} de ${fmtEntero(t.de)} renovaciones`,
+       'Al que ya está dentro le suele renovar.', 'renueva']
+    : [`Cambia de proveedor en ${fmtEntero(t.de - t.repite)} de ${fmtEntero(t.de)} renovaciones`,
+       'Tener ya el contrato no asegura el siguiente.', 'renueva']),
+  dominante: (t) => ['Una empresa gana buena parte',
+    `${nombreEmpresa(t.empresa)}: ${fmtEntero(t.contratos)} de ${fmtEntero(t.de)} adjudicados.`, 'gana'],
+};
+
+// --- Tarjetas compartidas por las dos fichas ---------------------------------------
+
+// Los contratos que vencen: con el incumbente enlazado, que es la llamada que se hace.
+// `suya` en la de competidor: allí el incumbente ya se sabe y lo que cambia es el órgano.
+function bloqueVencen(d, ambito, pregunta, suya = false) {
+  if (!d.vencen.length) return null;
+  const el = bloqueAnalitica('Lo que vence', pregunta, 'ficha-vencen',
+    { alcance: `${d.meses_vencen} meses` });
+  plegable(el, d.vencen.map((v) => {
+    const otras = empresasEn(v.adjudicatario).length - 1;
+    return filaContrato({
+      id: v.id, objeto: v.objeto, fecha: v.fecha_fin, cerca: v.dias_para_vencer <= 180,
+      partes: suya
+        ? [v.organo && enlaceFicha(v.organo, 'organismo', v.organo, ambito),
+           otras > 0 && `con ${plural(otras, 'empresa más', 'empresas más')}`]
+        : [empresasBreves(v.adjudicatario, ambito)],
+      cifra: fmtImporteCorto(v.importe), tituloCifra: fmtImporte(v.importe),
+      pildora: pildoraOrigenFin(v),
+    });
+  }));
   return el;
 }
 
-function bloqueProveedor(d, ambito) {
-  const el = bloqueAnalitica('¿Cambia de proveedor?',
-    '¿Cuando renueva un contrato, repite con la misma empresa?');
-  const p = d.proveedor;
-  if (!p.resueltos && !p.en_marcha.length) {
-    nota(el, 'Todavía no hay ninguna renovación identificada de sus contratos en este ámbito.');
-    metodoSucesiones(el);
-    return el;
+// Las renovaciones las empareja el servidor (`_sucesiones`): mismo órgano, objeto parecido
+// y publicada al menos tres meses después. Aquí solo se cuentan y se enlazan.
+function empresasDe(lado, ambito) {
+  const frag = document.createDocumentFragment();
+  lado.empresas.slice(0, 2).forEach((e, i) => {
+    if (i) frag.append(', ');
+    frag.appendChild(enlaceEmpresa(e.nombre, ambito));
+  });
+  if (lado.empresas.length > 2) frag.append(` y ${lado.empresas.length - 2} más`);
+  return frag;
+}
+
+// Una renovación: el contrato nuevo, quién lo tenía y quién lo tiene. Si sigue la misma
+// empresa se escribe una vez: «Sothis → Sothis» no dice nada. En la ficha de la empresa
+// (`lado`), solo la otra: quién se lo quitó o a quién se lo ganó.
+function filaRenovacion(p, estado, ambito, conOrgano, lado = 'los dos') {
+  let quien = crear('span', '');
+  if (lado === 'ninguno') {
+    quien = null;
+  } else if (lado === 'previo') {
+    quien.append('lo tenía ', empresasDe(p.previo, ambito));
+  } else if (lado === 'siguiente') {
+    quien.append('ahora ', empresasDe(p.siguiente, ambito));
+  } else if (p.repite) {
+    quien.append('sigue ', empresasDe(p.siguiente, ambito));
+  } else {
+    quien.append(p.siguiente.empresas.length ? 'de ' : 'lo tiene ', empresasDe(p.previo, ambito));
+    if (p.siguiente.empresas.length) quien.append(' a ', empresasDe(p.siguiente, ambito));
   }
-  if (p.resueltos) {
-    titular(el, `${fmtEntero(p.repite)} de ${fmtEntero(p.resueltos)}`,
-      p.resueltos === 1 ? 'renovación con la misma empresa' : 'renovaciones con la misma empresa');
+  return filaContrato({
+    id: p.siguiente.id, objeto: p.siguiente.objeto, fecha: p.siguiente.fecha,
+    partes: [conOrgano && enlaceFicha(p.organo, 'organismo', p.organo, ambito), quien],
+    pildora: pildora(estado[0], { clase: `renueva ${estado[1]}` }),
+  });
+}
+
+function metodoSucesiones(el) {
+  const m = metodo(el);
+  nota(m,
+    'La fuente no dice qué contrato renueva a cuál, así que se deduce: el mismo órgano, ' +
+    'publicado al menos tres meses después y con un objeto parecido (palabras en común). De ' +
+    'los candidatos se toma el más parecido, y cada contrato se empareja una sola vez. Es una ' +
+    'aproximación: dos contratos parecidos del mismo órgano no siempre son el mismo servicio.');
+  return m;
+}
+
+// `grupos` es [[parejas, [texto de la píldora, clase], lado], …].
+function listaRenovaciones(el, grupos, ambito, conOrgano) {
+  const filas = grupos.flatMap(([pares, ...resto]) => pares.map((p) => [p, ...resto]))
+    .sort((a, b) => (b[0].siguiente.fecha || '').localeCompare(a[0].siguiente.fecha || ''));
+  if (filas.length) {
+    plegable(el, filas.map(([p, estado, lado]) => filaRenovacion(p, estado, ambito, conOrgano, lado)),
+             { tope: 5, que: 'las' });
   }
-  listaSucesiones(el, 'Sus renovaciones', p.parejas, ambito, false);
-  listaSucesiones(el, 'Renovación en marcha', p.en_marcha, ambito, false);
+}
+
+// --- La ficha de competidor ---------------------------------------------------------
+
+function bloqueRetencion(d, ambito) {
+  const r = d.retencion;
+  if (!r.resueltos && !r.ganados_a_otros.length && !r.en_marcha.length) return null;
+  const el = bloqueAnalitica('Cuando toca renovar', '¿Se queda el contrato o se lo quitan?',
+    'ficha-renueva');
+  if (r.resueltos) {
+    titular(el, `${fmtEntero(r.retenidos)} de ${fmtEntero(r.resueltos)}`,
+      r.resueltos === 1 ? 'renovación que se quedó' : 'renovaciones que se quedó');
+    if (r.retenidos && r.perdidos.length) {
+      el.appendChild(barraApilada([
+        { nombre: 'Se lo quedó', valor: r.retenidos, clase: 'serie-1' },
+        { nombre: 'Lo perdió', valor: r.perdidos.length, clase: 'serie-gris' }]));
+    }
+  }
+  listaRenovaciones(el, [[r.conservados, ['se lo quedó', 'sigue'], 'ninguno'],
+    [r.perdidos, ['lo perdió', 'cambia'], 'siguiente'],
+    [r.ganados_a_otros, ['ganado a otro', 'gana'], 'previo'],
+    [r.en_marcha, ['sin adjudicar todavía', 'espera'], 'ninguno']], ambito, true);
   metodoSucesiones(el);
   return el;
 }
 
-function bloqueComoCompra(d, ambito) {
-  const el = bloqueAnalitica('Cómo compra',
-    '¿Por qué procedimiento, cuánto duran sus contratos y cuánto tarda en decidir?');
-  const c = d.como_compra;
-  const filas = [];
-  if (c.duraciones >= MINIMO_MEDIANA_FICHA) {
-    filas.push(['Duración de sus contratos', `${fmtEntero(c.duracion_mediana)} meses`]);
+function bloqueProcedimientos(d) {
+  const { empresa, mercado } = d.precio;
+  const procs = new Map(mercado.procedimientos.map((x) => [x.procedimiento, { mercado: x.pct }]));
+  for (const x of empresa.procedimientos) {
+    procs.set(x.procedimiento, { ...procs.get(x.procedimiento), suyo: x.pct, n: x.expedientes });
   }
-  if (c.recorridos >= MINIMO_MEDIANA_FICHA) {
-    filas.push(['De la publicación a la adjudicación', `${fmtEntero(c.dias_adjudicar)} días`]);
+  const filas = [...procs.entries()].sort((a, b) => (b[1].suyo ?? -1) - (a[1].suyo ?? -1)
+    || (b[1].mercado ?? -1) - (a[1].mercado ?? -1));
+  if (!filas.length) return null;
+  const el = bloqueAnalitica('Por qué puerta entra',
+    'Procedimiento de lo que gana, frente a lo que se adjudica en el mercado', 'ficha-procedimiento');
+  el.appendChild(leyendaFrente('ella'));
+  const tope = Math.max(1, ...filas.flatMap(([, x]) => [x.suyo ?? 0, x.mercado ?? 0]));
+  for (const [nombre, x] of filas) {
+    el.appendChild(filaFrente({ nombre, suyo: x.suyo ?? null, mercado: x.mercado ?? null, tope,
+      detalle: x.n ? plural(x.n, 'contrato', 'contratos') : '',
+      formato: (v) => `${v} %`, quien: 'de lo que gana' }));
   }
-  if (c.lotes_sabidos) {
-    filas.push(['Divide en lotes', `${fmtEntero(c.con_lotes)} de ${fmtEntero(c.lotes_sabidos)}`]);
-  }
-  if (filas.length) tablaEscueta(el, filas);
-  if (c.procedimientos.length) {
-    el.appendChild(crear('h4', '', 'Procedimiento'));
-    const tope = Math.max(1, ...c.procedimientos.map((x) => x.expedientes));
-    for (const x of c.procedimientos) {
-      el.appendChild(filaBarra(x.procedimiento, 100 * x.expedientes / tope,
-        `${fmtEntero(x.expedientes)} · ${x.pct} %`,
-        { apilada: true, pista: pistaVer(x.expedientes),
-          alPulsar: () => irADesglose({
-            origen: 'organismo', bloque: 'procedimiento', clave: x.procedimiento,
-            nombre: d.organo, titulo: 'Cómo compra', elemento: x.procedimiento }) }));
-    }
-  }
-  el.appendChild(crear('h4', '', 'Consultas previas abiertas'));
-  if (!c.consultas_abiertas.length) {
-    nota(el, 'Ninguna ahora mismo.');
-  } else {
-    const lista = crear('div', 'lista-ficha');
-    for (const x of c.consultas_abiertas) {
-      const f = crear('div', 'fila-ficha');
-      f.appendChild(enlaceTexto(x.objeto || '(sin objeto)', x.id));
-      f.appendChild(crear('span', 'cifra', fmtFecha(x.fecha)));
-      lista.appendChild(f);
-    }
-    el.appendChild(lista);
-    nota(el, 'Es el aviso más temprano de un pliego: el órgano preguntando al mercado antes de escribirlo.');
-  }
-  const m = metodo(el);
-  nota(m, `Las medianas necesitan al menos ${MINIMO_MEDIANA_FICHA} expedientes. Los días hasta ` +
-          'adjudicar se miden como en la Analítica, sobre el cambio de estado publicado. Los ' +
-          'lotes, sobre lo que viene de PLACSP o de Cataluña: TED no lo dice.');
+  nota(metodo(el), `El mercado es lo adjudicado en el mismo ámbito (${fmtEntero(mercado.expedientes)} ` +
+    `expedientes), también en el importe y la baja de arriba. Las medianas necesitan al menos ` +
+    `${MINIMO_MEDIANA_FICHA} casos. Una baja más alta que la del mercado es que entra más barato.`);
   return el;
 }
 
-function bloqueContactoOrganismo(d) {
-  const c = d.contacto || {};
-  const tiene = c.telefono || c.email || c.web || c.perfil_url || c.organo_padre || c.nivel_admin || c.dir3;
-  if (!tiene) return null;
-  const el = bloqueAnalitica('Contacto y entidad', 'Datos directos de contacto y ubicación administrativa.');
-  const lista = crear('div', 'contacto-organo');
-  const fila = (etiqueta, nodo) => {
-    const p = crear('div', 'contacto-fila');
-    p.appendChild(crear('span', 'contacto-etiqueta', etiqueta));
-    p.appendChild(nodo);
-    lista.appendChild(p);
-  };
-  if (c.nivel_admin) fila('Administración', crear('span', '', c.nivel_admin));
-  if (c.organo_padre) fila('Entidad matriz', crear('span', '', c.organo_padre));
-  if (c.dir3) fila('DIR3', crear('span', '', c.dir3));
-  if (c.telefono) {
-    const a = document.createElement('a');
-    a.href = `tel:${c.telefono.replace(/\s+/g, '')}`;
-    a.textContent = c.telefono;
-    fila('Teléfono', a);
+function bloqueRivales(d, ambito) {
+  const { rivales, socios } = d.rivales;
+  if (!rivales.length && !socios.length) return null;
+  const el = bloqueAnalitica('Rivales y socios',
+    'Quién más gana en sus clientes, y con quién va en UTE', 'ficha-rivales');
+  if (rivales.length) {
+    ranking(el, rivales.map((x) => ({
+      nombre: nombreEmpresa(x.empresa), titulo: x.empresa, parte: x.organismos,
+      detalle: plural(x.expedientes, 'contrato', 'contratos'),
+      valor: plural(x.organismos, 'cliente en común', 'clientes en común'),
+      alPulsar: () => abrirFicha('competidor', x.empresa, ambito) })));
   }
-  if (c.email) {
-    const a = document.createElement('a');
-    a.href = `mailto:${c.email}`;
-    a.textContent = c.email;
-    fila('Correo', a);
+  if (socios.length) {
+    el.appendChild(crear('h4', '', 'UTE en las que aparece'));
+    tablaEscueta(el, socios.map((x) => [nombreEmpresa(x.empresa),
+      plural(x.expedientes, 'contrato', 'contratos'), false,
+      () => abrirFicha('competidor', x.empresa, ambito)]));
   }
-  if (c.web) fila('Web', enlaceExterno(c.web, c.web));
-  if (c.perfil_url) fila('Perfil del contratante', enlaceExterno(c.perfil_url, 'Abrir perfil en PLACSP'));
-  el.appendChild(lista);
+  nota(metodo(el), '«En común» son los organismos donde las dos han ganado algo en este ámbito. ' +
+    'Las UTE son las adjudicatarias cuyo nombre la incluye y dice UTE o unión temporal.');
   return el;
 }
 
-function bloqueCriteriosCompetenciaOrganismo(d) {
-  const cr = d.criterios || {};
-  const cp = d.competencia || {};
-  if (!cr.sabidos && !cp.sabidos) return null;
-  const el = bloqueAnalitica('Criterios y competencia',
-    '¿Cuánto pesa el precio en sus pliegos y cuántas empresas suelen presentarse?');
-  const filas = [];
-  if (cr.sabidos) {
-    if (cr.peso_precio_mediano !== null && cr.peso_precio_mediano !== undefined) {
-      filas.push(['Peso mediano del precio',
-        `${fmtDecimal(cr.peso_precio_mediano)} % (técnico ${fmtDecimal(cr.peso_tecnico_mediano ?? (100 - cr.peso_precio_mediano))} %)`, true]);
-    }
-    if (cr.peso_subjetivo_mediano !== null && cr.peso_subjetivo_mediano > 0) {
-      filas.push(['Juicio de valor mediano', `${fmtDecimal(cr.peso_subjetivo_mediano)} %`, true]);
-    }
-    filas.push(['Pliegos a 100 % precio', `${fmtEntero(cr.solo_precio)} de ${fmtEntero(cr.sabidos)}`, true]);
+// Solo si hay algo que contar: a quien no marca lo que presenta le salía siempre vacía.
+function bloqueDondeTeGano(d, ambito) {
+  const t = d.donde_te_gano;
+  if (!t.presentadas_adjudicadas && !t.incumbente_atado.length) return null;
+  const el = bloqueAnalitica('Dónde te ha ganado', '¿Qué te ha quitado de lo que presentaste?',
+    'ficha-te-gano');
+  if (t.presentadas_adjudicadas) {
+    titular(el, `${fmtEntero(t.ganadas_por_ella)} de ${fmtEntero(t.presentadas_adjudicadas)}`,
+      'de lo que presentaste y ya está adjudicado');
   }
-  if (cp.sabidos) {
-    if (cp.mediana_ofertas !== null && cp.mediana_ofertas !== undefined) {
-      filas.push(['Mediana de ofertas', `${fmtDecimal(cp.mediana_ofertas)} ofertas (${fmtEntero(cp.sabidos)} adj.)`, true]);
-    }
-    filas.push(['Adjudicados con 1 sola oferta', `${fmtEntero(cp.oferta_unica)} de ${fmtEntero(cp.sabidos)}`, true]);
-    if (cp.comparables_precio > 0) {
-      const pctTec = Math.round(100 * cp.gana_tecnica / cp.comparables_precio);
-      filas.push(['Gana calidad técnica (no el más barato)',
-        `${pctTec} % (${fmtEntero(cp.gana_tecnica)} de ${fmtEntero(cp.comparables_precio)})`, true]);
-    }
+  for (const [titulo, items] of [['Se las llevó ella', t.le_gano],
+    ['Descartaste por «incumbente atado» donde ya tenía contrato', t.incumbente_atado]]) {
+    if (!items.length) continue;
+    el.appendChild(crear('h4', '', titulo));
+    plegable(el, items.map((x) => filaContrato({ id: x.id, objeto: x.objeto, fecha: x.fecha,
+      partes: [enlaceFicha(x.organo || '(sin órgano)', 'organismo', x.organo, ambito)] })),
+      { que: 'las' });
   }
-  if (filas.length) tablaEscueta(el, filas);
-  else nota(el, 'Todavía hay pocos expedientes con criterios u ofertas publicados.');
+  nota(metodo(el), 'Sale de tu triaje, en cualquier ámbito. Lo de «incumbente atado» es aproximado: ' +
+    'que tuviera un contrato anterior en ese organismo no prueba que fuera el de ese pliego.');
   return el;
 }
 
-function pintarFichaOrganismo(cont, d, ambito) {
-  const cto = d.contacto || {};
-  $('vista-sub').textContent = [
-    cto.nivel_admin || '',
-    cto.organo_padre && cto.organo_padre !== d.organo ? cto.organo_padre : '',
-    d.nifs.length ? `NIF ${d.nifs.join(', ')}` : '',
-    d.comunidades.join(', '),
-    `ámbito: ${d.ambito}`,
-  ].filter(Boolean).join(' · ');
-  const c = d.cifras;
-  cont.appendChild(filaCifras([
-    ['Expedientes', fmtEntero(c.expedientes),
-     `${fmtEntero(c.abiertos)} ${c.abiertos === 1 ? 'abierto' : 'abiertos'} ahora`],
-    ['Importe mediano', fmtImporteCorto(c.importe_mediano), 'el mayor publicado de cada uno'],
-    c.baja_comparables >= MINIMO_MEDIANA_FICHA &&
-      ['Baja mediana', `${fmtDecimal(c.baja_mediana)} %`,
-       `de ${fmtEntero(c.baja_comparables)} adjudicaciones comparables`],
-    c.plazo_expedientes >= MINIMO_MEDIANA_FICHA &&
-      ['Plazo para presentar', `${c.plazo_mediano} días`, 'de mediana'],
-    ['Adjudicados', fmtEntero(c.adjudicados), 'con empresa publicada'],
-  ]));
-
-  const meses = bloqueAnalitica('Cuándo publica',
-    `¿En qué meses saca sus expedientes? Por mes de primera publicación` +
-    (d.desde ? `, ${d.desde === d.hasta ? d.desde : `de ${d.desde} a ${d.hasta}`}.` : '.'));
-  meses.appendChild(columnas(d.meses.map((m) => ({
-    etiqueta: MESES_CORTOS[m.mes - 1], valor: m.expedientes,
-    alPulsar: m.expedientes ? () => irADesglose({
-      origen: 'organismo', bloque: 'meses', clave: String(m.mes).padStart(2, '0'),
-      nombre: d.organo, titulo: 'Cuándo publica', elemento: MESES_LARGOS[m.mes - 1] }) : null,
-    pista: d.desde !== d.hasta ? `${pistaVer(m.expedientes)}, año a año` : pistaVer(m.expedientes),
-  })), { serie: 'expedientes', etiquetarTodo: true }));
-  // Lo que licita con un ritmo conocido: la próxima vez que se espera.
-  for (const r of (d.relicitaciones || []).slice(0, 4)) {
-    const p = nota(meses, '');
-    p.classList.add('relicitacion-nota');
-    const objeto = (r.objeto || '').trim().replace(/[\s.;,]+$/, '');
-    const corto = objeto.length <= 80 ? objeto
-      : objeto.slice(0, 80).replace(/\s+\S*$/, '') + '…';
-    p.append(`Suele licitar «${corto}»: ` +
-             (r.retrasada ? `se esperaba en ${r.texto} y aún no ha salido` :
-              r.abierta ? `la próxima debería salir ya (${r.texto})` :
-              `la próxima, prevista hacia ${r.texto}`) +
-             ` (confianza ${r.confianza}; ${r.motivo}).`);
+function bloqueAdjudicaciones(d, ambito) {
+  const el = aTodoAncho(bloqueAnalitica('Sus adjudicaciones',
+    'De la más reciente a la más antigua', 'ficha-contratos'));
+  plegable(el, d.contratos.map((x) => filaContrato({
+    id: x.id, objeto: x.objeto, fecha: x.fecha_adjudicacion || ['—', 'sin fecha'],
+    partes: [enlaceFicha(x.organo || '(sin órgano)', 'organismo', x.organo, ambito), x.ccaa,
+             x.con_otras && `con ${plural(x.con_otras, 'empresa más', 'empresas más')}`],
+    cifra: fmtImporte(x.importe),
+    tituloCifra: x.con_otras
+      ? `Su parte: lo ganó con ${plural(x.con_otras, 'empresa', 'empresas')} más y se reparte a `
+        + `partes iguales. El expediente: ${fmtImporte(x.importe_expediente)}.` : '',
+  })), { tope: 8, que: 'las' });
+  if (d.contratos_total > d.contratos.length) {
+    nota(el, `Y ${fmtEntero(d.contratos_total - d.contratos.length)} más, las más antiguas.`);
   }
-
-  const gana = bloqueAnalitica('Quién gana aquí', '¿A quién le adjudica, y cuántas veces?');
-  const empresas = d.adjudicatarios.empresas;
-  if (!empresas.length) {
-    nota(gana, 'Ningún expediente adjudicado con empresa publicada.');
-  } else {
-    const tope = Math.max(1, ...empresas.map((e) => e.contratos));
-    for (const e of empresas) {
-      gana.appendChild(filaBarra(e.empresa, 100 * e.contratos / tope,
-        `${fmtEntero(e.contratos)} · ${fmtImporteCorto(e.importe)}`,
-        { apilada: true, alPulsar: () => abrirFicha('competidor', e.empresa, ambito) }));
-    }
-    if (d.adjudicatarios.distintas > empresas.length) {
-      nota(gana, `${fmtEntero(d.adjudicatarios.distintas)} empresas distintas en total.`);
-    }
-  }
-  const m = metodo(gana);
-  nota(m, 'El órgano es el que firma, tal como lo publica la fuente: una misma agencia ' +
-          'puede tener varias fichas, una por firmante.');
-
-  const bloqueContacto = bloqueContactoOrganismo(d);
-  const bloqueCrit = bloqueCriteriosCompetenciaOrganismo(d);
-  // En mosaico, como la Analítica: dos columnas sin los huecos de las filas de dos.
-  cont.appendChild(mosaico([
-    bloqueContacto, bloqueCrit,
-    meses, gana,
-    bloqueProveedor(d, ambito), bloqueComoCompra(d, ambito),
-    bloqueVencen(d, ambito, '¿Qué contratos suyos se acaban y quién los tiene ahora?'),
-    bloqueBajas(d),
-  ]));
-  cont.appendChild(bloqueTarjetas('Qué tiene abierto', '¿Qué se le puede presentar hoy?',
-    d.abiertos, 'Nada abierto ahora mismo.'));
-  cont.appendChild(bloqueTarjetas('Sus expedientes', 'Lo que ya no está en plazo, de lo más reciente a lo más antiguo.',
-    d.anteriores, 'Todavía no hay expedientes cerrados.',
-    d.anteriores_total - d.anteriores.length));
+  if (d.variantes.length > 1) nota(metodo(el, 'Razones sociales juntadas'), d.variantes.join(' · '));
+  return el;
 }
 
 function pintarFichaCompetidor(cont, d, ambito) {
-  $('vista-titulo').textContent = d.empresa;
+  const nombre = nombreEmpresa(d.empresa);
+  $('vista-titulo').textContent = nombre;
   $('vista-sub').textContent = [
+    nombre !== d.empresa ? d.empresa : '',
     d.nifs && d.nifs.length ? `NIF ${d.nifs.join(', ')}` : '',
     `ámbito: ${d.ambito}`,
   ].filter(Boolean).join(' · ');
   const c = d.cifras;
-  cont.appendChild(filaCifras([
-    ['Expedientes ganados', fmtEntero(c.ganados), `en ${fmtEntero(c.organismos)} organismos`],
-    ['Importe adjudicado', fmtImporteCorto(c.importe), 'su parte, si lo ganó con otras'],
-    c.baja_comparables >= MINIMO_MEDIANA_FICHA &&
-      ['Baja mediana', `${fmtDecimal(c.baja_mediana)} %`,
-       `de ${fmtEntero(c.baja_comparables)} adjudicaciones comparables`],
-    ['Comunidades', fmtEntero(c.comunidades), 'donde ha ganado algo'],
+  const { empresa, mercado } = d.precio;
+  const hay = (x, campo, n) => x[n] >= MINIMO_MEDIANA_FICHA && x[campo] !== null;
+  const frente = (campo, n) => (hay(mercado, campo, n)
+    ? { suyo: empresa[campo], mercado: mercado[campo] } : null);
+
+  const arriba = pintarTitulares(d.titulares, FRASES_FICHA, 'ficha-');
+  if (arriba) cont.appendChild(arriba);
+  cont.appendChild(cifrasFicha([
+    { etiqueta: 'Contratos ganados', valor: fmtEntero(c.ganados),
+      pie: `en ${plural(c.organismos, 'organismo', 'organismos')}` +
+        (c.comunidades ? ` de ${plural(c.comunidades, 'comunidad', 'comunidades')}` : '') },
+    { etiqueta: 'Importe adjudicado', valor: fmtImporteCorto(c.importe),
+      pie: 'su parte, si lo ganó con otras' },
+    hay(empresa, 'importe_mediano', 'importes') && {
+      etiqueta: 'Contrato mediano', valor: fmtImporteCorto(empresa.importe_mediano),
+      pie: hay(mercado, 'importe_mediano', 'importes')
+        ? `${fmtImporteCorto(mercado.importe_mediano)} en el mercado` : '',
+      frente: frente('importe_mediano', 'importes') },
+    hay(empresa, 'baja_mediana', 'baja_comparables') && {
+      etiqueta: 'Baja mediana', valor: porcentaje(empresa.baja_mediana),
+      pie: hay(mercado, 'baja_mediana', 'baja_comparables')
+        ? `${porcentaje(mercado.baja_mediana)} en el mercado` : '',
+      frente: frente('baja_mediana', 'baja_comparables') },
   ]));
 
-  const anios = bloqueAnalitica('Año a año', '¿Gana más o menos que antes?');
+  const anios = bloqueAnalitica('Año a año', '¿Gana más o menos que antes?', 'ficha-anios');
   anios.appendChild(columnas(d.por_anio.map((a) => ({
     etiqueta: a.anio, valor: a.expedientes,
     titulo: `${a.anio} · ${fmtImporteCorto(a.importe)}`,
@@ -1115,53 +1002,297 @@ function pintarFichaCompetidor(cont, d, ambito) {
       origen: 'competidor', bloque: 'comunidades', clave: ccaa, nombre: d.empresa,
       titulo: 'Dónde gana', elemento: `Lo que ganó en ${ccaa}` }) }));
   }
+  cont.appendChild(filaPortada([anios, donde]));
 
-  const clientes = bloqueAnalitica('A quién le vende', '¿Qué organismos le adjudican más?');
-  const tope = Math.max(1, ...d.organismos.map((x) => x.expedientes));
-  for (const x of d.organismos) {
-    clientes.appendChild(filaBarra(x.organo, 100 * x.expedientes / tope,
-      `${fmtEntero(x.expedientes)} · ${fmtImporteCorto(x.importe)}`,
-      { apilada: true, alPulsar: () => abrirFicha('organismo', x.organo, ambito) }));
-  }
+  const clientes = bloqueAnalitica('A quién le vende', '¿Qué organismos le adjudican más?',
+    'ficha-clientes');
+  ranking(clientes, d.organismos.map((x) => ({
+    nombre: x.organo, parte: x.expedientes, detalle: fmtImporteCorto(x.importe),
+    valor: fmtEntero(x.expedientes),
+    filas: [{ valor: plural(x.expedientes, 'contrato', 'contratos') },
+            { valor: fmtImporteCorto(x.importe), nombre: 'su parte' }],
+    alPulsar: () => abrirFicha('organismo', x.organo, ambito) })));
   if (c.organismos > d.organismos.length) {
     nota(clientes, `${fmtEntero(c.organismos)} organismos distintos en total.`);
   }
 
-  const contratos = bloqueAnalitica('Sus adjudicaciones', 'De la más reciente a la más antigua.');
-  const lista = crear('div', 'lista-ficha');
-  for (const x of d.contratos) {
-    const fila = crear('div', 'fila-ficha');
-    fila.appendChild(enlaceTexto(x.objeto || '(sin objeto)', x.id));
-    const cifra = crear('span', 'cifra', fmtImporte(x.importe));
-    if (x.con_otras) {
-      cifra.title = `Su parte: lo ganó con ${fmtEntero(x.con_otras)} empresa${x.con_otras === 1 ? '' : 's'} `
-        + `más y se reparte a partes iguales. El expediente: ${fmtImporte(x.importe_expediente)}.`;
+  cont.appendChild(mosaico([
+    bloqueVencen(d, ambito, 'La ocasión de quitárselo: llama antes de que salga el pliego', true),
+    clientes,
+    bloqueRetencion(d, ambito), bloqueRivales(d, ambito),
+    bloqueProcedimientos(d), bloqueDondeTeGano(d, ambito),
+    bloqueAdjudicaciones(d, ambito),
+  ]));
+}
+
+// --- La ficha de organismo ------------------------------------------------------------
+
+// Cómo llamarle, en una línea y no en una tarjeta de formulario.
+function tiraContacto(d) {
+  const c = d.contacto || {};
+  const caja = crear('div', 'contacto-tira');
+  const dato = (etiqueta, nodo) => {
+    const p = crear('div', 'contacto-dato');
+    p.appendChild(crear('span', 'contacto-etiqueta', etiqueta));
+    p.append(nodo);
+    caja.appendChild(p);
+  };
+  const enlace = (href, texto) => {
+    const a = crear('a', '', texto);
+    a.href = href;
+    return a;
+  };
+  if (c.telefono) dato('Teléfono', enlace(`tel:${c.telefono.replace(/\s+/g, '')}`, c.telefono));
+  if (c.email) dato('Correo', enlace(`mailto:${c.email}`, c.email));
+  if (c.web) dato('Web', enlaceExterno(c.web, c.web.replace(/^https?:\/\/(www\.)?|\/$/g, '')));
+  if (c.perfil_url) dato('Perfil del contratante', enlaceExterno(c.perfil_url, 'Abrir en PLACSP'));
+  if (c.dir3) dato('DIR3', crear('span', '', c.dir3));
+  return caja.childNodes.length ? caja : null;
+}
+
+// Lo que licita con un ritmo conocido: la próxima vez que se espera.
+function bloqueProximo(d) {
+  const items = d.relicitaciones || [];
+  if (!items.length) return null;
+  const el = bloqueAnalitica('Lo próximo que debería sacar',
+    'Lo que licita cada cierto tiempo, y cuándo le vuelve a tocar', 'ficha-proximo');
+  const mes = (f) => MESES_CORTOS[Number(f.slice(5, 7)) - 1];
+  plegable(el, items.map((r) => {
+    const [a1, a2] = [r.desde.slice(0, 4), r.hasta.slice(0, 4)];
+    const ya = r.retrasada || r.abierta;
+    return filaContrato({
+      id: r.id, objeto: r.objeto, cerca: ya,
+      fecha: a1 === a2 ? [`${mes(r.desde)}–${mes(r.hasta)}`, a1]
+        : [`${mes(r.desde)}–${mes(r.hasta)}`, `${a1}–${a2.slice(2)}`],
+      partes: [r.motivo],
+      pildora: pildora(r.retrasada ? 'se esperaba ya' : r.abierta ? 'debería salir ya'
+        : `confianza ${r.confianza}`, { clase: `renueva ${ya ? 'cambia' : 'espera'}` }),
+    });
+  }), { tope: 4 });
+  return el;
+}
+
+function bloqueProveedor(d, ambito) {
+  const p = d.proveedor;
+  if (!p.resueltos && !p.en_marcha.length) return null;
+  const el = bloqueAnalitica('Cuando toca renovar', '¿Repite con la misma empresa o cambia?',
+    'ficha-renueva');
+  if (p.resueltos) {
+    titular(el, `${fmtEntero(p.repite)} de ${fmtEntero(p.resueltos)}`,
+      p.resueltos === 1 ? 'renovación con la misma empresa' : 'renovaciones con la misma empresa');
+    if (p.repite && p.repite < p.resueltos) {
+      el.appendChild(barraApilada([
+        { nombre: 'Repite', valor: p.repite, clase: 'serie-1' },
+        { nombre: 'Cambia', valor: p.resueltos - p.repite, clase: 'serie-gris' }]));
     }
-    fila.appendChild(cifra);
-    const det = crear('span', 'detalle');
-    det.appendChild(document.createTextNode(
-      (x.fecha_adjudicacion ? fmtFecha(x.fecha_adjudicacion) : 'sin fecha') + ' · '));
-    det.appendChild(enlaceFicha(x.organo || '(sin órgano)', 'organismo', x.organo, ambito));
-    if (x.con_otras) det.appendChild(document.createTextNode(` · con ${fmtEntero(x.con_otras)} más`));
-    fila.appendChild(det);
-    lista.appendChild(fila);
   }
-  contratos.appendChild(lista);
-  if (d.contratos_total > d.contratos.length) {
-    nota(contratos, `Y ${fmtEntero(d.contratos_total - d.contratos.length)} más, las más antiguas.`);
+  listaRenovaciones(el, [[p.parejas.filter((x) => x.repite), ['repite', 'sigue']],
+    [p.parejas.filter((x) => !x.repite), ['cambia', 'cambia']],
+    [p.en_marcha, ['sin adjudicar todavía', 'espera']]], ambito, false);
+  metodoSucesiones(el);
+  return el;
+}
+
+function bloqueComoCompra(d) {
+  const c = d.como_compra;
+  const filas = [];
+  if (c.duraciones >= MINIMO_MEDIANA_FICHA) {
+    filas.push(['Duración de sus contratos', plural(c.duracion_mediana, 'mes', 'meses')]);
   }
-  if (d.variantes.length > 1) {
-    const m = metodo(contratos, 'Razones sociales juntadas');
-    nota(m, d.variantes.join(' · '));
+  if (c.recorridos >= MINIMO_MEDIANA_FICHA) {
+    filas.push(['De la publicación a la adjudicación', plural(c.dias_adjudicar, 'día', 'días')]);
+  }
+  if (c.lotes_sabidos) {
+    filas.push(['Divide en lotes', `${fmtEntero(c.con_lotes)} de ${fmtEntero(c.lotes_sabidos)}`]);
+  }
+  if (!filas.length && !c.procedimientos.length) return null;
+  const el = bloqueAnalitica('Cómo compra',
+    'Por qué procedimiento, cuánto duran sus contratos y cuánto tarda en decidir', 'ficha-compra');
+  const tope = Math.max(1, ...c.procedimientos.map((x) => x.expedientes));
+  for (const x of c.procedimientos) {
+    el.appendChild(filaBarra(x.procedimiento, 100 * x.expedientes / tope, `${x.pct} %`,
+      { apilada: true, detalle: plural(x.expedientes, 'expediente', 'expedientes'),
+        filas: [{ valor: plural(x.expedientes, 'expediente', 'expedientes'), nombre: `${x.pct} %` }],
+        pista: pistaVer(x.expedientes),
+        alPulsar: () => irADesglose({
+          origen: 'organismo', bloque: 'procedimiento', clave: x.procedimiento,
+          nombre: d.organo, titulo: 'Cómo compra', elemento: x.procedimiento }) }));
+  }
+  if (filas.length) tablaEscueta(el, filas);
+  nota(metodo(el), `Las medianas necesitan al menos ${MINIMO_MEDIANA_FICHA} expedientes. Los días hasta ` +
+    'adjudicar se miden como en la Analítica, sobre el cambio de estado publicado. Los lotes, ' +
+    'sobre lo que viene de PLACSP o de Cataluña: TED no lo dice.');
+  return el;
+}
+
+function bloqueConsultas(d) {
+  const abiertas = d.como_compra.consultas_abiertas;
+  if (!abiertas.length) return null;
+  const el = bloqueAnalitica('Consultas previas abiertas',
+    'El aviso más temprano: pregunta al mercado antes de escribir el pliego', 'ficha-consultas');
+  plegable(el, abiertas.map((x) => filaContrato({ id: x.id, objeto: x.objeto, fecha: x.fecha })),
+           { que: 'las' });
+  return el;
+}
+
+function bloqueQueDecide(d) {
+  const { criterios: cr, competencia: cp } = d;
+  if (!cr.mezcla.suficiente && !cp.sabidos) return null;
+  const el = bloqueAnalitica('Qué decide',
+    'Cuánto pesa el precio en sus pliegos y cuántas empresas se presentan', 'ficha-decide');
+  if (cr.mezcla.suficiente) {
+    titular(el, `${Math.round(cr.mezcla.precio)} %`,
+      `es precio, de media en ${fmtEntero(cr.mezcla.expedientes)} pliegos`);
+    el.appendChild(barraApilada([
+      { nombre: 'Precio', valor: cr.mezcla.precio, clase: 'serie-1' },
+      { nombre: 'Técnica automática', valor: cr.mezcla.tecnico_auto, clase: 'tono-2' },
+      { nombre: 'Juicio de valor', valor: cr.mezcla.subjetivo, clase: 'tono-3' },
+    ], { soloPct: true }));
+  }
+  const filas = [];
+  if (cp.mediana_ofertas !== null) {
+    filas.push(['Ofertas por expediente, de mediana', fmtDecimal(cp.mediana_ofertas,
+      Number.isInteger(cp.mediana_ofertas) ? 0 : 1)]);
+  }
+  if (cp.sabidos) {
+    filas.push(['Con una sola oferta', `${fmtEntero(cp.oferta_unica)} de ${fmtEntero(cp.sabidos)}`]);
+  }
+  if (cp.comparables_precio) {
+    filas.push(['Gana una oferta que no es la más barata',
+      `${fmtEntero(cp.gana_tecnica)} de ${fmtEntero(cp.comparables_precio)}`]);
+  }
+  if (cr.mezcla.suficiente) {
+    filas.push(['Pliegos que solo miran el precio',
+      `${fmtEntero(cr.solo_precio)} de ${fmtEntero(cr.sabidos)}`]);
+  }
+  if (filas.length) tablaEscueta(el, filas);
+  return el;
+}
+
+// Histórico de bajas por tipo de servicio (ver `radar/bajas.py`): lo que rebaja este
+// organismo en cada temática, con el mercado de esa temática al lado.
+function bloqueBajas(d) {
+  const b = d.bajas;
+  const filas = b ? [b.total, ...b.por_categoria].filter((f) => f.mediana !== null) : [];
+  if (!filas.length) return null;
+  const el = bloqueAnalitica('Bajas por tipo de servicio',
+    'Cuánto por debajo del presupuesto adjudica, frente al resto', 'ficha-bajas',
+    { alcance: 'Toda la IT' });
+  conAyuda(el.querySelector('h3'), AYUDA_BAJA);
+  el.appendChild(leyendaFrente('este organismo'));
+  const tope = Math.max(1, ...filas.flatMap((f) => [f.mediana, f.mercado ?? 0]));
+  for (const f of filas) {
+    el.appendChild(filaFrente({ nombre: f.nombre, suyo: f.mediana, mercado: f.mercado, tope,
+      detalle: plural(f.comparables, 'contrato', 'contratos'), formato: porcentaje,
+      quien: 'este organismo' }));
+  }
+  nota(metodo(el), 'Baja = cuánto por debajo del presupuesto (sin IVA) se adjudicó, en mediana. ' +
+    `Hacen falta al menos ${b.minimo} contratos; los tipos con menos no salen. Un expediente ` +
+    'cuenta en cada tipo de servicio que tenga. Fuera los adjudicados por lo mismo que se ' +
+    'licitó, los sobrecostes, las bajas de más del 50 % (precios unitarios) y los anuncios de ' +
+    'PLACSP con varios lotes, que comparan el primer lote con el total. Siempre sobre toda la ' +
+    'IT, sea cual sea el ámbito de la ficha.');
+  return el;
+}
+
+function bloqueExpedientes(d, ambito) {
+  if (!d.anteriores.length) return null;
+  const el = aTodoAncho(bloqueAnalitica('Sus expedientes',
+    'Lo que ya no está en plazo, de lo más reciente a lo más antiguo', 'ficha-expedientes'));
+  plegable(el, d.anteriores.map((x) => filaContrato({
+    id: x.id, objeto: x.objeto, fecha: x.fecha_publicacion || ['—', 'sin fecha'],
+    partes: [x.adjudicatario && empresasBreves(x.adjudicatario, ambito), x.procedimiento],
+    pildora: x.adjudicatario ? null : pildora('sin adjudicatario publicado', { clase: 'renueva espera' }),
+    cifra: fmtImporte(x.importe_adjudicacion || x.importe_sin_iva || x.importe),
+  })), { tope: 8 });
+  if (d.anteriores_total > d.anteriores.length) {
+    nota(el, `Y ${fmtEntero(d.anteriores_total - d.anteriores.length)} más, los más antiguos.`);
+  }
+  return el;
+}
+
+function pintarFichaOrganismo(cont, d, ambito) {
+  const cto = d.contacto || {};
+  $('vista-sub').textContent = [
+    cto.nivel_admin || '',
+    cto.organo_padre && cto.organo_padre !== d.organo ? cto.organo_padre : '',
+    d.nifs.length ? `NIF ${d.nifs.join(', ')}` : '',
+    d.comunidades.join(', '),
+    `ámbito: ${d.ambito}`,
+  ].filter(Boolean).join(' · ');
+  const c = d.cifras;
+  const comp = d.competencia;
+  const periodo = !d.desde ? '' : d.desde === d.hasta ? ` en ${d.desde}` : ` desde ${d.desde}`;
+  for (const parte of [
+    pintarTitulares(d.titulares, FRASES_FICHA, 'ficha-'),
+    cifrasFicha([
+      { etiqueta: 'Expedientes', valor: fmtEntero(c.expedientes),
+        pie: `${plural(c.abiertos, 'abierto', 'abiertos')} ahora · ` +
+          `${plural(c.adjudicados, 'adjudicado', 'adjudicados')}` },
+      { etiqueta: 'Importe mediano', valor: fmtImporteCorto(c.importe_mediano),
+        pie: 'el mayor publicado de cada uno' },
+      c.baja_comparables >= MINIMO_MEDIANA_FICHA && {
+        etiqueta: 'Baja mediana', valor: porcentaje(c.baja_mediana),
+        pie: d.baja_mercado !== null ? `${porcentaje(d.baja_mercado)} en el mercado`
+          : `de ${fmtEntero(c.baja_comparables)} adjudicaciones comparables`,
+        frente: d.baja_mercado !== null
+          ? { suyo: c.baja_mediana, mercado: d.baja_mercado } : null },
+      comp.sabidos >= MINIMO_MEDIANA_FICHA && {
+        etiqueta: 'Con una sola oferta',
+        valor: `${Math.round(100 * comp.oferta_unica / comp.sabidos)} %`,
+        pie: `${fmtEntero(comp.oferta_unica)} de ${fmtEntero(comp.sabidos)} adjudicados` },
+      c.plazo_expedientes >= MINIMO_MEDIANA_FICHA && {
+        etiqueta: 'Plazo para presentar', valor: `${c.plazo_mediano} días`, pie: 'de mediana' },
+    ]),
+    tiraContacto(d),
+  ]) {
+    if (parte) cont.appendChild(parte);
   }
 
+  if (d.abiertos.length) {
+    const abiertos = bloqueAnalitica('Lo que tiene abierto', '¿Qué se le puede presentar hoy?',
+      'ficha-abiertos');
+    plegable(abiertos, d.abiertos.map((it) => tarjeta(it)), { clase: 'lista', que: 'las' });
+    cont.appendChild(abiertos);
+  }
+
+  const meses = bloqueAnalitica('Cuándo publica',
+    `¿En qué meses saca sus expedientes? Por mes de primera publicación${
+      d.desde && d.desde !== d.hasta ? `, de ${d.desde} a ${d.hasta}` : periodo}`);
+  meses.appendChild(columnas(d.meses.map((m) => ({
+    etiqueta: MESES_CORTOS[m.mes - 1], valor: m.expedientes,
+    alPulsar: m.expedientes ? () => irADesglose({
+      origen: 'organismo', bloque: 'meses', clave: String(m.mes).padStart(2, '0'),
+      nombre: d.organo, titulo: 'Cuándo publica', elemento: MESES_LARGOS[m.mes - 1] }) : null,
+    pista: d.desde !== d.hasta ? `${pistaVer(m.expedientes)}, año a año` : pistaVer(m.expedientes),
+  })), { serie: 'expedientes', etiquetarTodo: true }));
+
+  const gana = bloqueAnalitica('Quién gana aquí', '¿A quién le adjudica, y cuántas veces?',
+    'ficha-gana');
+  const { empresas, distintas } = d.adjudicatarios;
+  if (!empresas.length) {
+    nota(gana, 'Ningún expediente adjudicado con empresa publicada.');
+  } else {
+    ranking(gana, empresas.map((e) => ({
+      nombre: nombreEmpresa(e.empresa), titulo: e.empresa, parte: e.contratos,
+      detalle: fmtImporteCorto(e.importe), valor: fmtEntero(e.contratos),
+      filas: [{ valor: plural(e.contratos, 'contrato', 'contratos') },
+              { valor: fmtImporteCorto(e.importe), nombre: 'en total' }],
+      alPulsar: () => abrirFicha('competidor', e.empresa, ambito) })), 'las');
+    if (distintas > empresas.length) {
+      nota(gana, `${fmtEntero(distintas)} empresas distintas en total.`);
+    }
+  }
+  nota(metodo(gana), 'El órgano es el que firma, tal como lo publica la fuente: una misma agencia ' +
+    'puede tener varias fichas, una por firmante.');
+
+  // En mosaico, como el detalle de la Analítica: dos columnas sin los huecos de las filas.
   cont.appendChild(mosaico([
-    anios, donde,
-    clientes, bloqueVencen(d, ambito,
-      '¿Qué contratos suyos se acaban? Es la ocasión de quitárselos.', true),
-    bloqueRetencion(d, ambito), bloqueRivales(d, ambito),
-    bloquePrecio(d), bloqueDondeTeGano(d, ambito),
-    aTodoAncho(contratos),
+    meses, bloqueProximo(d),
+    gana, bloqueVencen(d, ambito, 'Qué contratos suyos se acaban y quién los tiene ahora'),
+    bloqueConsultas(d), bloqueProveedor(d, ambito),
+    bloqueQueDecide(d), bloqueComoCompra(d), bloqueBajas(d),
+    bloqueExpedientes(d, ambito),
   ]));
 }
 
@@ -1321,11 +1452,13 @@ function pintarResumenDesglose(d, t) {
 function pintarItemDesglose(cont, it, ambito) {
   if (it.forma === 'pareja') {
     let lista = cont.lastElementChild;
-    if (!lista || !lista.classList.contains('lista-ficha')) {
-      lista = crear('div', 'lista-ficha');
+    if (!lista || !lista.classList.contains('contratos')) {
+      lista = crear('div', 'contratos');
       cont.appendChild(lista);
     }
-    lista.appendChild(filaSucesion(it, ambito, true));
+    const estado = it.repite === null ? ['sin adjudicar todavía', 'espera']
+      : it.repite ? ['repite', 'sigue'] : ['cambia', 'cambia'];
+    lista.appendChild(filaRenovacion(it, estado, ambito, true));
     return;
   }
   const el = it.forma === 'prospecto' ? tarjetaProspecto(it, tipoProspecto(it)) : tarjeta(it);

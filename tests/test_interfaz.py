@@ -115,6 +115,21 @@ class TestEstilos(unittest.TestCase):
         self.assertTrue(tipos)
         self.assertEqual(tipos, set(re.findall(r"^  (\w+): \(t\) =>", frases, re.M)))
 
+    def test_cada_titular_de_una_ficha_tiene_su_frase_y_su_tarjeta(self):
+        fuente = (RAIZ / "radar" / "consultas" / "_fichas.py").read_text(encoding="utf-8")
+        cuerpo = fuente.split("def _titular_baja(", 1)[1].split("# --- ", 1)[0]
+        frases = JS.split("const FRASES_FICHA = {", 1)[1].split("\n};", 1)[0]
+        self.assertEqual(set(re.findall(r'"tipo": "(\w+)"', cuerpo)),
+                         set(re.findall(r"^  (\w+): \(t\) =>", frases, re.M)))
+        # Al pulsarla baja a una tarjeta: esa tarjeta tiene que existir.
+        for ancla in re.findall(r"'(\w+)'(?=\],|\]\),$)", frases, re.M):
+            self.assertIn(f"'ficha-{ancla}'", JS)
+
+    def test_al_abrir_una_ficha_se_vacia_la_otra(self):
+        # Comparten los id de las tarjetas: con las dos pintadas, las frases no bajaban.
+        cuerpo = JS.split("async function cargarFicha()", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("? 'ficha-competidor' : 'ficha-organismo').textContent = ''", cuerpo)
+
     def test_las_clases_del_marcado_tienen_regla(self):
         clases: set[str] = set()
         for m in re.findall(r'class="([^"]*)"', HTML_SIN_COMENTARIOS):

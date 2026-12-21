@@ -55,6 +55,48 @@ class Base(unittest.TestCase):
         return lic_id
 
 
+class TestTitulares(Base):
+    """Las tres frases de arriba: solo lo que los datos sostienen."""
+
+    def tipos(self, ficha):
+        return [t["tipo"] for t in ficha["titulares"]]
+
+    def test_con_dos_contratos_no_se_afirma_nada(self):
+        for i in range(2):
+            self.alta(f"x{i}", adjudicatario="Acme SL", importe_sin_iva=100.0,
+                      importe_adjudicacion=60.0, num_ofertas=1)
+        self.assertEqual(consultas.ficha_competidor(self.con, "Acme SL")["titulares"], [])
+        self.assertEqual(consultas.ficha_organismo(self.con, ORGANO)["titulares"], [])
+
+    def test_empresa_que_apenas_baja_y_depende_de_un_cliente(self):
+        for i in range(40):
+            self.alta(f"m{i}", organo=f"Órgano {i}", adjudicatario=f"Rival {i} SL",
+                      importe_sin_iva=100_000.0, importe_adjudicacion=80_000.0 - i)
+        for i in range(12):
+            self.alta(f"s{i}", organo=ORGANO if i < 10 else f"Órgano {i}",
+                      adjudicatario="Acme SL", importe_sin_iva=100_000.0,
+                      importe_adjudicacion=98_000.0 - i)
+        f = consultas.ficha_competidor(self.con, "Acme SL")
+        self.assertEqual(self.tipos(f), ["baja_mercado", "cliente"])
+        self.assertEqual(f["titulares"][1]["pct"], 83)
+        self.assertLess(f["titulares"][0]["suya"], f["titulares"][0]["mercado"])
+
+    def test_organismo_con_una_sola_oferta_y_un_proveedor_de_siempre(self):
+        self.alta("abierto", estado="publicada", publicada=-5, limite=20)
+        for i in range(12):
+            self.alta(f"o{i}", adjudicatario="Acme SL" if i < 8 else f"Otra {i} SL",
+                      num_ofertas=1 if i < 9 else 4)
+        f = consultas.ficha_organismo(self.con, ORGANO)
+        self.assertEqual(self.tipos(f), ["abiertos", "oferta_unica", "dominante"])
+        self.assertEqual(f["titulares"][0]["cierra"][:10], dia(20))
+        self.assertEqual((f["titulares"][1]["expedientes"], f["titulares"][1]["de"]), (9, 12))
+        json.dumps(f)
+
+    def test_las_muestras_del_mercado_no_viajan_en_la_respuesta(self):
+        self.alta("a", adjudicatario="Acme SL", importe_adjudicacion=5.0)
+        self.assertNotIn("muestras", json.dumps(consultas.ficha_competidor(self.con, "Acme SL")))
+
+
 class TestOrganismo(Base):
     def setUp(self):
         super().setUp()
