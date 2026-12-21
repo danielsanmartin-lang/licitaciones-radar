@@ -784,14 +784,22 @@ company**, with the same rules — per procurement file, without what was discar
 discount from a single notice and the deadline from the first — and the same scope
 selector.
 
-- **Body**: its figures (files, median value, discount and deadline when there are at
-  least three cases, awarded), in which months it publishes and **when its next tender
+Since 2.15.0 they open like Analytics: **up to three sentences** with what to know before
+calling or competing (clicking one goes down to its card), **four figures** with the
+market's alongside — the tick on the bar — and the cards below. A sentence only appears if
+the data support it: that someone discounts more than the market takes five cases or more
+and a difference that cannot be chance. Lists show their first rows and a button with how
+many there are; the PDF prints them whole.
+
+- **Body**: its figures (files, median value and, when there are at least three cases,
+  discount, awards with a single bid and deadline), how to contact it, in which months it publishes and **when its next tender
   is expected** for what it tenders at a known pace, whom it awards to, **whether
   it changes supplier** on renewal, **how it buys** (procedure, contract length, days to
-  award, whether it splits into lots, and its open market consultations), **how much it
+  award, whether it splits into lots, and its open market consultations), **what decides**
+  (how much price weighs in its tenders and how many bids it gets), **how much it
   discounts by type of service** against the market, which of its
   contracts expire in the next 24 months and with whom, what it has open today and its
-  earlier files with the usual card.
+  earlier files.
 - **Competitor**: what it has won and for how much, year by year, in which regions, which
   bodies it sells to, which of its contracts expire — the chance to take them —, **which
   clients it keeps and which it loses** on renewal (and the ones it takes from others),

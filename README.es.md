@@ -742,14 +742,22 @@ Lo que la Analítica cuenta del mercado entero, contado de **un solo órgano** o
 sola empresa**, con las mismas reglas —por expediente, sin lo descartado, la baja de un
 solo anuncio y el plazo del primero— y con el mismo selector de ámbito.
 
-- **Organismo**: sus cifras (expedientes, importe mediano, baja y plazo cuando hay al
-  menos tres casos, adjudicados), en qué meses publica y **cuándo se espera lo próximo**
+Desde la 2.15.0 empiezan como la Analítica: **hasta tres frases** con lo que hay que saber
+antes de llamar o de competir (al pulsarlas se baja a su tarjeta), **cuatro cifras** con la
+del mercado al lado —la raya de la barra— y debajo las tarjetas. Una frase solo sale si los
+datos la sostienen: que alguien rebaja más que el mercado se dice con cinco casos o más y
+una diferencia que no puede ser azar. Las listas enseñan las primeras filas y un botón con
+cuántas hay; en el PDF salen enteras.
+
+- **Organismo**: sus cifras (expedientes, importe mediano y, cuando hay al menos tres
+  casos, baja, adjudicados con una sola oferta y plazo), cómo contactar, en qué meses publica y **cuándo se espera lo próximo**
   de lo que licita con un ritmo conocido, a quién adjudica, **si cambia de
   proveedor** al renovar, **cómo compra** (procedimiento, duración de sus contratos, días
-  hasta adjudicar, si divide en lotes y sus consultas previas abiertas), **cuánto rebaja
+  hasta adjudicar, si divide en lotes y sus consultas previas abiertas), **qué decide**
+  (cuánto pesa el precio en sus pliegos y cuántas ofertas recibe), **cuánto rebaja
   por tipo de servicio** frente al mercado, qué contratos
   suyos vencen en los próximos 24 meses y con quién, lo que tiene abierto hoy y sus
-  expedientes anteriores con la tarjeta de siempre.
+  expedientes anteriores.
 - **Competidor**: lo que ha ganado y por cuánto, año a año, en qué comunidades, a qué
   organismos les vende, qué contratos suyos vencen —la ocasión de quitárselos—, **qué
   clientes retiene y cuáles pierde** al renovar (y los que gana a otros), **sus rivales**
@@ -785,7 +793,9 @@ licitaciones nuevas no mueven una mediana de 70.000.
 **Cómo se sabe qué contrato renueva a cuál.** La fuente no lo dice, así que se deduce: el
 mismo órgano, publicado al menos tres meses después y con un objeto parecido (palabras en
 común, como con las consultas previas); de los candidatos, el más parecido, y cada
-contrato se empareja una sola vez. Tomar sin más «lo siguiente que publica el órgano»
+contrato se empareja una sola vez. Que siga la misma empresa se mira por el nombre y por
+el NIF: el Estado publica «Fujitsu Technolgy» y «Technology», y salía que cambiaba de
+Fujitsu a Fujitsu. Tomar sin más «lo siguiente que publica el órgano»
 emparejaba un software con una formación y daba que el incumbente repite el 33 %; con
 objeto parecido quedan unas cincuenta parejas creíbles en tus perfiles y repite el 58 %.
 Es una aproximación, y cada bloque dice sobre cuántas renovaciones se calcula.

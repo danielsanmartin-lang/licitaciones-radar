@@ -9,6 +9,7 @@ from datetime import timedelta
 from .. import categorias, db
 from ._comun import (_a_fecha, _anuncios_del_ambito, _memo_fichas, _por_expediente, Ambito,
                      empresas_en, normalizar_empresa)
+from ._empresas import _enlazar_por_nif
 
 
 # --- Quién repite: cada contrato y su renovación -------------------------------------
@@ -45,12 +46,12 @@ TOP_SUCESIONES = 8
 ORGANO_GRANDE_SUCESION = 20
 
 
-def _ganadores(e: dict, normalizadas: dict | None = None) -> dict:
+def _ganadores(e: dict, normalizadas: dict | None = None, canonica=lambda c: c) -> dict:
     """Quién se llevó un expediente: {razón social normalizada: el nombre más largo}.
 
     Puede haber más de una: un expediente por lotes se adjudica a varias empresas.
     `normalizadas` memoriza `normalizar_empresa` por nombre: en toda la IT son decenas de
-    miles de anuncios y unos pocos miles de nombres.
+    miles de anuncios y unos pocos miles de nombres. `canonica` junta las que comparten NIF.
     """
     nombres: dict = {}
     for f in e["adjudicados"]:
@@ -61,6 +62,7 @@ def _ganadores(e: dict, normalizadas: dict | None = None) -> dict:
                 if nombre not in normalizadas:
                     normalizadas[nombre] = normalizar_empresa(nombre)
                 clave = normalizadas[nombre]
+            clave = clave and canonica(clave)
             if clave and len(nombre) > len(nombres.get(clave, "")):
                 nombres[clave] = nombre
     return nombres
@@ -123,12 +125,16 @@ def _sucesiones(con, ambito: Ambito | None = None) -> list[dict]:
 
         pares = []
         normalizadas: dict = {}
+        # Por NIF, como el ranking: el Estado publica «Fujitsu Technolgy» unas veces y
+        # «Technology» otras, y salía que cambiaba de Fujitsu a Fujitsu.
+        canonica = _enlazar_por_nif([f for e in expedientes for f in e["adjudicados"]],
+                                    normalizadas)
         for organo, lista in por_organo.items():
             if len(lista) < 2:
                 continue
             lista.sort(key=lambda e: (e["primera_publicacion"], e["g"]))
             fechas = [_a_fecha(e["primera_publicacion"]) for e in lista]
-            ganadores = [_ganadores(e, normalizadas) for e in lista]
+            ganadores = [_ganadores(e, normalizadas, canonica) for e in lista]
             objetos = [_palabras_objeto(e) for e in lista]
             if len(lista) >= ORGANO_GRANDE_SUCESION:
                 frecuencia: dict = {}
@@ -205,6 +211,7 @@ def _retencion_de(pares: list[dict], clave: str | set) -> dict:
     return {
         "resueltos": len(resueltos),
         "retenidos": sum(1 for p in resueltos if es_suyo(p["siguiente"])),
+        "conservados": [p for p in resueltos if es_suyo(p["siguiente"])],
         "perdidos": [p for p in resueltos if not es_suyo(p["siguiente"])],
         "ganados_a_otros": [p for p in pares if p["repite"] is not None
                             and es_suyo(p["siguiente"])

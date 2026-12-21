@@ -380,6 +380,16 @@ class TestAnaliticaAmpliada(Base):
             self.con, consultas.Ambito(), None, None)["criterios_mezcla"]
         self.assertEqual((m["precio"], m["tecnico_auto"], m["subjetivo"]), (70.0, 10.0, 20.0))
 
+    def test_un_precio_a_cero_no_entra_en_el_reparto(self):
+        """El pliego lo publica dentro de «evaluables mediante fórmulas»: no es que no cuente."""
+        for i in range(24):
+            self.alta(f"z{i}", peso_precio=60.0 if i < 12 else 0.0,
+                      peso_tecnico=40.0 if i < 12 else 100.0,
+                      peso_subjetivo=40.0 if i < 12 else 50.0, fecha_publicacion=hace(20))
+        m = consultas._bloque_competencia(
+            self.con, consultas.Ambito(), None, None)["criterios_mezcla"]
+        self.assertEqual((m["expedientes"], m["precio"], m["subjetivo"]), (12, 60.0, 40.0))
+
     def test_duracion_y_prorrogas(self):
         for i in range(20):
             self.alta(

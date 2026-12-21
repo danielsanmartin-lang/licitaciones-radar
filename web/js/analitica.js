@@ -1070,16 +1070,17 @@ const FRASES = {
   },
 };
 
-function pintarTitulares(titulares) {
+// `prefijo` es el de los id de las tarjetas de una ficha, que conviven con las de aquí.
+function pintarTitulares(titulares, frases = FRASES, prefijo = '') {
   if (!titulares.length) return null;
   const caja = crear('div', 'titulares');
   for (const t of titulares) {
-    const [frase, detalle, ancla] = FRASES[t.tipo](t);
+    const [frase, detalle, ancla] = frases[t.tipo](t);
     const b = crear('button', 'titular-frase');
     b.type = 'button';
     b.appendChild(crear('strong', '', frase));
     b.appendChild(crear('span', '', detalle));
-    b.addEventListener('click', () => irAAncla(ancla));
+    b.addEventListener('click', () => irAAncla(prefijo + ancla));
     caja.appendChild(b);
   }
   return caja;

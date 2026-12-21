@@ -1460,21 +1460,72 @@ progress:not([value]) { opacity: .7; }
 .fila-barra.pulsable { cursor: pointer; }
 .fila-barra.pulsable:hover .etiqueta,
 .fila-barra.pulsable:focus-visible .etiqueta { color: var(--acento-texto); text-decoration: underline; }
-/* Las listas de una ficha (contratos, vencimientos) van dentro de su tarjeta. */
 .bloque .lista { margin-top: var(--e-2); }
-.lista-ficha { display: flex; flex-direction: column; }
-.fila-ficha {
+
+/* Las filas de contratos de una ficha: el día, el objeto con su detalle, y la cifra. */
+.contratos { display: flex; flex-direction: column; margin: 0 -10px; }
+.contrato {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--e-1) var(--e-3);
-  padding: var(--e-2) 0;
-  border-top: 1px solid var(--borde);
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 0 var(--e-3);
+  align-items: start;
+  padding: 11px 10px;
+  border-radius: var(--radio);
+}
+.contrato + .contrato::before { content: ""; position: absolute; top: 0; left: 10px; right: 10px; height: 1px; background: var(--borde); }
+.contrato:hover { background: var(--relleno); }
+.contrato-fecha {
+  padding: 5px 0 6px;
+  border-radius: var(--radio);
+  background: var(--banda);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.contrato-fecha strong { display: block; font: 650 12.5px/1.25 var(--letra-titulo); white-space: nowrap; }
+.contrato-fecha span { display: block; font-size: 10.5px; line-height: 1.25; color: var(--texto-sec); }
+.contrato-fecha.cerca { background: var(--acento-tenue); }
+.contrato-fecha.cerca strong { color: var(--acento-texto); }
+.contrato-cuerpo { min-width: 0; }
+.objeto-texto {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.contrato .objeto {
+  display: block;
+  width: 100%;
+  font-size: var(--txt-md);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--texto);
+}
+.contrato .objeto:hover, .contrato .objeto:focus-visible { color: var(--acento-texto); }
+.contrato .detalle { margin-top: 3px; font-size: 12px; line-height: 1.5; color: var(--texto-sec); }
+.contrato .detalle .pill { margin: 0; vertical-align: 1px; }
+.contrato .cifra { padding-top: 1px; font: 600 13px/1.4 var(--letra-titulo); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pill.renueva, .pill.renueva.espera { font-size: 11px; background: var(--banda); color: var(--texto-sec); }
+.pill.renueva.sigue, .pill.renueva.gana { background: var(--acento-tenue); color: var(--acento-texto); }
+.pill.renueva.cambia { background: var(--ambar-tenue); color: var(--ambar); }
+.apilada + .contratos, .apilada + .tabla-escueta, .fila-barra + .tabla-escueta { margin-top: var(--e-3); }
+
+/* El contacto de un organismo: en una línea, debajo de las cifras. */
+.contacto-tira {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--e-3) 36px;
+  padding: 14px 20px;
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio-tarjeta);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-tarjeta);
   font-size: var(--txt-md);
 }
-.fila-ficha:first-child { border-top: 0; }
-.fila-ficha .objeto { color: var(--texto); }
-.fila-ficha .detalle { grid-column: 1; font-size: var(--txt-sm); color: var(--texto-sec); }
-.fila-ficha .cifra { grid-row: 1; grid-column: 2; font-variant-numeric: tabular-nums; color: var(--texto-sec); white-space: nowrap; }
+.contacto-dato { min-width: 0; overflow-wrap: anywhere; }
+.contacto-dato .contacto-etiqueta { display: block; font-size: 11.5px; }
+.contacto-dato a { font-weight: 500; color: var(--acento-texto); text-decoration: none; }
+.contacto-dato a:hover { text-decoration: underline; }
 
 /* --- Ficha (panel de detalle) ------------------------------------------------
  *
@@ -2129,8 +2180,10 @@ progress:not([value]) { opacity: .7; }
 .analitica-filtros .ventana.activa .t { color: var(--texto); }
 /* El tablero va sobre un gris muy suave, para que las tarjetas se despeguen con la sombra y
    no necesiten una línea alrededor. */
-.contenido:has(#vista-analitica:not([hidden])) { background: var(--fondo-tablero); }
-#vista-analitica { --texto-ter: var(--texto-grafica); }
+.contenido:has(#vista-analitica:not([hidden])),
+.contenido:has(#vista-organismo:not([hidden])),
+.contenido:has(#vista-competidor:not([hidden])) { background: var(--fondo-tablero); }
+#vista-analitica, #vista-organismo, #vista-competidor { --texto-ter: var(--texto-grafica); }
 
 .analitica { display: grid; gap: var(--e-4); transition: opacity var(--transicion); }
 /* Mientras llega otro rango, lo de antes se queda a la vista y apagado: no salta nada de
@@ -2585,7 +2638,14 @@ progress:not([value]) { opacity: .7; }
 /* Con el nombre encima, la barra solo acompaña: más fina y con las puntas redondas. */
 .fila-barra.apilada .barra { height: 5px; border-radius: 3px; }
 .fila-barra.apilada .barra-relleno { border-radius: 3px; }
-.etiqueta-detalle { margin-left: 7px; font-size: 11.5px; color: var(--texto-ter); }
+/* Lo suyo frente al mercado: la raya va por encima del carril, y su muestra en la leyenda. */
+.fila-barra.apilada.frente .barra, .cifra-clave .barra { position: relative; }
+.barra-marca { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--texto); box-shadow: 0 0 0 1.5px var(--panel); }
+.muestra.marca { width: 2px; height: 11px; border-radius: 1px; background: var(--texto); }
+.tt-clave.serie-marca { background: var(--texto); }
+.cifra-clave .barra { height: 5px; margin-top: 10px; border-radius: 3px; background: var(--banda); }
+.cifra-clave .barra .barra-relleno { border-radius: 3px; }
+.etiqueta-detalle { margin-left: 7px; white-space: nowrap; font-size: 11.5px; color: var(--texto-ter); }
 .fila-barra:hover .barra-relleno { filter: brightness(1.12); }
 .barra-parcial { opacity: .4; }
 
@@ -2938,18 +2998,6 @@ mark.resaltado {
 }
 .doc-nombre { word-break: break-word; }
 
-.contacto-organo {
-  display: grid;
-  gap: var(--e-2);
-  margin-top: var(--e-2);
-  font-size: var(--txt-sm);
-}
-.contacto-fila {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: var(--e-2);
-  align-items: baseline;
-}
 .contacto-etiqueta { color: var(--texto-sec); }
 
 @media print {
@@ -3011,6 +3059,9 @@ mark.resaltado {
     --sombra-2: 0 2px 6px rgb(7 14 52 / .08), 0 24px 60px rgb(7 14 52 / .18);
   }
 
+  /* Sin animaciones: lo que estaba escondido empieza la suya al imprimir, y la gráfica
+     salía con las barras en el primer fotograma, casi a cero. */
+  *, ::before, ::after { animation: none !important; transition: none !important; }
   html, body { height: auto; overflow: visible; background: #fff; }
   body {
     font-size: 11.5px;
@@ -3039,12 +3090,21 @@ mark.resaltado {
      cabe de todas formas. Las cifras clave sí van en rejilla para no comer media página. */
   .analitica, .mosaico, .mosaico.en-columnas { display: block; }
   .cifras-clave { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--e-2); }
-  .capitulo-titulo { break-after: avoid; page-break-after: avoid; }
   /* En papel no hay pestañas: salen los cuatro capítulos, cada uno con su título. */
   .analitica .capitulo[hidden] { display: block !important; }
   .analitica .capitulo-titulo { display: block; }
-  .detalle-cab { margin-top: var(--e-4); }
-  .contenido:has(#vista-analitica:not([hidden])) { background: #fff; }
+  .detalle-cab { break-before: page; page-break-before: always; margin-top: 0; }
+  /* WebKit no hace caso de `break-after: avoid` y dejaba el título solo al pie de la hoja.
+     Con el hueco de una tarjeta dentro, que el margen devuelve, se va con la que sigue. */
+  .analitica .capitulo-titulo {
+    padding-bottom: 340px;
+    margin-bottom: calc(var(--e-2) - 340px) !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .contenido:has(#vista-analitica:not([hidden])),
+  .contenido:has(#vista-organismo:not([hidden])),
+  .contenido:has(#vista-competidor:not([hidden])) { background: #fff; }
   .portada, .portada-fila { display: block; }
   .portada > *, .portada-fila > * { margin-bottom: var(--e-2); }
   .titulares { break-inside: avoid; page-break-inside: avoid; box-shadow: none; border-color: var(--borde-fuerte); }
@@ -3056,4 +3116,15 @@ mark.resaltado {
   }
   .bloque { border-color: var(--borde-fuerte); }
   .enlace-ficha { color: inherit; text-decoration: none; }
+  /* Las listas plegadas salen enteras: en el papel no hay botón que pulsar. */
+  .plegada > [hidden] { display: grid !important; }
+  /* Una lista entera no cabe en una hoja: que parta entre fila y fila, no toda a la siguiente. */
+  .bloque:has(.larga) { break-inside: auto; page-break-inside: auto; }
+  .bloque-cab { break-inside: avoid; page-break-inside: avoid; break-after: avoid; page-break-after: avoid; }
+  .objeto-texto { display: block; -webkit-line-clamp: none; }
+  /* Y la lista en bloque: dentro de un flex, WebKit —con el que imprime la app— corta los
+     renglones por la mitad y manda la lista entera a la hoja siguiente. */
+  .contratos { display: block; }
+  .contrato, .fila-barra { break-inside: avoid; page-break-inside: avoid; }
+  .contacto-tira { box-shadow: none; break-inside: avoid; page-break-inside: avoid; }
 }

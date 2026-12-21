@@ -250,7 +250,7 @@ function pintarSugerencia(perfil, s) {
   const lista = crear('ul');
   for (const e of s.ejemplos) {
     const li = crear('li');
-    li.append(enlaceTexto(recortar(e.objeto, 110), e.id), crear('p', 'pista',
+    li.append(enlaceObjeto(recortar(e.objeto, 110), e.id), crear('p', 'pista',
       [e.organo, e.importe_referencia ? fmtImporteCorto(e.importe_referencia) : '',
         fmtFecha(e.fecha_publicacion)].filter(Boolean).join(' · ')));
     lista.appendChild(li);

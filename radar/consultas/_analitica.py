@@ -1490,6 +1490,41 @@ def _titulares(datos: dict) -> list[dict]:
     return salida[:TITULARES]
 
 
+def _mezcla_de_criterios(pesos: list[tuple], minimo: int) -> dict:
+    """Cuánto pesan el precio, la técnica automática y el juicio de valor, de media.
+    `pesos` es (precio, técnico, subjetivo) de cada expediente; los dos últimos pueden faltar.
+
+    La MEDIA de cada criterio y no la mediana: las medias suman 100 y las medianas no. Con
+    la mitad de los pliegos sin juicio de valor, la mediana de ese es 0, y al repartir lo
+    que quedaba el precio salía al 93 % cuando pesa unos dos tercios.
+
+    Un precio a cero se queda fuera: no es que no cuente, es que el pliego lo publica
+    dentro de «criterios evaluables mediante fórmulas» y no hay forma de separarlo. En
+    software eran 1.609 de 14.161, casi todos de un sistema dinámico, y bajaban el precio
+    del 77 al 68 %.
+    """
+    mezclas = []
+    for precio, tecnico, subjetivo in pesos:
+        pp = float(precio)
+        if pp <= 0:
+            continue
+        ps = max(0.0, float(subjetivo or 0.0))
+        pt = float(tecnico) if tecnico is not None else max(0.0, 100.0 - pp)
+        auto = max(0.0, pt - ps)
+        # Sobre 100 en cada expediente: con varios anuncios, el máximo de cada peso puede
+        # salir de anuncios distintos y sumar más.
+        suma = pp + auto + ps
+        if suma > 0:
+            mezclas.append((pp / suma, auto / suma, ps / suma))
+    salida: dict = {"suficiente": len(mezclas) >= minimo, "expedientes": len(mezclas),
+                    "precio": None, "tecnico_auto": None, "subjetivo": None}
+    if salida["suficiente"]:
+        medias = [100.0 * sum(m[i] for m in mezclas) / len(mezclas) for i in range(3)]
+        salida.update(zip(("precio", "tecnico_auto", "subjetivo"),
+                          (round(x, 1) for x in medias)))
+    return salida
+
+
 MINIMO_COMPETENCIA = 10
 TRAMOS_COMPETENCIA = (
     (1, 1, "1 oferta"),
@@ -1554,7 +1589,7 @@ def _bloque_competencia(con, ambito, desde, hasta) -> dict:
     pyme_ganadas = pyme_sabidas = 0
     gana_mas_barato = gana_tecnica = comparables_precio = 0
     pesos_precio: list[float] = []
-    mezclas: list[tuple[float, float, float]] = []
+    pesos: list[tuple] = []
     solo_precio = 0
     tec_bajo_p = [0, 0]   # [gana_tecnica, total] cuando peso_precio < 60
     tec_alto_p = [0, 0]   # [gana_tecnica, total] cuando peso_precio >= 60
@@ -1596,15 +1631,8 @@ def _bloque_competencia(con, ambito, desde, hasta) -> dict:
                     cubo[0] += 1
         if f["peso_precio"] is not None:
             pp = float(f["peso_precio"])
-            ps = max(0.0, float(f["peso_subjetivo"] or 0.0))
-            pt_total = float(f["peso_tecnico"]) if f["peso_tecnico"] is not None else max(0.0, 100.0 - pp)
-            pt_auto = max(0.0, pt_total - ps)
             pesos_precio.append(pp)
-            # Sobre 100 en cada expediente: con varios anuncios, el máximo de cada peso
-            # puede salir de anuncios distintos y sumar más.
-            suma = pp + pt_auto + ps
-            if suma > 0:
-                mezclas.append((pp / suma, pt_auto / suma, ps / suma))
+            pesos.append((pp, f["peso_tecnico"], f["peso_subjetivo"]))
             if pp >= 95:
                 solo_precio += 1
 
@@ -1612,16 +1640,7 @@ def _bloque_competencia(con, ambito, desde, hasta) -> dict:
     pesos_precio.sort()
     dispersiones.sort()
 
-    # La MEDIA de cada criterio y no la mediana: las medias suman 100 y las medianas no.
-    # Con la mitad de los pliegos sin juicio de valor, la mediana de ese es 0, y al
-    # repartir lo que quedaba el precio salía al 93 % cuando pesa un 68 %.
-    criterios_mezcla: dict = {"suficiente": len(mezclas) >= MINIMO_COMPETENCIA,
-                              "expedientes": len(mezclas),
-                              "precio": None, "tecnico_auto": None, "subjetivo": None}
-    if criterios_mezcla["suficiente"]:
-        medias = [100.0 * sum(m[i] for m in mezclas) / len(mezclas) for i in range(3)]
-        criterios_mezcla.update(zip(("precio", "tecnico_auto", "subjetivo"),
-                                    (round(x, 1) for x in medias)))
+    criterios_mezcla = _mezcla_de_criterios(pesos, MINIMO_COMPETENCIA)
 
     baja_por_ofertas = []
     for i, (_, _, etiq) in enumerate(TRAMOS_COMPETENCIA):

@@ -69,6 +69,15 @@ class TestLaVersionNoSePuedeSeparar(unittest.TestCase):
         self.assertEqual(plist["CFBundleShortVersionString"], __version__)
         self.assertEqual(plist["CFBundleVersion"], __version__)
 
+    def test_la_app_declara_que_esta_en_espanol(self):
+        """Si no, los paneles del sistema («Guardar como») salen en inglés."""
+        with tempfile.TemporaryDirectory() as tmp:
+            contents = Path(tmp)
+            self.constructor.escribir_plist(contents, __version__)
+            plist = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(plist["CFBundleDevelopmentRegion"], "es")
+        self.assertEqual(plist["CFBundleLocalizations"], ["es"])
+
     def test_el_plist_trae_lo_que_hace_falta_para_arrancar(self):
         """Cuatro claves que, si faltan, fallan de formas que no se parecen a su causa.
 
