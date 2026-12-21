@@ -771,7 +771,7 @@ y compararlo con el presupuesto de todos inventaba bajas (medido: el 62 % de eso
 daba más de un 50 %). Con el detalle por lote, si están todos adjudicados se compara el
 total; si alguno quedó desierto, solo los adjudicados contra su propio presupuesto. Lo
 descargado antes de la 2.9.0 no trae ese detalle, así que sus anuncios con varios lotes
-se quedan fuera hasta que se vuelva a procesar ese histórico.
+se quedan fuera hasta que se releen con `python3 radar.py completar`.
 
 Para dar la de un organismo hay que pasar por las bajas de toda la IT, unos 70.000
 expedientes: 5 s con el disco en frío, nada más abrir la aplicación. Hasta la 2.10.0 lo
@@ -981,6 +981,7 @@ python3 radar.py export salida.csv            # exporta a CSV
 python3 radar.py programar                    # descarga automática cada mañana
 python3 radar.py estado                       # cifras y salud de las fuentes
 python3 radar.py doctor                       # ¿está todo en su sitio?
+python3 radar.py completar                    # rellena lo guardado con los ZIP ya descargados (una vez)
 python3 radar.py compactar                    # devuelve al disco lo que la base ocupa sin usar
 python3 radar.py actualizar --solo-comprobar  # ¿hay una versión nueva del programa?
 python3 radar.py actualizar                   # la instala
@@ -992,6 +993,15 @@ la base. Si cambias los términos de búsqueda, lo detecta y repasa todo igualme
 `match` siempre lo mira todo, para eso está. Esa pasada completa confirma lote a lote, así
 que mientras dura puedes seguir triando y escribiendo notas: antes tenía la base tomada
 todo el rato y lo que guardaras acababa en «la base de datos está ocupada».
+
+`completar` es para una sola vez, en una base con histórico de antes de la 2.9.0. Desde esa
+versión se leen el nº de ofertas, los criterios de adjudicación, las prórrogas, el contacto
+del órgano y el importe de cada lote, pero solo en lo que entraba a partir de ahí: de 533
+anuncios de la bandeja, 9 tenían el nº de ofertas y «¿Cuántos compiten?» salía vacío. El
+dato estaba en los ZIP de `data/cache`, y esto los relee: no descarga nada, no crea fichas
+ni cambia coincidencias, y se puede seguir triando mientras corre. Lo que ya se sabía no se
+pisa, y los datos del resultado solo se copian si el ganador es el mismo. Con
+`completar 2025,2026` mira solo esos años.
 
 `compactar` es para de vez en cuando. SQLite no encoge el fichero cuando una ficha se
 reescribe, y con las republicaciones de PLACSP el espacio sin usar se acumula; además
@@ -1150,6 +1160,16 @@ caja por tipo de término, una palabra por línea. Antes de guardar, **«Ver qu�
 cambiaría»** te dice cuántas licitaciones entran y salen con los términos nuevos, con
 ejemplos: cambiar una palabra a ciegas sobre más de cien mil registros es la forma más
 rápida de llenar la bandeja de ruido.
+
+**«Términos que quizá te faltan»**, debajo de los perfiles, busca lo contrario: lo parecido
+que hoy **no** entra. Compara las coincidencias de cada perfil con el resto del mercado IT y
+propone dos cosas: otras formas de escribir un término fuerte («proteccion de correo» cuando
+buscas «proteccion del correo electronico») y palabras que acompañan a lo que ya entra y casi
+no salen fuera, como una marca («proofpoint»). Cada propuesta dice cuántos expedientes
+traería, con tus exclusiones y tu importe mínimo aplicados, y enseña ejemplos. **Añadir** la
+escribe en su caja sin guardar nada; **No me sirve** hace que no vuelva a salir. Son
+propuestas: alguna será ruido, y para eso están los ejemplos. Solo aprende de lo que entra
+por un término fuerte, y no de lo que has descartado.
 
 Al guardar se reevalúa todo lo descargado sin volver a bajar nada. Se guarda una copia
 del fichero anterior en `config/perfiles.anterior.json`.

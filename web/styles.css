@@ -1768,6 +1768,31 @@ progress:not([value]) { opacity: .7; }
 .campo-num { display: flex; align-items: center; gap: var(--e-2); font-size: var(--txt-md); }
 .campo-num input { width: 120px; }
 
+/* Lo parecido que no entra: una tarjeta por propuesta, con sus ejemplos. */
+.sugerencias {
+  padding: var(--e-4);
+  background: var(--relleno);
+  border-radius: var(--radio-xl);
+}
+.sugerencias-cab {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--e-4); flex-wrap: wrap;
+}
+.sugerencias-cab > div { flex: 1 1 320px; }
+.sugerencias h4 { margin: var(--e-4) 0 var(--e-2); }
+.sugerencia {
+  margin-top: var(--e-2);
+  padding: var(--e-3);
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio-xl);
+  font-size: var(--txt-md);
+}
+.sugerencia-terminos { color: var(--texto); font-weight: 600; }
+.sugerencia ul { margin: var(--e-3) 0; padding: 0; list-style: none; }
+.sugerencia li { margin-bottom: var(--e-2); }
+.sugerencia .botones { display: flex; gap: var(--e-2); flex-wrap: wrap; }
+
 .acciones-ajustes { display: flex; align-items: center; gap: var(--e-3); margin: var(--e-4) 0; flex-wrap: wrap; }
 .previsualizacion {
   padding: var(--e-4);

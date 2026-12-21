@@ -632,14 +632,20 @@ class Licitacion:
         serializado = json.dumps(relevante, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(serializado.encode("utf-8")).hexdigest()
 
+    @property
+    def documentos_json(self) -> str | None:
+        return json.dumps(self.documentos, ensure_ascii=False) if self.documentos else None
+
+    @property
+    def adjudicatario_pyme_int(self) -> int | None:
+        return None if self.adjudicatario_pyme is None else int(bool(self.adjudicatario_pyme))
+
     def a_fila(self) -> dict:
         d = asdict(self)
         d["cpv"] = " ".join(self.cpv)
         d["urls_pliegos"] = json.dumps(self.urls_pliegos, ensure_ascii=False)
-        d["documentos"] = json.dumps(self.documentos, ensure_ascii=False) if self.documentos else None
-        d["adjudicatario_pyme"] = (
-            None if self.adjudicatario_pyme is None else int(bool(self.adjudicatario_pyme))
-        )
+        d["documentos"] = self.documentos_json
+        d["adjudicatario_pyme"] = self.adjudicatario_pyme_int
         d["raw"] = json.dumps(self.raw, ensure_ascii=False, default=str)
         d["huella"] = self.huella()
         d["texto_busqueda"] = self.texto_busqueda

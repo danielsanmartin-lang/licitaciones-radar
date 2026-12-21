@@ -470,6 +470,33 @@ def _estimar_fechas_de_fin(con, anios_txt: list[str]) -> int:
     return 0
 
 
+def cmd_completar(args) -> int:
+    """Rellena con los ZIP de la caché lo que un radar anterior a la 2.9.0 no leía."""
+    from radar import busqueda, completar
+
+    try:
+        anios = sorted({int(a) for t in args.anios for a in t.split(",") if a.strip()})
+    except ValueError:
+        print("Los años van como números: completar 2024,2025,2026", file=sys.stderr)
+        return 2
+    if not busqueda.adquirir("cli"):
+        print("Hay una búsqueda en marcha; espera a que termine.", file=sys.stderr)
+        return 1
+    con = db.conectar(args.bd)
+    try:
+        print("Releyendo los ZIP descargados (varios minutos por año; no se baja nada)…")
+        r = completar.completar(con, anios=anios, avisar=lambda t: print(t, flush=True))
+    finally:
+        con.close()
+        busqueda.liberar()
+    if not r["zips"]:
+        print("No hay ningún ZIP de PLACSP en data/cache. Para traer el histórico:\n"
+              "  python3 radar.py ingest --backfill 2024,2025,2026")
+        return 1
+    print(f"Hecho: {r['escritas']:,} anuncios rellenados.".replace(",", "."))
+    return 0
+
+
 def _en_lotes(iterable, tam: int):
     lote = []
     for x in iterable:
@@ -721,6 +748,12 @@ def main(argv=None) -> int:
     s = sub.add_parser("clasificar",
                        help="reclasifica por temática todo lo ya descargado (un minuto)")
     s.set_defaults(func=cmd_clasificar)
+
+    s = sub.add_parser("completar",
+                       help="relee los ZIP ya descargados para rellenar nº de ofertas, "
+                            "criterios, prórrogas y contacto en lo guardado (una vez)")
+    s.add_argument("anios", nargs="*", metavar="AÑO", help="p.ej. 2024,2025; sin nada, todos")
+    s.set_defaults(func=cmd_completar)
 
     s = sub.add_parser("compactar",
                        help="devuelve al disco el espacio que la base ocupa sin usar "

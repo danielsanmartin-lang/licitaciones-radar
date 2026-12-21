@@ -22,7 +22,7 @@ STDLIB_PERMITIDA = {
     "__future__", "argparse", "ast", "csv", "dataclasses", "datetime", "gzip",
     "hashlib", "http", "io", "json", "logging", "os", "pathlib", "re", "sqlite3",
     "ssl", "sys", "tempfile", "threading", "time", "typing", "unicodedata",
-    "unittest", "urllib", "webbrowser", "xml", "zipfile", "collections",
+    "unittest", "urllib", "webbrowser", "xml", "zipfile", "collections", "concurrent",
     "functools", "itertools", "shutil", "textwrap", "plistlib", "subprocess",
     "getpass", "signal", "importlib", "math", "contextlib", "errno", "builtins", "types",
     # Solo en las pruebas: la base variada de `test_desglose`, con semilla fija.
