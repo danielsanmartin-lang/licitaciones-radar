@@ -62,7 +62,7 @@ NOMBRES = """
     _bloque_renovaciones _cambios_de_proveedor _casa_busqueda_prospeccion _cifras_de
     _clasificar_bajas _clasificar_plazos _clave_expediente _clave_mejor_fin
     _clave_organo _claves _codigos_cpv _columnas_bandeja_excel _columnas_prospeccion
-    _como_compra _comparacion _condicion_fase _condicion_viva _condiciones
+    _como_compra _condicion_fase _condicion_viva _condiciones
     _condiciones_mas_filtros _condiciones_otras _consultas_enlazadas _corte_de_datos
     _cpv_por_expediente _criterios_texto _dd_mm_aaaa _dias_de_consultas _dias_desde
     _dias_restantes _divisiones_cpv _donde_te_gano _emparejar_nifs _empresas_que_casan

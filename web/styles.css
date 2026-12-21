@@ -63,8 +63,18 @@
   --violeta: #6b62d6;
   --violeta-tenue: rgb(127 119 221 / .14);
 
-  /* Series de gráficas: la paleta categórica validada que usa Zepo Desk. */
-  --serie-1: #2a78d6;
+  /* Series de gráficas: la paleta categórica de Zepo Desk, con la primera en el azul de
+     la casa en lugar de un celeste. Validada otra vez con ella, en claro y en oscuro.
+     `--tono-2` y `--tono-3` son el mismo azul rebajado, para las partes de un todo;
+     `--banda`, el gris de «lo normal»; y `--texto-grafica`, un gris que sí se lee en los
+     ejes (4,2:1; el de `--texto-ter` se queda en 2,8). */
+  --serie-1: #2a50e0;
+  --tono-2: #7f9bf0;
+  --tono-3: #c5d1fa;
+  --banda: rgb(11 16 48 / .07);
+  --texto-grafica: #737a96;
+  --fondo-tablero: #f6f7fb;
+  --segmento-activo: #ffffff;
   --serie-2: #eb6834;
   --serie-3: #1baf7a;
   /* La 4 y la 5 solo las usa la cuota de mercado (cinco empresas y «Otros»). Validadas
@@ -73,17 +83,17 @@
      cifras escritas en la leyenda. */
   --serie-4: #eda100;
   --serie-5: #e87ba4;
-  /* La rampa secuencial azul del mapa y del mapa de calor, de menos a más: pasos 100,
-     250, 400, 550 y 700. En oscuro el ancla se invierte (lo poco se funde con el fondo
+  /* La rampa secuencial del mapa y del mapa de calor, de menos a más: el azul de la serie
+     1 aclarado y oscurecido. En oscuro el ancla se invierte (lo poco se funde con el fondo
      oscuro), con su propia tinta dentro: la de más contraste APCA en cada paso. */
-  --sec-1: #cde2fb;
-  --sec-2: #86b6ef;
-  --sec-3: #3987e5;
-  --sec-4: #1c5cab;
-  --sec-5: #0d366b;
+  --sec-1: #dbe3fd;
+  --sec-2: #a8b9f8;
+  --sec-3: #6783f0;
+  --sec-4: #2a50e0;
+  --sec-5: #16309a;
   --tinta-sec-1: #0b1030;
   --tinta-sec-2: #0b1030;
-  --tinta-sec-3: #ffffff;
+  --tinta-sec-3: #0b1030;
   --tinta-sec-4: #ffffff;
   --tinta-sec-5: #ffffff;
   /* El gris de lo que no se trabaja (lo cerrado de la cartera) y uno más claro para lo
@@ -118,7 +128,9 @@
   --radio-lg: 12px;
   --radio-xl: 16px;
   --radio-pill: 999px;
+  --radio-tarjeta: 18px;
 
+  --sombra-tarjeta: 0 1px 2px rgb(7 14 52 / .04), 0 12px 32px -12px rgb(7 14 52 / .10);
   --sombra-1: 0 1px 2px rgb(7 14 52 / .06), 0 8px 24px rgb(7 14 52 / .08);
   --sombra-2: 0 2px 6px rgb(7 14 52 / .08), 0 24px 60px rgb(7 14 52 / .18);
   --borde-luz: transparent;
@@ -164,25 +176,32 @@
     --violeta: #a39cf0;
     --violeta-tenue: rgb(163 156 240 / .16);
 
-    --serie-1: #3987e5;
+    --serie-1: #6d86ff;
+  --tono-2: #4a5fc4;
+  --tono-3: #343f7c;
+  --banda: rgb(232 234 250 / .08);
+  --texto-grafica: #8c92b3;
+  --fondo-tablero: #0f1226;
+  --segmento-activo: #3a4178;
     --serie-2: #d95926;
     --serie-3: #199e70;
     --serie-4: #c98500;
     --serie-5: #d55181;
-    --sec-1: #104281;
-    --sec-2: #1c5cab;
-    --sec-3: #3987e5;
-    --sec-4: #86b6ef;
-    --sec-5: #cde2fb;
+    --sec-1: #2b3670;
+    --sec-2: #3f53b0;
+    --sec-3: #6d86ff;
+    --sec-4: #a3b3ff;
+    --sec-5: #dbe2ff;
     --tinta-sec-1: #ffffff;
     --tinta-sec-2: #ffffff;
-    --tinta-sec-3: #ffffff;
+    --tinta-sec-3: #0b1030;
     --tinta-sec-4: #0b1030;
     --tinta-sec-5: #0b1030;
     --serie-gris: #4a5078;
     --serie-gris-2: #33385c;
 
-    --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
+    --sombra-tarjeta: 0 16px 40px -16px rgb(0 0 0 / .5);
+  --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
     --sombra-2: 0 2px 6px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
     --borde-luz: rgb(255 255 255 / .05);
   }
@@ -217,24 +236,31 @@
   --violeta: #a39cf0;
   --violeta-tenue: rgb(163 156 240 / .16);
 
-  --serie-1: #3987e5;
+  --serie-1: #6d86ff;
+  --tono-2: #4a5fc4;
+  --tono-3: #343f7c;
+  --banda: rgb(232 234 250 / .08);
+  --texto-grafica: #8c92b3;
+  --fondo-tablero: #0f1226;
+  --segmento-activo: #3a4178;
   --serie-2: #d95926;
   --serie-3: #199e70;
   --serie-4: #c98500;
   --serie-5: #d55181;
-  --sec-1: #104281;
-  --sec-2: #1c5cab;
-  --sec-3: #3987e5;
-  --sec-4: #86b6ef;
-  --sec-5: #cde2fb;
+  --sec-1: #2b3670;
+  --sec-2: #3f53b0;
+  --sec-3: #6d86ff;
+  --sec-4: #a3b3ff;
+  --sec-5: #dbe2ff;
   --tinta-sec-1: #ffffff;
   --tinta-sec-2: #ffffff;
-  --tinta-sec-3: #ffffff;
+  --tinta-sec-3: #0b1030;
   --tinta-sec-4: #0b1030;
   --tinta-sec-5: #0b1030;
   --serie-gris: #4a5078;
   --serie-gris-2: #33385c;
 
+  --sombra-tarjeta: 0 16px 40px -16px rgb(0 0 0 / .5);
   --sombra-1: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
   --sombra-2: 0 2px 6px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
   --borde-luz: rgb(255 255 255 / .05);
@@ -2068,8 +2094,8 @@ progress:not([value]) { opacity: .7; }
 
 /* --- Analítica -----------------------------------------------------------
  *
- * Un tablero como los de Zepo Desk: una fila de cifras clave y, debajo, tarjetas de
- * gráfica (`ChartCard`): esquinas de 16, línea y sombra suave, el título en negrita y la
+ * Un tablero como los de Zepo Desk: una portada con titulares y cifras clave y, debajo,
+ * tarjetas de gráfica (`ChartCard`): esquinas de 18, línea y sombra suave, el título en negrita y la
  * pregunta debajo en gris. Las marcas siguen la guía de visualización: columnas de 24 px
  * como mucho y barras de 10, esquinas de 4 solo en el extremo del dato, rejilla en hilo de
  * 1 px, y el color de la serie solo en la marca; las cifras van en color de texto.
@@ -2086,10 +2112,9 @@ progress:not([value]) { opacity: .7; }
   flex-wrap: wrap;
   margin: 0 calc(-1 * var(--e-2)) var(--e-3);
   padding: var(--e-2);
-  background: color-mix(in srgb, var(--fondo) 92%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--borde);
+  background: color-mix(in srgb, var(--fondo-tablero) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 .analitica-filtros {
   display: flex;
@@ -2097,36 +2122,17 @@ progress:not([value]) { opacity: .7; }
   gap: var(--e-2);
   flex-wrap: wrap;
 }
-.analitica-filtros .ventanas { margin: 0; }
-.analitica-capitulos {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.analitica-cap-btn {
-  padding: 4px 10px;
-  border: 0;
-  border-radius: var(--radio-pill);
-  background: var(--relleno);
-  color: var(--texto-sec);
-  font: inherit;
-  font-size: var(--txt-xs);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background var(--transicion), color var(--transicion);
-}
-.analitica-cap-btn:hover { background: var(--activo); color: var(--acento-texto); }
-.analitica-capitulo {
-  margin: var(--e-4) 0 0;
-  font: 700 var(--txt-sm)/1.2 var(--letra-titulo);
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  color: var(--texto-ter);
-}
-.analitica-capitulo:first-of-type { margin-top: var(--e-2); }
+/* El periodo, como un control segmentado: se elige uno y solo uno. */
+.analitica-filtros .ventanas { margin: 0; gap: 0; padding: 3px; border-radius: 10px; background: var(--banda); }
+.analitica-filtros .ventana { background: transparent; }
+.analitica-filtros .ventana.activa { background: var(--segmento-activo); box-shadow: 0 1px 3px rgb(7 14 52 / .14); }
+.analitica-filtros .ventana.activa .t { color: var(--texto); }
+/* El tablero va sobre un gris muy suave, para que las tarjetas se despeguen con la sombra y
+   no necesiten una línea alrededor. */
+.contenido:has(#vista-analitica:not([hidden])) { background: var(--fondo-tablero); }
+#vista-analitica { --texto-ter: var(--texto-grafica); }
 
-.analitica { display: grid; gap: var(--e-3); transition: opacity var(--transicion); }
+.analitica { display: grid; gap: var(--e-4); transition: opacity var(--transicion); }
 /* Mientras llega otro rango, lo de antes se queda a la vista y apagado: no salta nada de
    sitio y se ve qué va a cambiar. */
 .analitica.recargando { opacity: .45; pointer-events: none; }
@@ -2136,7 +2142,7 @@ progress:not([value]) { opacity: .7; }
    alturas distintas. El hueco vertical va dentro de las filas que ocupa cada tarjeta. */
 .mosaico {
   display: grid;
-  gap: var(--e-3);
+  gap: var(--e-4);
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
 }
@@ -2148,22 +2154,76 @@ progress:not([value]) { opacity: .7; }
 /* Los calendarios de doce meses cruzan las dos columnas (`aTodoAncho`). */
 .mosaico.en-columnas > .bloque-ancho { grid-column: 1 / -1; }
 
+/* La portada: titulares, cifras clave y tres filas de dos tarjetas. */
+.portada { display: grid; gap: var(--e-4); }
+.portada-fila { display: flex; flex-wrap: wrap; gap: var(--e-4); }
+.portada-fila > * { flex: 1 1 380px; min-width: 0; }
+/* Las dos tarjetas de una fila miden lo mismo: la gráfica de la más corta crece para
+   llenarla y el pie se queda abajo. */
+.portada-fila > .bloque { display: flex; flex-direction: column; }
+.portada-fila > .bloque > .boton-sec { align-self: flex-start; }
+.portada-fila > .bloque > .metodo { margin-top: auto; }
+.portada-fila > .bloque > .metodo, .portada-fila > .bloque > .leyenda { flex: none; }
+.portada-fila > .bloque > .leyenda { margin-bottom: var(--e-3); }
+.portada-fila .columnas { flex: 1; display: flex; flex-direction: column; }
+.portada-fila .col-area { flex: 1; height: auto; min-height: 190px; }
+.portada-fila .apilada + .tabla-escueta { margin: var(--e-4) 0 var(--e-3); }
+.portada-fila .apilada-leyenda { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.portada-fila.desigual > :first-child { flex: 1.7 1 480px; }
+.portada-fila.desigual > :last-child { flex: 1 1 320px; }
+
+/* Los titulares: tres frases en una sola tarjeta. */
+.titulares {
+  display: flex;
+  flex-wrap: wrap;
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio-tarjeta);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-tarjeta);
+  overflow: hidden;
+}
+.titular-frase {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px 22px;
+  border: 0;
+  background: transparent;
+  /* La raya entre frases, por fuera del borde: así vale igual en fila que en columna. */
+  box-shadow: 1px 1px 0 var(--borde);
+  font: inherit;
+  color: var(--texto-sec);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transicion);
+}
+.titular-frase:hover { background: var(--relleno); }
+.titular-frase:focus-visible { outline: 2px solid var(--acento); outline-offset: -3px; }
+.titular-frase strong {
+  font: 600 16px/1.35 var(--letra-titulo);
+  letter-spacing: -.012em;
+  color: var(--texto);
+  text-wrap: balance;
+}
+
 /* Las cifras clave: fichas de cifra que llevan a su tarjeta. */
 .cifras-clave {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--e-2);
-  margin-bottom: var(--e-1);
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--e-4);
 }
 .cifra-clave {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--e-3) var(--e-4);
+  padding: 16px 18px;
   background: var(--panel);
   border: 1px solid var(--borde);
-  border-radius: var(--radio-xl);
-  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-1);
+  border-radius: var(--radio-tarjeta);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-tarjeta);
   text-align: left;
   font: inherit;
   color: inherit;
@@ -2174,19 +2234,67 @@ progress:not([value]) { opacity: .7; }
 /* Las de las fichas no llevan a ningún sitio: sin el aviso de que se pueden pulsar. */
 .cifra-clave.fija { cursor: default; }
 .cifra-clave.fija:hover { border-color: var(--borde); transform: none; }
-.cifra-clave .t { font-size: var(--txt-xs); color: var(--texto-ter); }
+.cifra-clave .t { font-size: 12.5px; color: var(--texto-sec); }
 /* Cifras proporcionales y no tabulares: a este tamaño, con `tabular-nums` un «121» se ve
    desencajado. Las tabulares se quedan para lo que va en columna. */
-.cifra-clave .n { font: 600 24px/30px var(--letra-titulo); letter-spacing: -0.01em; }
-.cifra-clave .s { font-size: var(--txt-xs); color: var(--texto-sec); }
+.cifra-clave .n { font: 650 28px/1.2 var(--letra-titulo); letter-spacing: -.03em; }
+.cifra-clave .s { font-size: 11.5px; color: var(--texto-sec); }
+
+/* La tendencia de la cifra, al fondo de la ficha para que las cuatro queden a la par. */
+.chispa { position: relative; height: 44px; margin-top: auto; }
+.cifra-clave .chispa { top: 6px; }
+.chispa-zona { position: relative; }
+.chispa-zona .linea-punto { opacity: 0; }
+.chispa-zona .linea-punto.ultimo, .chispa-zona:hover .linea-punto { opacity: 1; }
+
+/* Las filas de «El contrato típico»: la cifra a la izquierda y su carril a la derecha. */
+.tira {
+  display: grid;
+  grid-template-columns: 112px 1fr;
+  gap: var(--e-4);
+  align-items: center;
+  padding: 8px;
+  margin: 0 -8px;
+  border-radius: var(--radio);
+}
+.tira.pulsable:hover { background: var(--relleno); }
+.tira.pulsable:focus-visible { outline: 2px solid var(--acento); outline-offset: -2px; }
+.tira-nombre { display: block; font-size: var(--txt-sm); color: var(--texto-sec); }
+.tira-valor { font: 650 16px/1.25 var(--letra-titulo); letter-spacing: -.015em; }
+.tira-grafica { padding: 8px 14px 0 8px; }
+.tira-carril { position: relative; height: 6px; border-radius: 3px; background: var(--banda); }
+.tira-centro { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--tono-2); }
+.tira-punto {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  margin: -6.5px 0 0 -6.5px;
+  border-radius: 50%;
+  background: var(--serie-1);
+  box-shadow: 0 0 0 2.5px var(--panel);
+}
+.tira-pies { position: relative; height: 17px; margin-top: 5px; font-size: var(--txt-xs); color: var(--texto-ter); font-variant-numeric: tabular-nums; }
+.tira-pie { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.tira-pie.izquierda { transform: translateX(calc(-100% + 8px)); }
+.tira-pie.derecha { transform: translateX(-8px); }
+
+/* El detalle: un capítulo cada vez. */
+.detalle-cab { display: flex; align-items: center; justify-content: space-between; gap: var(--e-3); flex-wrap: wrap; margin-top: var(--e-5); }
+.detalle-cab h2 { font: 650 var(--txt-xl)/1.2 var(--letra-titulo); letter-spacing: -.02em; }
+.segmentos.capitulos { background: var(--banda); padding: 3px; border-radius: 10px; flex-wrap: wrap; }
+.segmentos.capitulos button { padding: 5px 12px; border-radius: 8px; }
+.segmentos.capitulos button.activo, .bloque .segmentos button.activo { background: var(--segmento-activo); }
+/* El título del capítulo ya está en la pestaña; solo hace falta en el PDF. */
+.capitulo-titulo { display: none; margin: var(--e-4) 0 var(--e-2); font: 650 var(--txt-lg)/1.2 var(--letra-titulo); }
 
 /* La tarjeta. */
 .bloque {
-  padding: var(--e-4) var(--e-4) var(--e-3);
+  padding: 18px 20px 16px;
   background: var(--panel);
   border: 1px solid var(--borde);
-  border-radius: var(--radio-xl);
-  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-1);
+  border-radius: var(--radio-tarjeta);
+  box-shadow: inset 0 1px 0 var(--borde-luz), var(--sombra-tarjeta);
   scroll-margin-top: var(--e-4);
 }
 /* La tarjeta a la que se acaba de saltar desde una cifra clave: un anillo de acento que se
@@ -2213,8 +2321,8 @@ progress:not([value]) { opacity: .7; }
 }
 .territorio-cuerpo { margin-top: var(--e-1); }
 .territorio-barras { margin-top: var(--e-2); }
-.bloque h3 { font-size: var(--txt-base); font-weight: 600; }
-.bloque .pregunta { margin-top: 2px; font-size: 11.5px; color: var(--texto-ter); }
+.bloque h3 { font-size: 14px; font-weight: 600; letter-spacing: -.005em; }
+.bloque .pregunta { margin-top: 2px; font-size: 12px; color: var(--texto-sec); }
 .bloque h4 {
   margin: var(--e-4) 0 var(--e-1);
   font-size: var(--txt-xs);
@@ -2228,7 +2336,7 @@ progress:not([value]) { opacity: .7; }
 
 /* La cifra que responde a la tarjeta, encima de su gráfica. */
 .titular { display: flex; align-items: baseline; gap: var(--e-2); flex-wrap: wrap; margin-bottom: var(--e-3); }
-.titular-valor { font: 600 var(--txt-2xl)/1.1 var(--letra-titulo); letter-spacing: -0.02em; }
+.titular-valor { font: 650 28px/1.1 var(--letra-titulo); letter-spacing: -.03em; }
 .titular-pie { font-size: var(--txt-sm); color: var(--texto-sec); }
 
 .bloque-vacio {
@@ -2275,7 +2383,9 @@ progress:not([value]) { opacity: .7; }
 
 /* --- Columnas --------------------------------------------------------------- */
 
-.columnas { padding-left: 34px; margin-top: var(--e-1); }
+/* El margen de arriba es para la cifra de la columna más alta, que se sale de la caja. */
+.columnas { padding-left: 34px; margin-top: 20px; }
+.columnas.sin-eje { padding-left: 0; }
 .col-area { position: relative; height: 180px; }
 /* La rejilla: hilos de 1 px, uno por marca redonda del eje, y la cifra a la izquierda. */
 .col-guia {
@@ -2316,6 +2426,9 @@ progress:not([value]) { opacity: .7; }
   transform-origin: bottom;
   animation: crecer-col 240ms cubic-bezier(.2, .8, .2, 1);
 }
+/* Lo que da contexto y no es de lo que se habla (los meses que aún quedan lejos). */
+.col-barra.apagada { background: var(--serie-gris); }
+.col:hover .col-barra.apagada, .col:focus-visible .col-barra.apagada { background: var(--serie-1); }
 .col-barra.mediana {
   background: var(--acento);
   box-shadow: 0 0 0 2px var(--acento-tenue);
@@ -2345,6 +2458,41 @@ progress:not([value]) { opacity: .7; }
   stroke-width: 2;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+/* Los trazos de `lineas` y de `chispa`. */
+.trazo-linea { fill: none; stroke: var(--serie-1); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chispa .trazo-linea { stroke-width: 2; }
+.trazo-relleno { fill: var(--serie-1); opacity: .1; }
+/* Con un hilo alrededor: donde los dos años coinciden la banda no tendría grosor. */
+.trazo-banda { fill: var(--banda); stroke: var(--banda); stroke-width: 1.5; }
+.linea-punto {
+  position: absolute;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  margin: 0 0 -4.5px -4.5px;
+  border-radius: 50%;
+  background: var(--serie-1);
+  box-shadow: 0 0 0 2px var(--panel);
+  pointer-events: none;
+}
+.linea-punto.parcial { background: var(--panel); box-shadow: inset 0 0 0 2px var(--serie-1), 0 0 0 2px var(--panel); }
+.linea-valor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: var(--txt-md);
+  font-weight: 600;
+  letter-spacing: -.01em;
+  pointer-events: none;
+}
+.eje-pie { display: block; font-size: 10.5px; opacity: .85; }
+@media (prefers-reduced-motion: no-preference) {
+  /* La línea aparece de izquierda a derecha. Con un recorte y no con `stroke-dasharray`:
+     con el trazo sin escalar, la longitud del guion no es la del camino. */
+  .trazo-linea, .trazo-relleno { animation: descubrir 700ms cubic-bezier(.3, .7, .2, 1) both; }
+  @keyframes descubrir { from { clip-path: inset(-10% 100% -10% 0); } to { clip-path: inset(-10% -2% -10% 0); } }
 }
 .col-linea polyline.col-linea-parcial { stroke-dasharray: 4 3; opacity: .85; }
 .col-puntos { pointer-events: none; }
@@ -2388,6 +2536,9 @@ progress:not([value]) { opacity: .7; }
 .muestra { display: inline-block; flex: none; }
 .muestra.rect { width: 10px; height: 10px; border-radius: 3px; }
 .muestra.linea { width: 14px; height: 2px; border-radius: 1px; }
+.muestra.banda { background: var(--serie-gris); opacity: .55; }
+.muestra.tono-2, .apilada-seg.tono-2, .tt-clave.tono-2 { background: var(--tono-2); }
+.muestra.tono-3, .apilada-seg.tono-3 { background: var(--tono-3); }
 .muestra.serie-1, .apilada-seg.serie-1 { background: var(--serie-1); }
 .muestra.serie-2, .apilada-seg.serie-2 { background: var(--serie-2); }
 .muestra.serie-3, .apilada-seg.serie-3 { background: var(--serie-3); }
@@ -2429,8 +2580,12 @@ progress:not([value]) { opacity: .7; }
 .fila-barra .valor { text-align: right; color: var(--texto); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* El carril es casi invisible: lo que se lee es la barra, que crece desde la izquierda con
    el extremo del dato redondeado y la base recta. */
-.barra { height: 10px; background: var(--relleno); border-radius: 0 4px 4px 0; }
+.barra { height: 8px; background: var(--relleno); border-radius: 0 4px 4px 0; }
 .barra-relleno { height: 100%; min-width: 2px; background: var(--serie-1); border-radius: 0 4px 4px 0; }
+/* Con el nombre encima, la barra solo acompaña: más fina y con las puntas redondas. */
+.fila-barra.apilada .barra { height: 5px; border-radius: 3px; }
+.fila-barra.apilada .barra-relleno { border-radius: 3px; }
+.etiqueta-detalle { margin-left: 7px; font-size: 11.5px; color: var(--texto-ter); }
 .fila-barra:hover .barra-relleno { filter: brightness(1.12); }
 .barra-parcial { opacity: .4; }
 
@@ -2679,7 +2834,6 @@ progress:not([value]) { opacity: .7; }
 
 /* La comparación con el año anterior, debajo de la cifra: en color de texto, porque
    «sube» no siempre es bueno (una baja que sube es margen que se pierde). */
-.cifra-clave .comparado { font-size: var(--txt-xs); color: var(--texto-sec); }
 
 /* El calendario de renovaciones de Vencimientos va en su propia tarjeta. */
 #calendario-vencimientos:empty { display: none; }
@@ -2829,24 +2983,31 @@ mark.resaltado {
     --turquesa-tenue: rgb(123 233 228 / .28);
     --violeta: #6b62d6;
     --violeta-tenue: rgb(127 119 221 / .14);
-    --serie-1: #2a78d6;
+    --serie-1: #2a50e0;
+  --tono-2: #7f9bf0;
+  --tono-3: #c5d1fa;
+  --banda: rgb(11 16 48 / .07);
+  --texto-grafica: #737a96;
+  --fondo-tablero: #f6f7fb;
+  --segmento-activo: #ffffff;
     --serie-2: #eb6834;
     --serie-3: #1baf7a;
     --serie-4: #eda100;
     --serie-5: #e87ba4;
-    --sec-1: #cde2fb;
-    --sec-2: #86b6ef;
-    --sec-3: #3987e5;
-    --sec-4: #1c5cab;
-    --sec-5: #0d366b;
+    --sec-1: #dbe3fd;
+    --sec-2: #a8b9f8;
+    --sec-3: #6783f0;
+    --sec-4: #2a50e0;
+    --sec-5: #16309a;
     --tinta-sec-1: #0b1030;
     --tinta-sec-2: #0b1030;
-    --tinta-sec-3: #ffffff;
+    --tinta-sec-3: #0b1030;
     --tinta-sec-4: #ffffff;
     --tinta-sec-5: #ffffff;
     --serie-gris: #b4b8ca;
     --serie-gris-2: #dcdee8;
-    --sombra-1: 0 1px 2px rgb(7 14 52 / .06), 0 8px 24px rgb(7 14 52 / .08);
+    --sombra-tarjeta: 0 1px 2px rgb(7 14 52 / .04), 0 12px 32px -12px rgb(7 14 52 / .10);
+  --sombra-1: 0 1px 2px rgb(7 14 52 / .06), 0 8px 24px rgb(7 14 52 / .08);
     --sombra-2: 0 2px 6px rgb(7 14 52 / .08), 0 24px 60px rgb(7 14 52 / .18);
   }
 
@@ -2863,7 +3024,7 @@ mark.resaltado {
   .vista-cabecera { padding-bottom: var(--e-3); }
 
   .lateral, .panel, .panel-fondo, .arranque, .adjudicadas, .carga, .avisos, .vista-icono, .atras,
-  .vista-acciones, .detalle-barra, .analitica-barra, .analitica-filtros, .analitica-capitulos,
+  .vista-acciones, .detalle-barra, .analitica-barra, .analitica-filtros,
   .segmentos, .tema-rapido, .filtros, .kpis, .metodo, .tt,
   .boton-pri, .boton-sec, .estrella, .mas { display: none !important; }
   .solo-impresion { display: block; }
@@ -2875,10 +3036,18 @@ mark.resaltado {
   }
   /* En bloque y no en rejilla: WebKit no respeta `break-inside` en los hijos de una
      rejilla, y las tarjetas se partían entre dos páginas. Una columna, que en A4 es lo que
-     cabe de todas formas. Las cifras clave sí van en rejilla 3×2 para no comer media página. */
+     cabe de todas formas. Las cifras clave sí van en rejilla para no comer media página. */
   .analitica, .mosaico, .mosaico.en-columnas { display: block; }
-  .cifras-clave { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--e-2); }
-  .analitica-capitulo { break-after: avoid; page-break-after: avoid; }
+  .cifras-clave { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--e-2); }
+  .capitulo-titulo { break-after: avoid; page-break-after: avoid; }
+  /* En papel no hay pestañas: salen los cuatro capítulos, cada uno con su título. */
+  .analitica .capitulo[hidden] { display: block !important; }
+  .analitica .capitulo-titulo { display: block; }
+  .detalle-cab { margin-top: var(--e-4); }
+  .contenido:has(#vista-analitica:not([hidden])) { background: #fff; }
+  .portada, .portada-fila { display: block; }
+  .portada > *, .portada-fila > * { margin-bottom: var(--e-2); }
+  .titulares { break-inside: avoid; page-break-inside: avoid; box-shadow: none; border-color: var(--borde-fuerte); }
   .mosaico > *, .analitica > * { margin-bottom: var(--e-2); }
   .bloque, .cifra-clave, .tarjeta {
     box-shadow: none;

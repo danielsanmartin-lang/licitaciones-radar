@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 
 from .. import db
 from ..model import ESTADO_ANULADA, ESTADO_PREVIO, ESTADO_RESUELTA
@@ -1246,30 +1246,248 @@ def _bloque_consultas(con, ambito) -> dict:
     }
 
 
-def _comparacion(con, ambito, hoy: date) -> dict:
-    """Las cifras clave de lo que va de año, pero del año anterior y en la MISMA ventana
-    de días: del 1 de enero al día de hoy de hace un año.
+# Cuántos años, contando el actual, entran en la evolución. Nunca antes de `CUOTA_DESDE`:
+# la base trae poco de lo anterior, y un 2023 a medias parecería un mercado más pequeño.
+EVOLUCION_ANIOS = 3
+# Casos para dar la cifra de un trimestre y la de un año. Con menos, el hueco.
+MINIMO_TRIMESTRE = 10
+MINIMO_COMPARADO = 20
+# Lo que solo se sabe al adjudicar no se da de un trimestre hasta que han pasado estos días
+# desde que acabó: antes solo se han decidido los rápidos, que no son como los demás.
+# Medido en «software»: el último trimestre daba un 76 % de oferta única y una baja del
+# 6,9 %, contra el 58 % y el 10,4 % de los que ya habían madurado.
+MADURACION = 180
+AL_ADJUDICAR = ("baja", "oferta_unica", "ciclo")
+# Cuándo una diferencia entre dos años deja de poder ser azar (un 1 %, dos colas).
+Z_FIRME = 2.58
 
-    Comparar enero-octubre contra el año entero haría que todo pareciera caer.
+
+def _z_de_rangos(a: list, b: list) -> float:
+    """Mann-Whitney entre dos listas ya ordenadas, con la corrección por empates: positivo
+    si `a` tiende a ser mayor. Compara las listas enteras y no sus medianas, y no supone
+    ninguna forma: los importes van de 3.000 € a 60 M€ y con una prueba de medias
+    mandaría el mayor de cada lado."""
+    n, m = len(a), len(b)
+    if not n or not m:
+        return 0.0
+    todos = sorted([(v, 0) for v in a] + [(v, 1) for v in b])
+    total, suma, empates, i = n + m, 0.0, 0.0, 0
+    while i < total:
+        j = i
+        while j < total and todos[j][0] == todos[i][0]:
+            j += 1
+        suma += sum(1 for _, lado in todos[i:j] if lado == 0) * (i + j + 1) / 2
+        empates += (j - i) ** 3 - (j - i)
+        i = j
+    varianza = n * m / 12 * ((total + 1) - empates / (total * (total - 1)))
+    return (suma - n * (total + 1) / 2) / varianza ** 0.5 if varianza > 0 else 0.0
+
+
+def _z_de_proporciones(si_a: int, n_a: int, si_b: int, n_b: int) -> float:
+    """Cuántas desviaciones separan dos porcentajes."""
+    p = (si_a + si_b) / (n_a + n_b)
+    error = (p * (1 - p) * (1 / n_a + 1 / n_b)) ** 0.5
+    return (si_a / n_a - si_b / n_b) / error if error else 0.0
+
+
+def _bloque_evolucion(con, ambito, hoy: date) -> dict:
+    """Las cifras clave trimestre a trimestre, y las de cada año en la MISMA ventana de
+    días: del 1 de enero al día del último dato.
+
+    Comparar enero-octubre contra el año entero haría que todo pareciera caer. La ventana
+    acaba en `_corte_de_datos` y no en hoy, por lo mismo que en el calendario: sin
+    actualizar en dos semanas, este año parecería peor de lo que va.
+
+    Lo que solo se sabe al adjudicar (`AL_ADJUDICAR`) necesita además que los años se
+    miren con la misma perspectiva. De lo publicado este año solo se conocen las
+    adjudicaciones que ya han salido, que son las rápidas; del año pasado, todas. Sin
+    corregirlo este año siempre saldría más rápido y con menos ofertas, así que de los
+    anteriores se cuentan las que ya habían salido tal día como hoy. Las que no publican
+    la fecha de adjudicación se cuentan siempre.
+
+    No depende del rango de la pestaña: son siempre los mismos años, para que la curva
+    signifique lo mismo se mire lo que se mire.
     """
-    anterior = hoy.year - 1
-    dia = min(hoy.day, 28) if hoy.month == 2 else hoy.day
-    desde, hasta = f"{anterior}-01-01", f"{anterior}-{hoy.month:02d}-{dia:02d}"
-    base, params = _expedientes(ambito, desde, hasta)
-    expedientes = con.execute(f"SELECT COUNT(*) FROM ({base})", params).fetchone()[0]
-    baja = _bloque_baja(con, ambito, desde, hasta)
-    plazo = _bloque_plazo(con, ambito, desde, hasta)
-    ciclo = _bloque_ciclo(con, ambito, desde, hasta)
-    return {
-        "anio": anterior,
-        "desde": desde,
-        "hasta": hasta,
-        "expedientes": expedientes,
-        "importe_mediano": _bloque_importes(con, ambito, desde, hasta)["mediana"],
-        "baja_mediana": baja["mediana"] if baja["suficiente"] else None,
-        "plazo_mediano": plazo["mediana_dias"] if plazo["suficiente"] else None,
-        "ciclo_mediano": ciclo["mediana_dias"] if ciclo["suficiente"] else None,
+    corte = min(_corte_de_datos(con) or hoy.isoformat(), hoy.isoformat())
+    anio = hoy.year
+    anios = list(range(max(CUOTA_DESDE, anio - EVOLUCION_ANIOS + 1), anio + 1))
+    desde = f"{anios[0]}-01"
+    # Si el último dato es del año pasado, de este no hay nada: la ventana sigue siendo la
+    # de hoy, y sale vacía.
+    dia_corte = corte[5:] if corte[:4] == str(anio) else hoy.isoformat()[5:]
+
+    filas = _filas_competencia(con, ambito, desde, None)
+    dias = {f["g"]: f["dia"] for f in filas}
+    decidido = {f["g"]: f["dia_adj"] for f in filas if f["dia_adj"]}
+    filtro, p_rango = _solo_en_rango(ambito, desde, None)
+    valores: dict = {
+        "importe": {f["g"]: f["imp"] for f in filas if f["imp"] is not None},
+        "baja": {}, "oferta_unica": {f["g"]: int(f["num_ofertas"] == 1) for f in filas
+                                     if f["num_ofertas"] is not None and f["num_ofertas"] > 0},
+        "ciclo": {f["g"]: f["dias"] for f in _recorridos(con, ambito, filtro, p_rango)
+                  if f["dias"] is not None and f["dias"] > 0},
+        "plazo": {},
     }
+    # El recorrido trae su propio día de adjudicación, que es del que salen sus días.
+    for g, d in valores["ciclo"].items():
+        if dias.get(g):
+            decidido[g] = (date.fromisoformat(dias[g]) + timedelta(days=d)).isoformat()
+    for f in _filas_baja(con, ambito, desde, None):
+        baja, motivo = _baja_de(f["pres"], f["adj"])
+        if motivo is None:
+            valores["baja"][f["g"]] = baja
+    for f in _filas_plazo(con, ambito, desde, None):
+        plazo, motivo = _plazo_de(f["pub"], f["lim"])
+        if motivo is None:
+            valores["plazo"][f["g"]] = plazo
+
+    def resumir(clave, lista):
+        if clave == "oferta_unica":
+            return round(100 * sum(lista) / len(lista))
+        return round(_mediana(sorted(lista)), 1 if clave == "baja" else 0)
+
+    trimestres = [(a, t) for a in anios for t in range(1, 5)]
+    maduro = (hoy - timedelta(days=MADURACION)).isoformat()
+    series, comparado = {}, {}
+    for clave, por_g in valores.items():
+        por_trimestre: dict = {}
+        por_anio: dict = {a: [] for a in anios}
+        for g, v in por_g.items():
+            dia = dias.get(g)
+            if dia is None:
+                continue
+            a = int(dia[:4])
+            por_trimestre.setdefault((a, (int(dia[5:7]) + 2) // 3), []).append(v)
+            limite = f"{a}-{dia_corte}"
+            if a not in por_anio or dia > limite:
+                continue
+            if clave in AL_ADJUDICAR and decidido.get(g, dia) > limite:
+                continue
+            por_anio[a].append(v)
+        series[clave] = [
+            {"trimestre": f"{a}-T{t}", "valor": resumir(clave, por_trimestre[a, t]),
+             "n": len(por_trimestre[a, t])}
+            for a, t in trimestres
+            if len(por_trimestre.get((a, t), ())) >= MINIMO_TRIMESTRE
+            and (clave not in AL_ADJUDICAR or f"{a}-{3 * t:02d}-31" <= maduro)
+        ]
+        este, anterior = sorted(por_anio[anio]), sorted(por_anio.get(anio - 1, ()))
+        firme = len(este) >= MINIMO_COMPARADO and len(anterior) >= MINIMO_COMPARADO and abs(
+            _z_de_proporciones(sum(este), len(este), sum(anterior), len(anterior))
+            if clave == "oferta_unica" else _z_de_rangos(este, anterior)) >= Z_FIRME
+        comparado[clave] = {
+            "firme": firme,
+            "anios": [{"anio": a, "n": len(v),
+                       "valor": resumir(clave, v) if len(v) >= MINIMO_COMPARADO else None}
+                      for a, v in por_anio.items()],
+        }
+
+    por_mes = {a: [0] * 12 for a in anios}
+    en_ventana = {a: 0 for a in anios}
+    for dia in dias.values():
+        a = int(dia[:4])
+        if a in por_mes:
+            por_mes[a][int(dia[5:7]) - 1] += 1
+            en_ventana[a] += dia <= f"{a}-{dia_corte}"
+    antes, ahora = en_ventana.get(anio - 1, 0), en_ventana[anio]
+    comparado["expedientes"] = {
+        # Dos recuentos: su diferencia contra la raíz de su suma (Poisson).
+        "firme": antes + ahora > 0 and abs(ahora - antes) / (antes + ahora) ** 0.5 >= Z_FIRME,
+        "anios": [{"anio": a, "n": n, "valor": n} for a, n in en_ventana.items()],
+    }
+    return {
+        "anio": anio, "desde": desde, "hasta_dia": dia_corte, "corte": corte,
+        "trimestres": [f"{a}-T{t}" for a, t in trimestres],
+        "series": series, "comparado": comparado,
+        "por_mes": [{"anio": a, "meses": m} for a, m in por_mes.items()],
+        "minimo_trimestre": MINIMO_TRIMESTRE, "minimo_comparado": MINIMO_COMPARADO,
+        "siempre_los_mismos_anios": True,
+    }
+
+
+def _evolucion(con, ambito, hoy: date) -> dict:
+    """`_bloque_evolucion`, recordado aparte: no depende del rango, así que cambiar de
+    «2026» a «24 meses» no lo repite."""
+    clave = (_firma_de_la_base(con), ambito, "evolucion", hoy)
+    if clave not in _MEMO:
+        if len(_MEMO) >= _MEMO_MAXIMO:
+            _MEMO.clear()
+        _MEMO[clave] = _bloque_evolucion(con, ambito, hoy)
+    return _MEMO[clave]
+
+
+TITULARES = 3
+# Los próximos meses que cuenta el titular de lo que vence: un pliego se prepara antes de
+# que acabe el contrato, y a más de cuatro meses vista todavía no urge.
+MESES_VENCE_PRONTO = 4
+
+
+def _titulares(datos: dict) -> list[dict]:
+    """Lo que hay que saber al abrir la pestaña, de más a menos: tres como mucho.
+
+    Solo cifras; la frase la pone la interfaz. Un cambio de un año a otro entra si es
+    grande Y si no puede ser azar. Hacen falta las dos cosas: con las 8.500 licitaciones
+    de una temática todo es «significativo», y con las 100 de un perfil una mediana se
+    mueve un 30 % sin que haya pasado nada.
+    """
+    salida: list[dict] = []
+    comparado = datos["evolucion"]["comparado"]
+
+    def cambio(clave):
+        *previos, anterior, este = [None, *comparado[clave]["anios"]][-3:] \
+            if len(comparado[clave]["anios"]) >= 2 else [None, None, None]
+        if not este or not comparado[clave]["firme"]:
+            return None
+        return este, anterior, previos[0] if previos else None
+
+    c = cambio("importe")
+    if c:
+        este, anterior, previo = c
+        razon = este["valor"] / anterior["valor"] if anterior["valor"] else 1
+        if razon >= 1.25 or razon <= 0.8:
+            # Con el año de antes se ve si es una tendencia o si el raro fue el anterior.
+            # Medido: 93.000, 165.000 y 80.000 €. «Se han reducido a la mitad» es cierto
+            # y engaña: han vuelto a donde estaban.
+            vuelve = bool(previo and previo["valor"]
+                          and 0.75 <= este["valor"] / previo["valor"] <= 1.33)
+            salida.append({"tipo": "importe", "este": este, "anterior": anterior,
+                           "previo": previo, "vuelve": vuelve})
+
+    comp = datos["competencia"]
+    if comp["suficiente"] and comp["expedientes"] >= 30 and comp["pct_oferta_unica"] >= 30:
+        bajas = [b for b in comp["baja_por_ofertas"] if b["baja_mediana"] is not None]
+        salida.append({"tipo": "oferta_unica", "pct": comp["pct_oferta_unica"],
+                       "expedientes": comp["oferta_unica"], "de": comp["expedientes"],
+                       "bajas": bajas})
+
+    meses = datos["renovaciones"]["por_mes"]
+    pronto = [m["contratos"] for m in meses[:MESES_VENCE_PRONTO]]
+    if sum(pronto) >= 5 and len(meses) > MESES_VENCE_PRONTO:
+        i = max(range(len(pronto) - 1), key=lambda k: pronto[k] + pronto[k + 1])
+        juntos = pronto[i] + pronto[i + 1]
+        # Dos meses de cuatro se llevan la mitad sin que haya ningún pico.
+        pico = ({"contratos": juntos, "meses": [meses[i]["mes"], meses[i + 1]["mes"]]}
+                if juntos >= 0.6 * sum(pronto) else None)
+        salida.append({"tipo": "vencen", "contratos": sum(pronto),
+                       "antes_de": meses[MESES_VENCE_PRONTO]["mes"], "pico": pico,
+                       "en_total": datos["renovaciones"]["expedientes"],
+                       "meses": datos["renovaciones"]["meses"]})
+
+    c = cambio("baja")
+    if c and abs(c[0]["valor"] - c[1]["valor"]) >= 2:
+        salida.append({"tipo": "baja", "este": c[0], "anterior": c[1]})
+
+    c = cambio("expedientes")
+    if c and c[1]["valor"] and abs(c[0]["valor"] / c[1]["valor"] - 1) >= 0.2:
+        salida.append({"tipo": "expedientes", "este": c[0], "anterior": c[1]})
+
+    inc = datos["incumbentes"]
+    # «Lo normal es que cambie» con 7 de 15 no es lo normal, es una moneda al aire.
+    if inc["suficiente"] and abs(2 * inc["repite"] - inc["renovaciones"]) \
+            >= Z_FIRME * inc["renovaciones"] ** 0.5:
+        salida.append({"tipo": "incumbentes", "repite": inc["repite"],
+                       "renovaciones": inc["renovaciones"]})
+    return salida[:TITULARES]
 
 
 MINIMO_COMPETENCIA = 10
@@ -1304,6 +1522,7 @@ def _filas_competencia(con, ambito, desde, hasta) -> list:
                  " MIN(l.oferta_mas_baja) AS oferta_min,"
                  " MAX(l.oferta_mas_alta) AS oferta_max,"
                  " MAX(l.importe_adjudicacion) AS imp_adj,"
+                 " MAX(substr(l.fecha_adjudicacion, 1, 10)) AS dia_adj,"
                  " MAX(l.adjudicatario_pyme) AS pyme,"
                  " MAX(l.peso_precio) AS peso_precio,"
                  " MAX(l.peso_tecnico) AS peso_tecnico,"
@@ -1759,7 +1978,7 @@ def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
     """
     ambito = Ambito.de(perfil, categoria)
     hoy = date.today()
-    # Con la fecha: la comparación con el año anterior es «hasta hoy», y mañana es otra.
+    # Con la fecha: la evolución compara «hasta hoy», y mañana es otro día.
     clave = (_firma_de_la_base(con), ambito, desde, hasta, hoy)
     if clave in _MEMO:
         return _MEMO[clave]
@@ -1800,11 +2019,10 @@ def analitica(con: sqlite3.Connection, *, perfil: str | None = None,
         "desiertas": _bloque_desiertas(con, ambito, desde, hasta),
         "actividad": None if ambito.mercado else _bloque_actividad(con, ambito),
         "comparativa_perfiles": _bloque_comparativa_perfiles(con, ambito, desde, hasta),
-        # Solo con «lo que va de año», que es el único rango con un año anterior
-        # comparable: «los últimos 24 meses» no tiene un «antes» de la misma forma.
-        "comparacion": _comparacion(con, ambito, hoy)
-                       if desde == f"{hoy.year}-01" and not hasta else None,
+        "evolucion": _evolucion(con, ambito, hoy),
     }
+
+    datos["titulares"] = _titulares(datos)
 
     if len(_MEMO) >= _MEMO_MAXIMO:
         _MEMO.clear()

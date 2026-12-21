@@ -2,7 +2,26 @@
 
 // --- Los bloques ------------------------------------------------------------------
 
-let vistaTerritorio = { adjudicadas: 'mapa', activas: 'mapa' };
+// El capítulo del detalle que está abierto.
+let capituloAnalitica = 'cap-ritmo';
+
+function abrirCapitulo(id) {
+  capituloAnalitica = id;
+  for (const c of $('analitica').querySelectorAll('.capitulo')) {
+    c.hidden = c.id !== id;
+    // Colocadas ya, sin esperar al observador del mosaico: al volver de una lista el scroll
+    // se devuelve nada más pintar, y con las tarjetas a medio colocar acababa en otro sitio.
+    if (!c.hidden) for (const m of c.querySelectorAll('.mosaico')) colocarMosaico(m);
+  }
+  for (const b of $('analitica').querySelectorAll('[data-capitulo]')) {
+    const activo = b.dataset.capitulo === id;
+    b.classList.toggle('activo', activo);
+    b.setAttribute('aria-pressed', activo ? 'true' : 'false');
+  }
+}
+
+// Cómo se mira cada reparto por comunidades, si se ha elegido (ver `pintarTerritorio`).
+let vistaTerritorio = {};
 
 function indiceTramoMediana(tramos, valor) {
   if (valor === null || valor === undefined || !tramos || !tramos.length) return -1;
@@ -15,6 +34,8 @@ function indiceTramoMediana(tramos, valor) {
 function irAAncla(ancla, { esBloque = true } = {}) {
   const destino = $(esBloque ? `bloque-${ancla}` : ancla);
   if (!destino) return;
+  const capitulo = destino.closest('.capitulo');
+  if (capitulo && capitulo.hidden) abrirCapitulo(capitulo.id);
   const cuerpo = $('cuerpo');
   const barra = $('analitica-barra');
   const margen = barra ? barra.offsetHeight + 12 : 16;
@@ -27,81 +48,63 @@ function irAAncla(ancla, { esBloque = true } = {}) {
   }
 }
 
-function pintarCalendario(d) {
-  const el = bloqueAnalitica('Cuándo sale el trabajo',
-    '¿En qué meses tengo que estar preparado y en cuáles no pasa nada?', 'calendario');
-  if (!d.suficiente) return insuficiente(el, `${d.minimo_meses} meses`, 'serie');
+// Doce meses de este año sobre la banda de los anteriores. Los años son siempre los mismos,
+// mire el periodo que mire la pestaña: con «2026» elegido no habría con qué comparar.
+function pintarRitmo(e, d) {
+  const previos = e.por_mes.filter((a) => a.anio < e.anio && a.meses.some(Boolean));
+  const este = e.por_mes.find((a) => a.anio === e.anio).meses;
+  const nombrePrevios = previos.map((a) => a.anio).join(' y ');
+  const el = bloqueAnalitica('Ritmo de publicación', previos.length
+    ? `Expedientes al mes en ${e.anio}, frente a lo que dieron ${nombrePrevios}`
+    : `Expedientes al mes en ${e.anio}`, 'calendario');
+  const conDatos = e.por_mes.reduce((n, a) => n + a.meses.filter(Boolean).length, 0);
+  if (conDatos < d.minimo_meses) return insuficiente(el, `${d.minimo_meses} meses`, 'serie');
 
-  const media = {};
-  for (const m of d.media_por_mes) media[m.mes] = m.media;
-  const hayMedia = d.media_por_mes.length > 0;
-  const curso = {};
-  if (d.anio_en_curso) {
-    for (const m of d.meses) {
-      if (m.mes.startsWith(d.anio_en_curso)) curso[m.mes.slice(5, 7)] = m.expedientes;
-    }
-  }
-  const nombreMedia = hayMedia ? `media de ${d.anios_completos.join(' y ')}` : '';
-  const nombreCurso = d.anio_en_curso || '';
-  // Lo que hay detrás de cada columna: ese mes de TODOS los años del periodo, que es de
-  // donde salen la media y el punto. La lista los separa por año.
+  // Lo que hay detrás de cada mes: el de TODOS los años del periodo elegido. La lista los
+  // separa por año.
   const total = {};
   for (const m of d.meses) total[m.mes.slice(5, 7)] = (total[m.mes.slice(5, 7)] || 0) + m.expedientes;
-
-  // Sin años completos la columna es el propio año en curso: no hay con qué comparar.
+  // Lo descargado manda, no el calendario: sin actualizar en dos semanas, el mes sin datos
+  // no es un cero.
+  const mesCorte = Number(e.corte.slice(0, 4)) === e.anio ? Number(e.corte.slice(5, 7)) : 0;
+  const aMedias = mesCorte > 0 && d.dias_con_datos < d.dias_del_mes;
   const puntos = MESES_CORTOS.map((mes, i) => {
     const mm = String(i + 1).padStart(2, '0');
-    const enCurso = d.mes_en_curso && d.mes_en_curso.slice(5, 7) === mm;
-    const valCurso = curso[mm];
-    const puedeProyectar = enCurso && valCurso !== undefined
-      && d.dias_con_datos >= 5 && d.dias_del_mes && d.dias_con_datos < d.dias_del_mes;
-    const proyeccion = puedeProyectar
-      ? Math.round(valCurso * d.dias_del_mes / d.dias_con_datos) : undefined;
+    const parcial = aMedias && i + 1 === mesCorte;
+    const valor = i < mesCorte ? este[i] : null;
+    const antes = previos.map((a) => a.meses[i]);
     return {
-      etiqueta: mes + (enCurso ? '*' : ''),
-      titulo: mes + (enCurso ? ' (en curso)' : ''),
-      valor: hayMedia ? (media[mm] || 0) : (valCurso || 0),
-      valor2: hayMedia ? valCurso : undefined,
-      parcial: enCurso && !hayMedia,
-      parcial2: enCurso && hayMedia,
-      proyeccion,
+      etiqueta: mes,
+      titulo: MESES_LARGOS[i][0].toUpperCase() + MESES_LARGOS[i].slice(1),
+      valor, parcial,
+      min: antes.length ? Math.min(...antes) : null,
+      max: antes.length ? Math.max(...antes) : null,
+      filas: [
+        ...(valor === null ? [] : [{ valor: fmtEntero(valor), clase: 'serie-1',
+          nombre: parcial ? `en ${e.anio}, hasta el ${fmtFecha(e.corte)}` : `en ${e.anio}` }]),
+        ...previos.slice().reverse().map((a) => ({
+          valor: fmtEntero(a.meses[i]), nombre: `en ${a.anio}`, clase: 'serie-gris' })),
+      ],
       alPulsar: total[mm] ? () => irADesglose({
         origen: 'analitica', bloque: 'calendario', clave: mm,
-        titulo: 'Cuándo sale el trabajo', elemento: MESES_LARGOS[i] }) : null,
-      pista: hayMedia || total[mm] !== (valCurso || 0)
-        ? `${pistaVer(total[mm])}, año a año` : pistaVer(total[mm]),
+        titulo: 'Ritmo de publicación', elemento: MESES_LARGOS[i] }) : null,
+      pista: pistaVer(total[mm]),
     };
   });
-  const formato = (v) => fmtDecimal(v, Number.isInteger(v) ? 0 : 1);
-  el.appendChild(columnas(puntos, {
-    formato,
-    serie: hayMedia ? nombreMedia : nombreCurso,
-    serie2: nombreCurso,
-  }));
-  if (hayMedia) {
-    el.appendChild(leyenda([
-      { nombre: nombreMedia, clase: 'serie-1' },
-      { nombre: nombreCurso, clase: 'serie-2', forma: 'linea' },
-    ]));
-  } else {
-    nota(el, 'Todavía no hay ningún año natural completo, así que lo que se ve es el año ' +
-             'en curso: no hay con qué comparar.');
-  }
-  // El corte sale del último dato descargado, no de hoy: si nadie ingesta en una semana,
-  // este número baja solo.
-  if (d.mes_en_curso) {
-    nota(el, `* ${MESES_CORTOS[Number(d.mes_en_curso.slice(5, 7)) - 1]} está en curso: ` +
-             `datos hasta el ${fmtFecha(d.corte)} (${d.dias_con_datos} de ` +
-             `${d.dias_del_mes} días), así que no entra en la media. El tramo discontinuo ` +
-             'marca el dato parcial y el punto hueco el ritmo estimado a fin de mes.');
-  }
-  // La tabla de la gráfica, para quien no quiera ir mes a mes con el ratón.
-  const datos = metodo(el, 'Ver los datos');
-  tablaEscueta(datos, puntos.map((p) => [
-    p.titulo,
-    p.valor2 === undefined ? formato(p.valor)
-      : `${formato(p.valor)} de media · ${p.valor2 ?? '—'} en ${nombreCurso}`,
+  el.appendChild(lineas(puntos));
+  el.appendChild(leyenda([
+    { nombre: String(e.anio), clase: 'serie-1', forma: 'linea' },
+    ...(previos.length ? [{ nombre: previos.length > 1
+      ? `entre el año más bajo y el más alto de ${nombrePrevios}` : nombrePrevios,
+      clase: 'banda' }] : []),
   ]));
+  const datos = metodo(el, 'Ver los datos');
+  if (aMedias) {
+    nota(datos, `El punto hueco es ${MESES_LARGOS[mesCorte - 1]}, que está a medias: hay datos ` +
+                `hasta el ${fmtFecha(e.corte)} (${d.dias_con_datos} de ${d.dias_del_mes} días).`);
+  }
+  tablaEscueta(datos, puntos.map((p) => [p.titulo,
+    p.filas.map((f) => `${f.valor} ${f.nombre}`).join(' · ') || '—']));
   return el;
 }
 
@@ -273,16 +276,16 @@ function pintarDesiertas(d) {
 }
 
 function pintarRenovaciones(d, mercado) {
-  const el = bloqueAnalitica('A quién llamo antes del pliego',
-    '¿Quién tiene un contrato acabándose antes de que salga el pliego nuevo?', 'renovaciones',
-    { alcance: 'Siempre a hoy' });
-  titular(el, d.expedientes.toLocaleString('es-ES'),
-          `contratos vencen en ${d.meses} meses · ${d.con_incumbente} con incumbente identificado`);
+  const el = bloqueAnalitica('Lo que vence',
+    'A quién llamar antes de que salga el pliego nuevo', 'renovaciones',
+    { alcance: 'Desde hoy' });
+  titular(el, fmtEntero(d.expedientes),
+          `en ${d.meses} meses · ${fmtEntero(d.con_incumbente)} con incumbente`);
   if (d.por_mes) {
     el.appendChild(calendarioRenovaciones(d.por_mes, (mes) => irADesglose({
       origen: 'analitica', bloque: 'renovaciones', clave: mes, unidad: 'contratos',
-      titulo: 'A quién llamo antes del pliego', elemento: `acaban en ${nombreMes(mes)}`,
-      periodo: 'a fecha de hoy' })));
+      titulo: 'Lo que vence', elemento: `acaban en ${nombreMes(mes)}`,
+      periodo: 'a fecha de hoy' }), { cerca: 4 }));
   }
   // Vencimientos solo lista lo de tus perfiles: mandar ahí desde una temática del
   // mercado llevaría a una lista que no cuadra con esta cifra.
@@ -295,8 +298,7 @@ function pintarRenovaciones(d, mercado) {
     });
     el.appendChild(enlace);
   }
-  nota(el, 'Siempre a fecha de hoy: el rango de arriba no le afecta.' +
-           (mercado ? ' La pestaña Vencimientos lista solo lo de tus perfiles.' : ''));
+  if (mercado) nota(el, 'La pestaña Vencimientos lista solo lo de tus perfiles.');
   return el;
 }
 
@@ -353,7 +355,6 @@ function pintarTerritorio(d, { titulo, pregunta, ancla, bloque, claveEstado, alc
   ];
 
   const pintarModo = (modo) => {
-    vistaTerritorio[claveEstado] = modo;
     for (const b of seg.querySelectorAll('button')) {
       const activo = b.dataset.modo === modo;
       b.classList.toggle('activo', activo);
@@ -450,13 +451,17 @@ function pintarTerritorio(d, { titulo, pregunta, ancla, bloque, claveEstado, alc
     const b = crear('button', '', texto);
     b.type = 'button';
     b.dataset.modo = clave;
-    b.addEventListener('click', () => pintarModo(clave));
+    b.addEventListener('click', () => {
+      vistaTerritorio[claveEstado] = clave;
+      pintarModo(clave);
+    });
     seg.appendChild(b);
   }
 
   const el = bloqueAnalitica(titulo, pregunta, ancla, { alcance, controles: seg });
   el.appendChild(cuerpo);
-  pintarModo(vistaTerritorio[claveEstado] || 'mapa');
+  // Con tres comunidades o menos el mapa son diecinueve casillas vacías: mejor la lista.
+  pintarModo(vistaTerritorio[claveEstado] || (d.comunidades.length > 3 ? 'mapa' : 'importe'));
   return el;
 }
 
@@ -590,7 +595,7 @@ function pintarCuota(d) {
     const li = crear('li');
     li.appendChild(crear('span', `muestra rect ${SERIES_CUOTA[k]}`));
     const nombre = crear('span', 'apilada-nombre');
-    nombre.appendChild(enlaceFicha(e.empresa, 'competidor', e.empresa, ambitoAnalitica));
+    nombre.appendChild(enlaceFicha(nombreEmpresa(e.empresa), 'competidor', e.empresa, ambitoAnalitica));
     li.appendChild(nombre);
     li.appendChild(crear('span', 'cuota-evolucion', serieTxt(e.por_anio)));
     li.appendChild(crear('strong', '', `${fmtDecimal(e.por_anio[ultimo].cuota)} %`));
@@ -647,8 +652,8 @@ function pintarIncumbentes(d) {
   if (d.incumbentes.length) {
     el.appendChild(crear('h4', '', 'Los incumbentes, y qué porcentaje de renovaciones retuvieron'));
     for (const x of d.incumbentes) {
-      el.appendChild(filaBarraProporcion(x.empresa, x.retenidos, x.contratos,
-        { alPulsar: () => abrirFicha('competidor', x.empresa, ambitoAnalitica) }));
+      el.appendChild(filaBarraProporcion(nombreEmpresa(x.empresa), x.retenidos, x.contratos,
+        { titulo: x.empresa, alPulsar: () => abrirFicha('competidor', x.empresa, ambitoAnalitica) }));
     }
   }
   if (d.organos_que_cambian.length) {
@@ -714,19 +719,22 @@ function pintarConsultas(d) {
 }
 
 function pintarAdjudicatarios(d) {
-  const el = bloqueAnalitica('Quién gana',
-    '¿Qué empresas se llevan estos contratos, y contra quién voy a competir?',
+  const el = bloqueAnalitica('Quién gana', 'Contratos ganados y, al lado, lo que suman',
     'adjudicatarios');
   if (!d.empresas.length) {
     nota(el, 'No hay ningún expediente adjudicado con empresa publicada en este periodo.');
     return el;
   }
   const tope = Math.max(1, ...d.empresas.map((x) => x.expedientes));
-  for (const x of d.empresas) {
-    el.appendChild(filaBarra(x.empresa, 100 * x.expedientes / tope,
-                             `${x.expedientes.toLocaleString('es-ES')} · ` +
-                             fmtImporteCorto(x.importe),
-                             { apilada: true,
+  for (const x of d.empresas.slice(0, 6)) {
+    el.appendChild(filaBarra(nombreEmpresa(x.empresa), 100 * x.expedientes / tope,
+                             fmtEntero(x.expedientes),
+                             { apilada: true, titulo: x.empresa,
+                               detalle: x.importe ? fmtImporteCorto(x.importe) : '',
+                               filas: [{ valor: fmtEntero(x.expedientes), nombre: x.organos === 1
+                                 ? 'contratos en un organismo'
+                                 : `contratos en ${fmtEntero(x.organos)} organismos` }],
+                               pista: 'Pulsa para ver su ficha',
                                alPulsar: () => abrirFicha('competidor', x.empresa, ambitoAnalitica) }));
   }
   const boton = crear('button', 'boton-sec', 'Ver el ranking completo');
@@ -851,11 +859,12 @@ function pintarCartera(d) {
 // lleva a su tarjeta, que es donde está el porqué.
 function pintarCompetencia(d) {
   const el = bloqueAnalitica('¿Cuántos compiten?',
-    '¿Cuántas empresas se presentan a cada licitación, y gana el más barato o la técnica?',
+    '¿Cuántas empresas se presentan a cada licitación?',
     'competencia');
   if (!d || !d.suficiente) return insuficiente(el, (d && d.minimo) || 10, 'adjudicación con nº de ofertas');
-  titular(el, `${fmtDecimal(d.mediana)} ofertas`,
-    `de mediana · la mitad entre ${fmtDecimal(d.p25)} y ${fmtDecimal(d.p75)} · ${d.pct_oferta_unica} % con oferta única`);
+  const corto = (v) => fmtDecimal(v, Number.isInteger(v) ? 0 : 1);
+  titular(el, `${corto(d.mediana)} ${d.mediana === 1 ? 'oferta' : 'ofertas'}`,
+    `de mediana · la mitad entre ${corto(d.p25)} y ${corto(d.p75)} · ${d.pct_oferta_unica} % con oferta única`);
   el.appendChild(columnas(d.tramos.map((t, i) => ({
     etiqueta: t.etiqueta, valor: t.expedientes,
     alPulsar: t.expedientes ? () => irADesglose({
@@ -864,35 +873,11 @@ function pintarCompetencia(d) {
     pista: pistaVer(t.expedientes),
   })), { serie: 'expedientes', etiquetarTodo: true, mostrarPct: true }));
 
-  if (d.criterios_mezcla && d.criterios_mezcla.suficiente) {
-    const cm = d.criterios_mezcla;
-    el.appendChild(crear('h4', '', `Peso medio de cada criterio (${fmtEntero(cm.expedientes)} pliegos)`));
-    el.appendChild(barraApilada([
-      { nombre: 'Precio', valor: cm.precio, clase: 'serie-2' },
-      { nombre: 'Técnico automático', valor: cm.tecnico_auto, clase: 'serie-1' },
-      { nombre: 'Juicio de valor', valor: cm.subjetivo, clase: 'serie-3' },
-    ].filter((x) => x.valor > 0), { soloPct: true }));
-  }
-
   const filas = [];
-  if (d.comparables_precio > 0) {
-    const pctTec = Math.round(100 * d.gana_tecnica / d.comparables_precio);
-    filas.push(['Gana calidad técnica (no el más barato)',
-      `${pctTec} % (${fmtEntero(d.gana_tecnica)} de ${fmtEntero(d.comparables_precio)})`, true]);
-  }
-  if (d.tecnica_por_peso && d.tecnica_por_peso.suficiente) {
-    const tp = d.tecnica_por_peso;
-    filas.push(['Gana técnica si precio < 60 % vs. ≥ 60 %',
-      `${tp.precio_bajo.pct} % frente a ${tp.precio_alto.pct} %`, true]);
-  }
   if (d.pyme_sabidas > 0) {
     const pctPyme = Math.round(100 * d.pyme_ganadas / d.pyme_sabidas);
     filas.push(['Adjudicaciones a PYMEs',
       `${pctPyme} % (${fmtEntero(d.pyme_ganadas)} de ${fmtEntero(d.pyme_sabidas)})`, true]);
-  }
-  if (d.peso_precio_mediano !== null && d.peso_precio_mediano !== undefined) {
-    filas.push(['Peso mediano del precio en pliegos',
-      `${fmtDecimal(d.peso_precio_mediano)} % (${fmtEntero(d.solo_precio)} de ${fmtEntero(d.criterios_sabidos)} son 100 % precio)`, true]);
   }
   if (d.dispersion && d.dispersion.suficiente) {
     filas.push(['Brecha entre oferta más alta y más baja',
@@ -900,20 +885,9 @@ function pintarCompetencia(d) {
   }
   if (filas.length) tablaEscueta(el, filas);
 
-  const bajasValidas = (d.baja_por_ofertas || []).filter((b) => b.baja_mediana !== null);
-  if (bajasValidas.length >= 2) {
-    const sub = crear('div', 'bloque-lista');
-    sub.appendChild(conAyuda(crear('h4', '', 'Baja mediana según nº de ofertas'), AYUDA_BAJA));
-    tablaEscueta(sub, bajasValidas.map((b) => [
-      b.etiqueta, `${fmtDecimal(b.baja_mediana)} % (${fmtEntero(b.comparables)} adj.)`, true,
-    ]));
-    el.appendChild(sub);
-  }
-
   const m = metodo(el);
   nota(m, `Sobre ${fmtEntero(d.expedientes)} expedientes de PLACSP que publican el número de ofertas ` +
-          'recibidas. Se compara la oferta ganadora contra la oferta más baja recibida cuando hubo ' +
-          'al menos dos licitadores.');
+          'recibidas.');
   return el;
 }
 
@@ -1022,85 +996,230 @@ function pintarComparativaPerfiles(d) {
   return el;
 }
 
+// --- La portada -------------------------------------------------------------------
+//
+// Lo que hay que ver al abrir la pestaña, en una pantalla y media: qué ha pasado
+// (titulares), las cuatro cifras que fijan una oferta, cuándo hay trabajo, a cuánto se
+// cierra y contra quién. El reparto que hay detrás de cada cifra está en el detalle.
+
+const porcentaje = (v) => `${fmtDecimal(v, Number.isInteger(v) ? 0 : 1)} %`;
+
+// Los dos últimos años de una cifra, si los dos tienen casos bastantes.
+function dosAnios(e, clave) {
+  const [antes, este] = e.comparado[clave].anios.slice(-2);
+  return antes && este && antes.valor !== null && este.valor !== null ? [antes, este] : null;
+}
+
+function textoCambioExpedientes(d) {
+  const e = d.evolucion;
+  const dos = dosAnios(e, 'expedientes');
+  // «Lo que va de año» es el único periodo con un «antes» de la misma forma.
+  if (d.generado_para.desde !== `${e.anio}-01` || !dos || !dos[0].valor) return '';
+  const cambio = Math.round(100 * (dos[1].valor - dos[0].valor) / dos[0].valor);
+  const antes = `en las mismas fechas de ${dos[0].anio} (${fmtEntero(dos[0].valor)})`;
+  return cambio === 0 ? `Los mismos que ${antes}.`
+    : `Un ${Math.abs(cambio)} % ${cambio > 0 ? 'más' : 'menos'} que ${antes}.`;
+}
+
+// Las frases. El servidor dice qué merece un titular y con qué cifras (`_titulares`).
+// Cada una: [titular, detalle, tarjeta a la que lleva].
+const FRASES = {
+  importe: (t) => {
+    const [antes, ahora] = [fmtImporteCorto(t.anterior.valor), fmtImporteCorto(t.este.valor)];
+    const paso = `El importe mediano pasa de ${antes} en ${t.anterior.anio} a ${ahora} en ${t.este.anio}`;
+    if (t.vuelve) {
+      return [`Los contratos vuelven al tamaño de ${t.previo.anio}`,
+              `${paso}. En ${t.previo.anio} era de ${fmtImporteCorto(t.previo.valor)}.`, 'importes'];
+    }
+    return [t.este.valor > t.anterior.valor ? 'Los contratos son más grandes que hace un año'
+      : 'Los contratos son más pequeños que hace un año', `${paso}.`, 'importes'];
+  },
+  oferta_unica: (t) => {
+    const sola = t.bajas.find((b) => b.etiqueta === '1 oferta');
+    const muchas = t.bajas.find((b) => b.etiqueta === '4–6');
+    const deDiez = Math.round(t.pct / 10);
+    const cuantos = deDiez !== 5 ? `${deDiez} de cada 10`
+      : t.pct < 50 ? 'casi la mitad' : t.pct > 50 ? 'más de la mitad' : 'la mitad';
+    return [`En ${cuantos} solo se presenta una empresa`,
+            `${fmtEntero(t.expedientes)} de ${fmtEntero(t.de)} expedientes.` + (sola && muchas
+              ? ` Ahí la baja es del ${porcentaje(sola.baja_mediana)}; con 4 a 6 ofertas, del ` +
+                `${porcentaje(muchas.baja_mediana)}.` : ''), 'competencia'];
+  },
+  vencen: (t) => {
+    const mes = (m) => MESES_LARGOS[Number(m.slice(5, 7)) - 1];
+    return [`${fmtEntero(t.contratos)} contratos vencen antes de ${mes(t.antes_de)}`,
+            t.pico ? `${fmtEntero(t.pico.contratos)} de ellos, entre ${mes(t.pico.meses[0])} y ` +
+              `${mes(t.pico.meses[1])}.`
+              : `Y ${fmtEntero(t.en_total)} en los próximos ${t.meses} meses.`, 'renovaciones'];
+  },
+  baja: (t) => [t.este.valor > t.anterior.valor ? 'Se está bajando más que hace un año'
+    : 'Se está bajando menos que hace un año',
+    `La baja mediana pasa del ${porcentaje(t.anterior.valor)} al ${porcentaje(t.este.valor)}.`, 'baja'],
+  expedientes: (t) => {
+    const cambio = Math.round(100 * Math.abs(t.este.valor / t.anterior.valor - 1));
+    return [`Se publica un ${cambio} % ${t.este.valor > t.anterior.valor ? 'más' : 'menos'} que hace un año`,
+            `${fmtEntero(t.este.valor)} expedientes, contra ${fmtEntero(t.anterior.valor)} en las ` +
+            `mismas fechas de ${t.anterior.anio}.`, 'calendario'];
+  },
+  incumbentes: (t) => {
+    const pct = Math.round(100 * t.repite / t.renovaciones);
+    return [pct >= 50 ? 'Al renovar, lo normal es que siga el mismo'
+      : 'Al renovar, lo normal es que cambie de manos',
+      `El incumbente se quedó ${fmtEntero(t.repite)} de ${fmtEntero(t.renovaciones)} ` +
+      `renovaciones (${pct} %).`, 'incumbentes'];
+  },
+};
+
+function pintarTitulares(titulares) {
+  if (!titulares.length) return null;
+  const caja = crear('div', 'titulares');
+  for (const t of titulares) {
+    const [frase, detalle, ancla] = FRASES[t.tipo](t);
+    const b = crear('button', 'titular-frase');
+    b.type = 'button';
+    b.appendChild(crear('strong', '', frase));
+    b.appendChild(crear('span', '', detalle));
+    b.addEventListener('click', () => irAAncla(ancla));
+    caja.appendChild(b);
+  }
+  return caja;
+}
+
+// Las cuatro cifras: la del periodo elegido en grande, los dos últimos años en texto y su
+// tendencia por trimestres. Sin flechas ni verde y rojo: que baje el importe no es bueno
+// ni malo, y un cambio de un trimestre a otro casi siempre es ruido.
 function pintarCifrasClave(d) {
+  const e = d.evolucion;
+  const dias = (v) => `${fmtEntero(v)} días`;
   const fila = crear('div', 'cifras-clave');
   const cifras = [
-    ['Expedientes', d.generado_para.expedientes.toLocaleString('es-ES'),
-     `${d.generado_para.anuncios.toLocaleString('es-ES')} anuncios`, 'calendario'],
-    ['Importe mediano', fmtImporteCorto(d.importes.mediana),
-     `la mitad entre ${fmtImporteCorto(d.importes.p25)} y ${fmtImporteCorto(d.importes.p75)}`,
-     'importes'],
-    d.baja.suficiente && ['Baja mediana', `${fmtDecimal(d.baja.mediana)} %`,
-     'sobre el presupuesto', 'baja'],
-    d.plazo.suficiente && ['Plazo para presentar', `${d.plazo.mediana_dias} días`,
-     'de mediana', 'plazo'],
-    d.ciclo.suficiente && ['Hasta adjudicar', `${d.ciclo.mediana_dias} días`,
-     'desde la publicación', 'ciclo'],
-    d.competencia && d.competencia.suficiente && ['Competencia',
-     `${fmtDecimal(d.competencia.mediana)} ofertas`,
-     `${d.competencia.pct_oferta_unica} % con oferta única`, 'competencia'],
-    d.incumbentes && d.incumbentes.suficiente && ['Incumbente repite',
-     `${Math.round(100 * d.incumbentes.repite / d.incumbentes.renovaciones)} %`,
-     `en ${fmtEntero(d.incumbentes.renovaciones)} renovaciones`, 'incumbentes'],
-    ['Vencen pronto', d.renovaciones.expedientes.toLocaleString('es-ES'),
-     `en ${d.renovaciones.meses} meses`, 'renovaciones'],
-  ].filter(Boolean);
-  const comparado = comparacionCifras(d);
-  for (const [etiqueta, valor, pie, ancla] of cifras) {
+    ['Importe mediano', d.importes.mediana, fmtImporteCorto, 'importe', 'importes', 'importe_mediano'],
+    d.baja.suficiente && ['Baja mediana', d.baja.mediana, porcentaje, 'baja', 'baja', 'baja_mediana'],
+    d.competencia.suficiente && ['Con una sola oferta', d.competencia.pct_oferta_unica,
+      porcentaje, 'oferta_unica', 'competencia', ''],
+    d.ciclo.suficiente && ['Hasta adjudicar', d.ciclo.mediana_dias, dias, 'ciclo', 'ciclo',
+      'ciclo_mediano'],
+  ].filter((c) => c && c[1] !== null);
+  const deEsteAnio = d.generado_para.desde === `${e.anio}-01`;
+  const ref = d.comparativa_perfiles && d.comparativa_perfiles.modo === 'referencia'
+    ? d.comparativa_perfiles.referencia : null;
+  for (const [etiqueta, valor, formato, clave, ancla, campo] of cifras) {
     const b = crear('button', 'cifra-clave');
+    b.type = 'button';
     b.appendChild(ayudaSiBaja(crear('span', 't', etiqueta), etiqueta));
-    b.appendChild(crear('span', 'n', valor));
-    b.appendChild(crear('span', 's', pie));
-    if (comparado[ancla]) b.appendChild(crear('span', 'comparado', comparado[ancla]));
+    b.appendChild(crear('span', 'n', formato(valor)));
+    const dos = dosAnios(e, clave);
+    if (dos) {
+      const antes = `${formato(dos[0].valor)} en ${dos[0].anio}`;
+      b.appendChild(crear('span', 's', deEsteAnio ? `${antes}, mismas fechas`
+        : `${formato(dos[1].valor)} en ${dos[1].anio} · ${antes}`));
+    }
+    if (ref && campo && ref[campo] !== null) {
+      b.appendChild(crear('span', 's', `todos tus perfiles: ${formato(ref[campo])}`));
+    }
+    const tendencia = chispa(e.series[clave], e.trimestres, formato);
+    if (tendencia) b.appendChild(tendencia);
     b.addEventListener('click', () => irAAncla(ancla));
     fila.appendChild(b);
   }
   return fila;
 }
 
-// «Lo que va de año» frente a las mismas fechas del año anterior. Si no hay comparación
-// interanual y se mira un perfil individual, enseña de referencia el total de tus perfiles.
-function comparacionCifras(d) {
-  const c = d.comparacion;
-  if (c) {
-    const antes = `en ${c.anio}, mismas fechas`;
-    const salida = {};
-    if (c.expedientes) {
-      const cambio = Math.round(100 * (d.generado_para.expedientes - c.expedientes) / c.expedientes);
-      salida.calendario = cambio === 0 ? `= que ${c.anio} (${fmtEntero(c.expedientes)})`
-        : `${cambio > 0 ? '↑' : '↓'} ${Math.abs(cambio)} % frente a ${c.anio} (${fmtEntero(c.expedientes)})`;
-    }
-    if (c.importe_mediano) salida.importes = `${antes}: ${fmtImporteCorto(c.importe_mediano)}`;
-    if (c.baja_mediana !== null && d.baja.suficiente) {
-      salida.baja = `${antes}: ${fmtDecimal(c.baja_mediana)} %`;
-    }
-    if (c.plazo_mediano !== null && d.plazo.suficiente) {
-      salida.plazo = `${antes}: ${c.plazo_mediano} días`;
-    }
-    if (c.ciclo_mediano !== null && d.ciclo.suficiente) {
-      salida.ciclo = `${antes}: ${c.ciclo_mediano} días`;
-    }
-    return salida;
+function pintarBajaPorOfertas(d) {
+  const puntos = d.baja_por_ofertas.filter((b) => b.baja_mediana !== null);
+  if (puntos.length < 3) return null;
+  // El título dice lo que se ve solo si se ve: con otros datos podría no ser así.
+  const sube = puntos[puntos.length - 1].baja_mediana > puntos[0].baja_mediana + 3;
+  const el = bloqueAnalitica(sube ? 'Con más ofertas, más baja' : 'Baja según cuántos se presentan',
+    'Baja mediana según cuántas empresas se presentan', 'baja-por-ofertas');
+  el.appendChild(lineas(puntos.map((b) => ({
+    etiqueta: b.etiqueta, pie: `${fmtEntero(b.comparables)} adj.`,
+    titulo: b.etiqueta === '1 oferta' ? 'Una oferta' : `${b.etiqueta} ofertas`,
+    valor: b.baja_mediana,
+    filas: [{ valor: porcentaje(b.baja_mediana), nombre: 'de baja mediana', clase: 'serie-1' },
+            { valor: fmtEntero(b.comparables), nombre: 'adjudicaciones' }],
+  })), { formato: porcentaje, etiquetarTodo: true, relleno: true }));
+  return el;
+}
+
+function pintarTipico(d) {
+  const el = bloqueAnalitica('El contrato típico',
+    'La mediana, y entre qué valores está la mitad central', 'tipico');
+  const dias = (v) => `${fmtEntero(v)} días`;
+  const meses = (v) => `${fmtDecimal(v, Number.isInteger(v) ? 0 : 1)} meses`;
+  const filas = [
+    ['Importe', d.importes, d.importes.mediana, fmtImporteCorto, 'importes'],
+    d.baja.suficiente && ['Baja', d.baja, d.baja.mediana, porcentaje, 'baja'],
+    d.plazo.suficiente && ['Para presentar', d.plazo, d.plazo.mediana_dias, dias, 'plazo'],
+    d.ciclo.suficiente && ['Hasta adjudicar', d.ciclo, d.ciclo.mediana_dias, dias, 'ciclo'],
+    d.duracion && d.duracion.suficiente
+      && ['Duración', d.duracion, d.duracion.mediana_meses, meses, 'duracion'],
+  ].filter((f) => f && f[2] !== null && f[1].p75 !== null);
+  if (!filas.length) return null;
+  for (const [nombre, b, mediana, formato, ancla] of filas) {
+    el.appendChild(tira({ nombre, valor: formato(mediana), p25: b.p25, mediana, p75: b.p75,
+                          formato, alPulsar: () => irAAncla(ancla) }));
   }
-  const ref = d.comparativa_perfiles && d.comparativa_perfiles.modo === 'referencia'
-    ? d.comparativa_perfiles.referencia : null;
-  if (!ref) return {};
-  const etiq = 'todos tus perfiles';
-  const salida = {};
-  if (ref.importe_mediano) salida.importes = `${etiq}: ${fmtImporteCorto(ref.importe_mediano)}`;
-  if (ref.baja_mediana !== null && d.baja.suficiente) {
-    salida.baja = `${etiq}: ${fmtDecimal(ref.baja_mediana)} %`;
+  return el;
+}
+
+function pintarQueDecide(d) {
+  const cm = d.criterios_mezcla;
+  if (!cm || !cm.suficiente) return null;
+  const el = bloqueAnalitica('Qué decide',
+    `Peso medio de cada criterio en ${fmtEntero(cm.expedientes)} pliegos`, 'criterios');
+  titular(el, `${Math.round(cm.precio)} %`, 'es precio');
+  el.appendChild(barraApilada([
+    { nombre: 'Precio', valor: cm.precio, clase: 'serie-1' },
+    { nombre: 'Técnica automática', valor: cm.tecnico_auto, clase: 'tono-2' },
+    { nombre: 'Juicio de valor', valor: cm.subjetivo, clase: 'tono-3' },
+  ], { soloPct: true }));
+  const filas = [];
+  if (d.comparables_precio > 0) {
+    filas.push(['Gana una oferta que no es la más barata',
+      `${Math.round(100 * d.gana_tecnica / d.comparables_precio)} % ` +
+      `(${fmtEntero(d.gana_tecnica)} de ${fmtEntero(d.comparables_precio)})`]);
   }
-  if (ref.plazo_mediano !== null && d.plazo.suficiente) {
-    salida.plazo = `${etiq}: ${ref.plazo_mediano} días`;
+  if (d.tecnica_por_peso && d.tecnica_por_peso.suficiente) {
+    filas.push(['… si el precio pesa menos de 60', `${d.tecnica_por_peso.precio_bajo.pct} %`]);
+    filas.push(['… si pesa 60 o más', `${d.tecnica_por_peso.precio_alto.pct} %`]);
   }
-  if (ref.ciclo_mediano !== null && d.ciclo.suficiente) {
-    salida.ciclo = `${etiq}: ${ref.ciclo_mediano} días`;
+  if (d.criterios_sabidos > 0) {
+    filas.push(['Pliegos que solo miran el precio',
+      `${fmtEntero(d.solo_precio)} de ${fmtEntero(d.criterios_sabidos)}`]);
   }
-  if (ref.ofertas_mediana !== null && d.competencia && d.competencia.suficiente) {
-    salida.competencia = `${etiq}: ${fmtDecimal(ref.ofertas_mediana)} ofertas`;
+  if (filas.length) tablaEscueta(el, filas);
+  const m = metodo(el);
+  nota(m, 'Es la media y no la mediana, porque las medias suman 100. La oferta ganadora se ' +
+          'compara con la más baja recibida, cuando hubo al menos dos.');
+  return el;
+}
+
+// Dos tarjetas en una fila, una más ancha que la otra si se pide. Si falta una, la otra se
+// queda con el ancho entero; si no caben, una debajo de otra.
+function filaPortada(bloques, { desigual = false } = {}) {
+  const hay = bloques.filter(Boolean);
+  if (!hay.length) return null;
+  const fila = crear('div', 'portada-fila');
+  if (desigual && hay.length > 1) fila.classList.add('desigual');
+  for (const b of hay) fila.appendChild(b);
+  return fila;
+}
+
+function pintarPortada(d) {
+  const portada = crear('div', 'portada');
+  const mercado = d.generado_para.mercado;
+  for (const parte of [
+    pintarTitulares(d.titulares),
+    pintarCifrasClave(d),
+    filaPortada([pintarRitmo(d.evolucion, d.calendario),
+                 pintarRenovaciones(d.renovaciones, mercado)], { desigual: true }),
+    filaPortada([pintarBajaPorOfertas(d.competencia), pintarTipico(d)]),
+    filaPortada([pintarAdjudicatarios(d.adjudicatarios), pintarQueDecide(d.competencia)]),
+  ]) {
+    if (parte) portada.appendChild(parte);
   }
-  return salida;
+  return portada;
 }
 
 // Mientras llega el rango nuevo se deja el anterior a la vista, apagado, en lugar de
@@ -1143,7 +1262,6 @@ async function cargarAnalitica() {
   cont.textContent = '';
   tooltip().hidden = true;
   $('analitica-resumen').textContent = '';
-  if ($('analitica-capitulos')) $('analitica-capitulos').textContent = '';
 
   if (d.error) {
     cont.appendChild(crear('p', 'vacio', d.error));
@@ -1162,9 +1280,9 @@ async function cargarAnalitica() {
   $('analitica-resumen').innerHTML =
     `<strong>${g.expedientes.toLocaleString('es-ES')}</strong> expedientes ` +
     `(<span id="an-anuncios"></span> anuncios) desde <span id="an-desde"></span>` +
-    `<span id="an-perfil"></span>.`;
+    `<span id="an-perfil"></span>.<span id="an-antes"></span>`;
   $('an-anuncios').textContent = g.anuncios.toLocaleString('es-ES');
-  $('an-desde').textContent = g.desde || 'el principio';
+  $('an-desde').textContent = g.desde ? nombreMes(g.desde) : 'el principio';
   // Los perfiles no suman: un 9,5 % de los expedientes casa con dos o más, así que si
   // alguien suma los filtros le sale más que el total.
   $('an-perfil').textContent = g.mercado
@@ -1173,17 +1291,20 @@ async function cargarAnalitica() {
       ? ` · perfil «${g.perfil}» (algunos cuentan también en otros perfiles)`
       : '';
 
-  cont.appendChild(pintarCifrasClave(d));
+  const cambio = textoCambioExpedientes(d);
+  if (cambio) $('an-antes').textContent = ` ${cambio}`;
 
-  // Cada capítulo, sus tarjetas en orden; el mosaico las reparte en dos columnas sin
-  // huecos (ver `mosaico`). Las de doce meses van a todo el ancho, y por eso al principio
-  // o al final de su capítulo: en medio partirían el mosaico y dejarían un escalón encima.
+  cont.appendChild(pintarPortada(d));
+
+  // Y debajo el detalle, un capítulo cada vez: los cuatro seguidos eran veinte tarjetas
+  // iguales. Cada capítulo, sus tarjetas en orden; el mosaico las reparte en dos columnas
+  // sin huecos (ver `mosaico`). Las de doce meses van a todo el ancho, y por eso al final
+  // de su capítulo: en medio partirían el mosaico y dejarían un escalón encima.
   const capitulos = [
     {
       id: 'cap-ritmo',
-      titulo: 'Ritmo, importes y plazos',
+      titulo: 'Precios y plazos',
       bloques: [
-        aTodoAncho(pintarCalendario(d.calendario)),
         pintarImportes(d.importes), pintarBaja(d.baja),
         pintarPlazo(d.plazo), pintarCiclo(d.ciclo),
         d.duracion ? pintarDuracion(d.duracion) : null,
@@ -1213,9 +1334,9 @@ async function cargarAnalitica() {
     },
     {
       id: 'cap-actores',
-      titulo: 'Actores y competencia',
+      titulo: 'Quién compra y quién compite',
       bloques: [
-        pintarOrganos(d.organos, g.mercado), pintarAdjudicatarios(d.adjudicatarios),
+        pintarOrganos(d.organos, g.mercado),
         d.niveles_admin ? pintarNivelesAdmin(d.niveles_admin) : null,
         d.competencia ? pintarCompetencia(d.competencia) : null,
         pintarCpv(d.cpv), pintarProcedimiento(d.procedimiento),
@@ -1228,7 +1349,6 @@ async function cargarAnalitica() {
       titulo: 'Oportunidad y cartera',
       bloques: [
         pintarConsultas(d.consultas), pintarIncumbentes(d.incumbentes),
-        pintarRenovaciones(d.renovaciones, g.mercado),
         d.cartera ? pintarCartera(d.cartera) : null,
         d.actividad ? pintarActividad(d.actividad) : null,
         d.comparativa_perfiles ? pintarComparativaPerfiles(d.comparativa_perfiles) : null,
@@ -1236,19 +1356,31 @@ async function cargarAnalitica() {
     },
   ];
 
-  const navCaps = $('analitica-capitulos');
+  const cab = crear('div', 'detalle-cab');
+  cab.appendChild(crear('h2', '', 'En detalle'));
+  const seg = crear('div', 'segmentos capitulos');
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'Capítulos del detalle');
+  cab.appendChild(seg);
+  cont.appendChild(cab);
+  const pintados = [];
   for (const cap of capitulos) {
     const bloques = cap.bloques.filter(Boolean);
     if (!bloques.length) continue;
-    const h = crear('h2', 'analitica-capitulo', cap.titulo);
-    h.id = cap.id;
-    cont.appendChild(h);
-    if (navCaps) {
-      const btn = crear('button', 'analitica-cap-btn', cap.titulo);
-      btn.type = 'button';
-      btn.addEventListener('click', () => irAAncla(cap.id, { esBloque: false }));
-      navCaps.appendChild(btn);
-    }
-    cont.appendChild(mosaico(bloques));
+    const seccion = crear('section', 'capitulo');
+    seccion.id = cap.id;
+    seccion.appendChild(crear('h2', 'capitulo-titulo', cap.titulo));
+    seccion.appendChild(mosaico(bloques));
+    cont.appendChild(seccion);
+    const btn = crear('button', '', cap.titulo);
+    btn.type = 'button';
+    btn.dataset.capitulo = cap.id;
+    btn.addEventListener('click', () => abrirCapitulo(cap.id));
+    seg.appendChild(btn);
+    pintados.push(cap.id);
+  }
+  // El que estaba abierto, para que cambiar de rango o volver de una lista no lo cierre.
+  if (pintados.length) {
+    abrirCapitulo(pintados.includes(capituloAnalitica) ? capituloAnalitica : pintados[0]);
   }
 }

@@ -2,10 +2,12 @@
 
 // --- Analítica -------------------------------------------------------------
 //
-// Una fila de cifras clave arriba y, debajo, una tarjeta por pregunta, cada una con la
-// gráfica que pide su dato: columnas para lo que tiene orden (meses, tramos), barras para
-// los rankings de nombres largos y una barra partida para el reparto de la cartera. Las
-// piezas están en «Piezas de gráfica», más abajo.
+// Una portada —titulares, cuatro cifras y tres filas de tarjetas— y, debajo, el detalle por
+// capítulos: una tarjeta por pregunta, cada una con la gráfica que pide su dato. Columnas
+// para lo que tiene orden (meses, tramos), una línea para lo que sube y baja, barras para
+// los rankings de nombres largos y una barra partida para los repartos. Un solo color, el
+// azul, para lo que se cuenta, y gris para lo que da contexto. Las piezas están en «Piezas
+// de gráfica», más abajo.
 //
 // Regla de pintado, la misma que en `tarjeta()`: el `innerHTML` solo lleva el andamio con
 // huecos numéricos o de clase CSS; los nombres de órgano y los objetos de los pliegos van
@@ -192,6 +194,21 @@ function conExplicacion(marca, titulo, texto) {
   marca.setAttribute('aria-label', `${titulo}. ${texto}`);
 }
 
+// La caja de una gráfica con eje vertical: la rejilla y sus marcas. Con `sinEje` se queda
+// solo la línea de base, para cuando cada dato lleva su cifra escrita encima y la rejilla
+// diría lo mismo dos veces.
+function armazonColumnas(tope, paso, formato, sinEje) {
+  const fig = crear('div', sinEje ? 'columnas sin-eje' : 'columnas');
+  const area = crear('div', 'col-area');
+  for (let v = 0; v <= (sinEje ? 0 : tope + paso / 1000); v += paso) {
+    const guia = crear('div', v === 0 ? 'col-guia base' : 'col-guia');
+    guia.style.bottom = `${(100 * v / tope).toFixed(2)}%`;
+    if (!sinEje) guia.appendChild(crear('span', 'col-marca', formato(v)));
+    area.appendChild(guia);
+  }
+  return { fig, area };
+}
+
 // Columnas sobre una rejilla, para lo que tiene orden: los meses y los tramos. `serie2`
 // es una segunda serie de la MISMA unidad que va encima como línea con puntos; nunca un
 // segundo eje.
@@ -200,7 +217,7 @@ function conExplicacion(marca, titulo, texto) {
 // `alPulsar`, la columna lleva a sus expedientes (ver `irADesglose`).
 function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
                             etiquetarTodo = false, medianaIndice = -1,
-                            mostrarPct = false } = {}) {
+                            mostrarPct = false, sinEje = false } = {}) {
   const maximo = Math.max(0, ...puntos.map((p) => p.valor || 0),
                           ...puntos.map((p) => p.valor2 ?? 0),
                           ...puntos.map((p) => p.proyeccion ?? 0));
@@ -210,14 +227,7 @@ function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
     ? puntos.reduce((s, p) => s + (p.valor || 0), 0)
     : 0;
 
-  const fig = crear('div', 'columnas');
-  const area = crear('div', 'col-area');
-  for (let v = 0; v <= tope + paso / 1000; v += paso) {
-    const guia = crear('div', v === 0 ? 'col-guia base' : 'col-guia');
-    guia.style.bottom = `${pct(v)}%`;
-    guia.appendChild(crear('span', 'col-marca', formato(v)));
-    area.appendChild(guia);
-  }
+  const { fig, area } = armazonColumnas(tope, paso, formato, sinEje);
 
   const n = puntos.length;
   const plot = crear('div', 'col-plot');
@@ -232,7 +242,8 @@ function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
     col.tabIndex = 0;
     const esMediana = medianaIndice === i;
     const barra = crear('div',
-      'col-barra' + (p.parcial ? ' parcial' : '') + (esMediana ? ' mediana' : ''));
+      'col-barra' + (p.parcial ? ' parcial' : '') + (esMediana ? ' mediana' : '')
+        + (p.apagada ? ' apagada' : ''));
     barra.style.height = `${pct(p.valor)}%`;
     col.appendChild(barra);
     if (etiquetarTodo) {
@@ -316,6 +327,207 @@ function columnas(puntos, { formato = fmtEntero, serie = '', serie2 = '',
   return fig;
 }
 
+// Un SVG de `ancho` × 100 que se estira con su caja. Los trazos no se deforman
+// (`vector-effect`) y los puntos y los textos van aparte, en HTML: dentro saldrían
+// aplastados.
+function lienzo(ancho, clase, trazos) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', clase);
+  svg.setAttribute('viewBox', `0 0 ${ancho} 100`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [claseTrazo, d] of trazos) {
+    const t = document.createElementNS(ns, 'path');
+    t.setAttribute('class', claseTrazo);
+    t.setAttribute('d', d);
+    t.setAttribute('vector-effect', 'non-scaling-stroke');
+    svg.appendChild(t);
+  }
+  return svg;
+}
+
+// Una curva por todos los puntos `[x, y]`, plana en cada uno. Así no se pasa nunca de los
+// datos: una curva que sube más que el punto más alto enseña un máximo que no existe.
+function curva(puntos) {
+  return puntos.map(([x, y], i) => {
+    if (!i) return `M${x.toFixed(2)},${y.toFixed(2)}`;
+    const [ax, ay] = puntos[i - 1];
+    const h = (x - ax) / 2.6;
+    return `C${(ax + h).toFixed(2)},${ay.toFixed(2)} ${(x - h).toFixed(2)},${y.toFixed(2)} `
+      + `${x.toFixed(2)},${y.toFixed(2)}`;
+  }).join('');
+}
+
+// Una línea con lo que importa, sobre una banda gris con lo normal.
+//
+// `puntos`: [{ etiqueta, pie?, titulo?, valor, parcial?, min?, max?, filas, alPulsar?,
+// pista? }]. `min` y `max` son la banda; `valor` puede faltar (un mes que no ha llegado).
+// El `parcial` va suelto y hueco: unirlo pintaría una caída que es solo un mes a medias.
+// `filas` es lo que dice el tooltip.
+function lineas(puntos, { formato = fmtEntero, etiquetarTodo = false, relleno = false } = {}) {
+  const hay = (v) => v !== null && v !== undefined;
+  const maximo = Math.max(0, ...puntos.flatMap((p) => [p.valor, p.max].filter(hay)));
+  // Con la cifra encima de cada punto hace falta aire arriba para que quepa la mayor.
+  const { tope, paso } = etiquetarTodo ? { tope: maximo * 1.22 || 1, paso: maximo || 1 }
+    : escalaBonita(maximo, 5);
+  const n = puntos.length;
+  const y = (v) => 100 - 100 * v / tope;
+  const { fig, area } = armazonColumnas(tope, paso, formato, etiquetarTodo);
+
+  const trazos = [];
+  const conBanda = puntos.map((p, i) => [p, i + 0.5]).filter(([p]) => hay(p.min) && hay(p.max));
+  if (conBanda.length > 1) {
+    const arriba = curva(conBanda.map(([p, x]) => [x, y(p.max)]));
+    const abajo = curva(conBanda.map(([p, x]) => [x, y(p.min)]).reverse());
+    trazos.push(['trazo-banda', `${arriba}L${abajo.slice(1)}Z`]);
+  }
+  const seguidos = puntos.map((p, i) => [p, i + 0.5])
+    .filter(([p]) => hay(p.valor) && !p.parcial).map(([p, x]) => [x, y(p.valor)]);
+  if (seguidos.length > 1) {
+    const d = curva(seguidos);
+    if (relleno) {
+      trazos.push(['trazo-relleno',
+        `${d}L${seguidos[seguidos.length - 1][0]},100L${seguidos[0][0]},100Z`]);
+    }
+    trazos.push(['trazo-linea', d]);
+  }
+  area.appendChild(lienzo(n, 'col-linea', trazos));
+
+  const plot = crear('div', 'col-plot');
+  plot.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  const ejes = crear('div', 'col-ejes');
+  ejes.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  for (const p of puntos) {
+    const col = crear('div', 'col');
+    col.tabIndex = 0;
+    if (hay(p.valor)) {
+      const punto = crear('span', p.parcial ? 'linea-punto parcial' : 'linea-punto');
+      punto.style.bottom = `${100 - y(p.valor)}%`;
+      col.appendChild(punto);
+      if (etiquetarTodo) {
+        const cifra = crear('span', 'linea-valor', formato(p.valor));
+        cifra.style.bottom = `calc(${100 - y(p.valor)}% + 11px)`;
+        col.appendChild(cifra);
+      }
+    }
+    if (p.alPulsar) hacerPulsable(col, p.alPulsar);
+    conTooltip(col, p.titulo || p.etiqueta, p.filas, p.alPulsar ? p.pista || pistaVer() : '');
+    plot.appendChild(col);
+    const eje = crear('span', '', p.etiqueta);
+    if (p.pie) eje.appendChild(crear('small', 'eje-pie', p.pie));
+    ejes.appendChild(eje);
+  }
+  area.appendChild(plot);
+  fig.appendChild(area);
+  fig.appendChild(ejes);
+  return fig;
+}
+
+// La tendencia de una cifra clave, sin ejes: dice si sube o baja, no cuánto. Los
+// trimestres sin casos bastantes no están y la línea pasa por encima, cada uno en su
+// sitio del eje. Con menos de cuatro no hay tendencia que enseñar.
+function chispa(serie, trimestres, formato) {
+  if (serie.length < 4) return null;
+  const de = trimestres.indexOf(serie[0].trimestre);
+  const a = trimestres.indexOf(serie[serie.length - 1].trimestre);
+  const valores = serie.map((p) => p.valor);
+  const min = Math.min(...valores);
+  const alto = Math.max(...valores) - min || 1;
+  const n = a - de + 1;
+  const pts = serie.map((p) => [trimestres.indexOf(p.trimestre) - de + 0.5,
+                                88 - 72 * (p.valor - min) / alto]);
+  const d = curva(pts);
+  const caja = crear('div', 'chispa');
+  // Lo que dice la chispa está escrito en la ficha y en «Ver los datos».
+  caja.setAttribute('aria-hidden', 'true');
+  caja.appendChild(lienzo(n, 'col-linea', [
+    ['trazo-relleno', `${d}L${pts[pts.length - 1][0]},100L${pts[0][0]},100Z`],
+    ['trazo-linea', d]]));
+  const zonas = crear('div', 'col-plot');
+  zonas.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+  for (let i = de; i <= a; i++) {
+    const p = serie.find((x) => x.trimestre === trimestres[i]);
+    const zona = crear('span', 'chispa-zona');
+    if (p) {
+      const punto = crear('span', i === a ? 'linea-punto ultimo' : 'linea-punto');
+      punto.style.bottom = `${100 - pts[serie.indexOf(p)][1]}%`;
+      zona.appendChild(punto);
+      conTooltip(zona, nombreTrimestre(p.trimestre),
+        [{ valor: formato(p.valor), nombre: `${fmtEntero(p.n)} expedientes` }]);
+    }
+    zonas.appendChild(zona);
+  }
+  caja.appendChild(zonas);
+  return caja;
+}
+
+// '2026-T1' → «ene–mar 2026», que se entiende sin contar trimestres.
+function nombreTrimestre(t) {
+  const i = 3 * (Number(t.slice(6)) - 1);
+  return `${MESES_CORTOS[i]}–${MESES_CORTOS[i + 2]} ${t.slice(0, 4)}`;
+}
+
+// Una fila de «lo normal»: la mediana y, en su carril, entre qué valores cae la mitad
+// central. Cada carril tiene su escala, de cero a algo más que el cuartil de arriba: son
+// euros, días y meses, y lo que se compara es cada cifra con las suyas.
+function tira({ nombre, valor, p25, mediana, p75, formato, alPulsar }) {
+  const tope = Math.max(p75 * 1.3, mediana * 1.1) || 1;
+  const x = (v) => `${(100 * v / tope).toFixed(1)}%`;
+  const fila = crear('div', 'tira');
+  const izq = crear('div');
+  izq.appendChild(crear('span', 'tira-nombre', nombre));
+  izq.appendChild(crear('strong', 'tira-valor', valor));
+  fila.appendChild(izq);
+  const der = crear('div', 'tira-grafica');
+  const carril = crear('div', 'tira-carril');
+  const centro = crear('span', 'tira-centro');
+  centro.style.left = x(p25);
+  centro.style.width = x(p75 - p25);
+  carril.appendChild(centro);
+  const punto = crear('span', 'tira-punto');
+  punto.style.left = x(mediana);
+  carril.appendChild(punto);
+  der.appendChild(carril);
+  const pies = crear('div', 'tira-pies');
+  // Cada extremo escribe hacia fuera cuando los dos están cerca, para no pisarse.
+  const juntos = (p75 - p25) / tope < 0.3;
+  for (const [v, clase] of [[p25, 'izquierda'], [p75, 'derecha']]) {
+    const pie = crear('span', juntos ? `tira-pie ${clase}` : 'tira-pie', formato(v));
+    pie.style.left = x(v);
+    pies.appendChild(pie);
+  }
+  der.appendChild(pies);
+  fila.appendChild(der);
+  if (alPulsar) hacerPulsable(fila, alPulsar);
+  conTooltip(fila, nombre, [
+    { valor, nombre: 'mediana', clase: 'serie-1' },
+    { valor: `${formato(p25)} a ${formato(p75)}`, nombre: 'la mitad central', clase: 'tono-2' },
+  ], alPulsar ? 'Pulsa para ver el reparto' : '');
+  return fila;
+}
+
+// Los nombres de empresa llegan casi todos en mayúsculas y con la forma jurídica detrás:
+// «TELEFONICA SOLUCIONES DE INFORMATICA Y COMUNICACIONES DE ESPAÑA, S.A.U.» no se lee, se
+// descifra. Solo cambia cómo se pinta —la ficha se abre con el nombre entero, que sigue
+// en el tooltip— y solo si viene todo en mayúsculas: el que ya trae minúsculas está
+// escrito como su dueño quiere. Las tildes que faltan no se inventan.
+const FORMA_JURIDICA = new RegExp('[\\s,]+(?:S\\.?\\s?[AL]\\.?\\s?[ULP]?\\.?|S\\.?\\s?COOP\\.?|'
+  + 'SOCIEDAD (?:AN[OÓ]NIMA|LIMITADA)(?: UNIPERSONAL)?)(?:[\\s,]+(?:S\\.?M\\.?E\\.?|(?:SOCIEDAD )?\\(?UNIPERSONAL\\)?))?$', 'i');
+const PALABRAS_MENUDAS = new Set(['DE', 'DEL', 'LA', 'LAS', 'LOS', 'EL', 'Y', 'E', 'EN', 'PARA', 'POR']);
+
+function nombreEmpresa(nombre) {
+  const corto = (nombre || '').trim().replace(/[\s,;]+$/, '').replace(FORMA_JURIDICA, '')
+    || nombre || '';
+  if (/[a-záéíóúñü]/.test(corto)) return corto;
+  return corto.split(/\s+/).map((palabra, i) => {
+    if (i && PALABRAS_MENUDAS.has(palabra)) return palabra.toLowerCase();
+    // Siglas: hasta tres letras, sin vocales, o con cifras o puntos («IBM», «S2», «NTT»).
+    if (palabra.length <= 3 || !/[AEIOUÁÉÍÓÚÜ]/.test(palabra) || /[\d.&]/.test(palabra)) return palabra;
+    return palabra.replace(/[A-ZÁÉÍÓÚÑÜ]+/g, (t) => t[0] + t.slice(1).toLowerCase());
+  }).join(' ');
+}
+
 // La leyenda imita a la marca: un cuadrado para las columnas, un trazo para la línea.
 function leyenda(series) {
   const caja = crear('div', 'leyenda');
@@ -332,14 +544,18 @@ function leyenda(series) {
 // una columna. `pct` es sobre el mayor de la lista y la cifra va escrita al final.
 function filaBarra(etiqueta, pct, texto, opciones = {}) {
   const fila = crear('div', opciones.apilada ? 'fila-barra apilada' : 'fila-barra');
-  fila.appendChild(crear('span', 'etiqueta', etiqueta));
+  const rotulo = crear('span', 'etiqueta', etiqueta);
+  // Una segunda cifra que acompaña al nombre y no es la que mide la barra.
+  if (opciones.detalle) rotulo.appendChild(crear('small', 'etiqueta-detalle', opciones.detalle));
+  fila.appendChild(rotulo);
   const carril = crear('div', 'barra');
   const relleno = crear('div', opciones.parcial ? 'barra-relleno barra-parcial' : 'barra-relleno');
   relleno.style.width = `${Math.max(0, Number(pct)).toFixed(1)}%`;
   carril.appendChild(relleno);
   fila.appendChild(carril);
   fila.appendChild(crear('span', 'valor', texto));
-  conTooltip(fila, etiqueta, [{ valor: texto }], opciones.pista || '');
+  conTooltip(fila, opciones.titulo || etiqueta,
+             opciones.filas || [{ valor: texto }], opciones.pista || '');
   // Las de órganos y empresas llevan a su ficha; las demás, a sus expedientes.
   if (opciones.alPulsar) hacerPulsable(fila, opciones.alPulsar);
   return fila;
@@ -776,19 +992,21 @@ function mapaCalor(filas, maximo, ambito = '', alPulsar = null, { mesActual = nu
 
 // Los doce meses que vienen, con cuántos contratos acaban en cada uno y de quién son. Con
 // `alPulsar(mes)` ('AAAA-MM'), cada mes con algo lleva a esos contratos.
-function calendarioRenovaciones(porMes, alPulsar = null) {
-  return columnas(porMes.map((m) => {
+// Con `cerca`, los primeros meses van en color y el resto en gris: son los que urgen.
+function calendarioRenovaciones(porMes, alPulsar = null, { cerca = 0 } = {}) {
+  return columnas(porMes.map((m, i) => {
     const mes = Number(m.mes.slice(5, 7));
     const etiqueta = MESES_CORTOS[mes - 1] + (mes === 1 ? ` ${m.mes.slice(2, 4)}` : '');
     return {
       etiqueta,
       titulo: `${MESES_CORTOS[mes - 1]} ${m.mes.slice(0, 4)}`,
       valor: m.contratos,
+      apagada: cerca > 0 && i >= cerca,
       detalle: m.incumbentes.length
-        ? 'incumbentes: ' + m.incumbentes.map((i) => `${i.empresa} (${i.contratos})`).join(', ')
+        ? 'incumbentes: ' + m.incumbentes.map((x) => `${nombreEmpresa(x.empresa)} (${x.contratos})`).join(', ')
         : '',
       alPulsar: alPulsar && m.contratos ? () => alPulsar(m.mes) : null,
       pista: pistaVer(m.contratos),
     };
-  }), { serie: 'contratos que vencen', etiquetarTodo: true });
+  }), { serie: 'contratos que vencen', etiquetarTodo: true, sinEje: cerca > 0 });
 }

@@ -594,7 +594,7 @@ def _nombre_procedimiento(crudo: str | None) -> str | None:
 # pasar es que dos peticiones simultáneas calculen lo mismo, que cuesta un segundo y no
 # corrompe nada.
 _MEMO: dict = {}
-_MEMO_MAXIMO = 8
+_MEMO_MAXIMO = 16
 
 
 def _firma_de_la_base(con) -> tuple:

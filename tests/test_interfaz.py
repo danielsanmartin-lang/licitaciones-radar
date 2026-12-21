@@ -106,6 +106,15 @@ class TestEstilos(unittest.TestCase):
         sin_regla = _clases_del_js() - _clases_del_css() - CLASES_SIN_ESTILO
         self.assertEqual(sorted(sin_regla), [])
 
+    def test_cada_titular_del_servidor_tiene_su_frase(self):
+        # El servidor manda el tipo y las cifras; sin su frase, la portada entera no se pinta.
+        fuente = (RAIZ / "radar" / "consultas" / "_analitica.py").read_text(encoding="utf-8")
+        cuerpo = fuente.split("def _titulares(", 1)[1].split("\ndef ", 1)[0]
+        tipos = set(re.findall(r'"tipo": "(\w+)"', cuerpo))
+        frases = JS.split("const FRASES = {", 1)[1].split("\n};", 1)[0]
+        self.assertTrue(tipos)
+        self.assertEqual(tipos, set(re.findall(r"^  (\w+): \(t\) =>", frases, re.M)))
+
     def test_las_clases_del_marcado_tienen_regla(self):
         clases: set[str] = set()
         for m in re.findall(r'class="([^"]*)"', HTML_SIN_COMENTARIOS):

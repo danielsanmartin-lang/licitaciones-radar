@@ -4,7 +4,8 @@ Lo que se protege:
 
 - La cuota de mercado: las cinco primeras y «Otras» suman el total de cada año, y cada
   empresa es la misma en todos los años (el color va con la empresa, no con su puesto).
-- La comparación mide la MISMA ventana de días del año anterior, no el año entero.
+- La evolución mide la MISMA ventana de días en cada año y con la misma perspectiva, no
+  da cifras sin casos, y un cambio solo es titular si es grande y no puede ser azar.
 - El enlace de consulta previa a licitación solo junta lo seguro: mismo NIF y mismo
   expediente sin mayúsculas ni espacios, con la licitación después, y entra por su índice.
 - El calendario de renovaciones cuenta expedientes, no anuncios.
@@ -17,6 +18,7 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest import mock
 
 from radar import consultas, db
 from radar.model import Licitacion
@@ -88,27 +90,150 @@ class TestCuota(Base):
         self.assertEqual(c["empresas"][0]["empresa"], "Segunda SL")
 
 
-class TestComparacion(Base):
-    def test_misma_ventana_de_dias_del_anio_anterior(self):
-        anterior = HOY.year - 1
-        dia = min(HOY.day, 28)
-        dentro = date(anterior, HOY.month, dia)
-        despues = dentro + timedelta(days=1)
-        self.alta("antes-dentro", fecha_publicacion=f"{anterior}-01-01")
-        self.alta("antes-justo", fecha_publicacion=dentro.isoformat())
-        self.alta("antes-fuera", fecha_publicacion=despues.isoformat())
-        self.alta("este-anio", fecha_publicacion=f"{HOY.year}-01-02")
-        c = consultas._comparacion(self.con, consultas.Ambito(), HOY)
-        self.assertEqual((c["anio"], c["desde"]), (anterior, f"{anterior}-01-01"))
-        self.assertEqual(c["expedientes"], 2)
+# Un día fijo para la evolución: con el de hoy, en enero no habría dónde poner los casos.
+DIA = date(2026, 10, 15)
 
-    def test_solo_con_lo_que_va_de_anio(self):
+
+class TestEvolucion(Base):
+    def setUp(self):
+        super().setUp()
+        # Fija el corte: hasta dónde llegan los datos.
+        p = mock.patch("radar.consultas._analitica._corte_de_datos", return_value="2026-10-15")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def evolucion(self, hoy=DIA):
+        return consultas._bloque_evolucion(self.con, consultas.Ambito(), hoy)
+
+    def anio(self, e, clave, anio):
+        return next(a for a in e["comparado"][clave]["anios"] if a["anio"] == anio)
+
+    def tanda(self, prefijo, n, importe, **campos):
+        for i in range(n):
+            self.alta(f"{prefijo}{i}", importe_sin_iva=float(importe + i), **campos)
+
+    def test_misma_ventana_de_dias_en_cada_anio(self):
+        self.alta("antes-dentro", fecha_publicacion="2025-01-01")
+        self.alta("antes-justo", fecha_publicacion="2025-10-15")
+        self.alta("antes-fuera", fecha_publicacion="2025-10-16")
+        self.alta("este", fecha_publicacion="2026-01-02")
+        e = self.evolucion()
+        self.assertEqual(self.anio(e, "expedientes", 2025)["valor"], 2)
+        self.assertEqual(self.anio(e, "expedientes", 2026)["valor"], 1)
+        # El calendario sí los lleva todos.
+        self.assertEqual(sum(next(m["meses"] for m in e["por_mes"] if m["anio"] == 2025)), 3)
+
+    def test_sin_casos_suficientes_no_hay_cifra(self):
+        self.tanda("pocos", 9, 1000, fecha_publicacion="2026-02-01")
+        e = self.evolucion()
+        self.assertEqual(e["series"]["importe"], [])
+        self.assertIsNone(self.anio(e, "importe", 2026)["valor"])
+        self.tanda("mas", 1, 5000, fecha_publicacion="2026-02-02")
+        self.assertEqual([(p["trimestre"], p["n"]) for p in self.evolucion()["series"]["importe"]],
+                         [("2026-T1", 10)])
+
+    def test_del_anio_anterior_solo_lo_que_ya_se_sabia_tal_dia(self):
+        comun = dict(fecha_publicacion="2025-09-01", num_ofertas=1)
+        self.alta("a-tiempo", fecha_adjudicacion="2025-10-10", **comun)
+        self.alta("tarde", fecha_adjudicacion="2025-12-20", **comun)
+        self.assertEqual(self.anio(self.evolucion(), "oferta_unica", 2025)["n"], 1)
+
+    def test_lo_que_se_sabe_al_adjudicar_espera_a_que_madure_el_trimestre(self):
+        for t, dia in (("viejo", "2026-01-10"), ("reciente", "2026-08-10")):
+            self.tanda(t, 12, 1000, fecha_publicacion=dia, num_ofertas=1)
+        series = self.evolucion()["series"]
+        self.assertEqual([p["trimestre"] for p in series["oferta_unica"]], ["2026-T1"])
+        self.assertEqual([p["trimestre"] for p in series["importe"]], ["2026-T1", "2026-T3"])
+
+    def test_un_cambio_es_firme_solo_si_no_puede_ser_azar(self):
+        self.tanda("a", 30, 100_000, fecha_publicacion="2025-03-01")
+        self.tanda("b", 30, 50_000, fecha_publicacion="2026-03-01")
+        self.assertTrue(self.evolucion()["comparado"]["importe"]["firme"])
+        self.assertAlmostEqual(consultas._z_de_rangos([1, 2, 3], [1, 2, 3]), 0)
+        self.assertLess(consultas._z_de_rangos([1, 2], [3, 4]), 0)
+        self.assertEqual(consultas._z_de_rangos([5] * 30, [5] * 30), 0)
+        self.assertEqual(consultas._z_de_proporciones(0, 20, 0, 20), 0)
+
+    def test_enero_sin_datos_del_anio_no_rompe(self):
+        self.alta("viejo", fecha_publicacion="2026-03-01")
+        e = self.evolucion(date(2027, 1, 2))
+        self.assertEqual(self.anio(e, "expedientes", 2027)["valor"], 0)
+        self.assertEqual(self.anio(e, "expedientes", 2026)["valor"], 0)
+
+    def test_no_depende_del_rango_y_se_calcula_una_vez(self):
         self.alta("uno", fecha_publicacion=f"{HOY.year}-01-02")
-        con_anio = consultas.analitica(self.con, desde=f"{HOY.year}-01")
-        self.assertIsNotNone(con_anio["comparacion"])
-        consultas._MEMO.clear()
-        self.assertIsNone(consultas.analitica(self.con, desde="2024-01")["comparacion"])
+        with mock.patch("radar.consultas._analitica._bloque_evolucion",
+                        wraps=consultas._bloque_evolucion) as calcula:
+            a = consultas.analitica(self.con, desde=f"{HOY.year}-01")
+            b = consultas.analitica(self.con, desde="2024-01")
+        self.assertEqual(calcula.call_count, 1)
+        self.assertIs(a["evolucion"], b["evolucion"])
 
+
+class TestTitulares(unittest.TestCase):
+    def datos(self, importes=(100, 100, 100), firme=False, **cambios):
+        quieto = {"firme": False, "anios": []}
+        d = {
+            "evolucion": {"comparado": {
+                "importe": {"firme": firme, "anios": [
+                    {"anio": 2024 + i, "valor": v, "n": 50} for i, v in enumerate(importes)]},
+                "baja": quieto, "expedientes": quieto}},
+            "competencia": {"suficiente": True, "expedientes": 100, "pct_oferta_unica": 10,
+                            "oferta_unica": 10, "baja_por_ofertas": []},
+            "renovaciones": {"expedientes": 0, "meses": 6, "por_mes": [{"mes": f"2027-{m:02d}", "contratos": 0}
+                                         for m in range(1, 13)]},
+            "incumbentes": {"suficiente": False},
+        }
+        d.update(cambios)
+        return d
+
+    def tipos(self, *a, **k):
+        return [t["tipo"] for t in consultas._titulares(self.datos(*a, **k))]
+
+    def test_sin_nada_que_contar_no_se_inventa(self):
+        self.assertEqual(self.tipos(), [])
+
+    def test_el_cambio_tiene_que_ser_grande_y_firme(self):
+        self.assertEqual(self.tipos((100, 100, 50)), [])
+        self.assertEqual(self.tipos((100, 100, 95), firme=True), [])
+        self.assertEqual(self.tipos((100, 100, 50), firme=True), ["importe"])
+
+    def test_distingue_volver_a_lo_de_antes_de_seguir_bajando(self):
+        vuelve = lambda *v: consultas._titulares(self.datos(v, firme=True))[0]["vuelve"]
+        self.assertTrue(vuelve(82, 157, 80))
+        self.assertFalse(vuelve(300, 157, 80))
+        self.assertFalse(vuelve(None, 157, 80))
+
+    def test_lo_que_vence_pronto_con_su_pico(self):
+        meses = [{"mes": f"2027-{m:02d}", "contratos": n}
+                 for m, n in enumerate((9, 9, 3, 7, 10, 10), 1)]
+        vence = lambda: consultas._titulares(self.datos(renovaciones={
+            "expedientes": 48, "meses": 6, "por_mes": meses}))[0]
+        t = vence()
+        self.assertEqual((t["contratos"], t["antes_de"]), (28, "2027-05"))
+        self.assertEqual(t["pico"], {"contratos": 18, "meses": ["2027-01", "2027-02"]})
+        meses[2]["contratos"] = 9
+        self.assertIsNone(vence()["pico"])   # 18 de 34: repartido por igual
+
+    def test_lo_normal_al_renovar_no_es_una_moneda_al_aire(self):
+        inc = lambda repite, n: {"suficiente": True, "repite": repite, "renovaciones": n}
+        self.assertEqual(self.tipos(incumbentes=inc(7, 15)), [])
+        self.assertEqual(self.tipos(incumbentes=inc(11, 18)), [])
+        self.assertEqual(self.tipos(incumbentes=inc(1049, 2857)), ["incumbentes"])
+        self.assertEqual(self.tipos(incumbentes=inc(25, 30)), ["incumbentes"])
+
+    def test_tres_como_mucho(self):
+        meses = [{"mes": f"2027-{m:02d}", "contratos": 9} for m in range(1, 13)]
+        comp = {"suficiente": True, "expedientes": 100, "pct_oferta_unica": 45,
+                "oferta_unica": 45, "baja_por_ofertas": []}
+        inc = {"suficiente": True, "repite": 2, "renovaciones": 20}
+        self.assertEqual(self.tipos((100, 100, 50), firme=True, competencia=comp, incumbentes=inc,
+                                    renovaciones={"expedientes": 54, "meses": 6,
+                                                  "por_mes": meses}),
+                         ["importe", "oferta_unica", "vencen"])
+
+
+class TestRangoPorDias(Base):
     def test_el_rango_por_dias_no_rompe_el_de_meses(self):
         self.alta("marzo", fecha_publicacion="2025-03-20")
         base, p = consultas._expedientes(None, "2025-03", "2025-03")
