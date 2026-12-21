@@ -866,12 +866,12 @@ function pintarCompetencia(d) {
 
   if (d.criterios_mezcla && d.criterios_mezcla.suficiente) {
     const cm = d.criterios_mezcla;
-    el.appendChild(crear('h4', '', `Reparto típico de criterios (${fmtEntero(cm.expedientes)} pliegos)`));
+    el.appendChild(crear('h4', '', `Peso medio de cada criterio (${fmtEntero(cm.expedientes)} pliegos)`));
     el.appendChild(barraApilada([
-      { nombre: 'Precio', valor: Math.round(cm.precio * 10), clase: 'serie-2' },
-      { nombre: 'Técnico automático', valor: Math.round(cm.tecnico_auto * 10), clase: 'serie-1' },
-      { nombre: 'Juicio de valor', valor: Math.round(cm.subjetivo * 10), clase: 'serie-3' },
-    ].filter((x) => x.valor > 0)));
+      { nombre: 'Precio', valor: cm.precio, clase: 'serie-2' },
+      { nombre: 'Técnico automático', valor: cm.tecnico_auto, clase: 'serie-1' },
+      { nombre: 'Juicio de valor', valor: cm.subjetivo, clase: 'serie-3' },
+    ].filter((x) => x.valor > 0), { soloPct: true }));
   }
 
   const filas = [];

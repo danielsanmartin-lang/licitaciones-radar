@@ -244,6 +244,17 @@ class TestAnaliticaAmpliada(Base):
         self.assertTrue(comp["dispersion"]["suficiente"])
         self.assertIsNotNone(comp["dispersion"]["p25"])
 
+    def test_el_reparto_de_criterios_es_la_media_y_suma_100(self):
+        """Con medianas, seis de solo precio y seis mixtos daban al precio más de lo suyo."""
+        for i in range(12):
+            mixto = i % 2 == 1
+            self.alta(f"m{i}", peso_precio=40.0 if mixto else 100.0,
+                      peso_tecnico=60.0 if mixto else 0.0,
+                      peso_subjetivo=40.0 if mixto else 0.0, fecha_publicacion=hace(20))
+        m = consultas._bloque_competencia(
+            self.con, consultas.Ambito(), None, None)["criterios_mezcla"]
+        self.assertEqual((m["precio"], m["tecnico_auto"], m["subjetivo"]), (70.0, 10.0, 20.0))
+
     def test_duracion_y_prorrogas(self):
         for i in range(20):
             self.alta(
