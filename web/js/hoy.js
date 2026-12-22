@@ -102,50 +102,86 @@ function lineaContacto(it) {
   return el;
 }
 
-function hoyISO() {
-  const d = new Date();
+// La fecha de aquí, y no la de `toISOString`, que a medianoche es la de ayer.
+function aISO(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-` +
     String(d.getDate()).padStart(2, '0');
 }
 
+const hoyISO = () => aISO(new Date());
+
 // El día para volver a llamar. `alGuardar(dia)` recibe el día apuntado, o '' al quitarlo.
-// Cuando ya toca, un botón la da por hecha.
+//
+// Sin día es un botón y no un campo vacío: WebKit, que es lo que lleva la app de macOS,
+// enseña la fecha de hoy en un campo vacío, y parecía que todos los contratos tenían una
+// llamada apuntada. Y se guarda con un botón y no al cambiar el campo: tecleando «28», el
+// navegador da por bueno el día 2, y en «Hoy» guardar vuelve a pintar la lista.
+const DIAS_LLAMAR_PROPUESTOS = 7;
+
 function controlLlamar(clave, dia, alGuardar = () => {}) {
   const el = crear('span', 'llamar');
+  const boton = (texto, titulo) => {
+    const b = crear('button', 'boton-sec', texto);
+    b.type = 'button';
+    b.title = titulo;
+    el.appendChild(b);
+    return b;
+  };
+  const abrir = boton('Volver a llamar', 'Elige un día y te aviso al abrir la app cuando llegue');
   const etiqueta = crear('label', '', 'Volver a llamar ');
   const campo = document.createElement('input');
   campo.type = 'date';
-  campo.value = dia || '';
   etiqueta.appendChild(campo);
   el.appendChild(etiqueta);
-  const hecha = crear('button', 'boton-sec', 'Ya he llamado');
-  hecha.type = 'button';
-  el.appendChild(hecha);
-  let guardado = campo.value;
+  const guardarDia = boton('Guardar', 'Avisarme ese día');
+  const quitar = boton('', '');
+
+  let guardado = dia || '';
+  let abierto = Boolean(guardado);
+  campo.value = guardado;
   const pintar = () => {
     const toca = Boolean(guardado) && guardado <= hoyISO();
     el.classList.toggle('toca', toca);
-    hecha.hidden = !toca;
+    abrir.hidden = abierto;
+    etiqueta.hidden = !abierto;
+    // A medio teclear el año, el campo da por buenos el 0002 y el 0020.
+    guardarDia.hidden = !abierto || campo.value === guardado || campo.value < '2020';
+    quitar.hidden = !abierto;
+    quitar.textContent = !guardado ? 'Cancelar' : toca ? 'Ya he llamado' : 'Quitar';
+    quitar.title = !guardado ? 'No apuntar ningún día'
+      : toca ? 'Quitarla de las llamadas pendientes' : 'No avisarme';
   };
-  const guardarDia = async (valor) => {
-    if (valor === guardado) return;
+  const apuntar = async (valor) => {
     if (!(await guardarProspeccion(clave, { llamar_el: valor }))) {
-      campo.value = guardado;
       avisarToast('No se ha podido guardar el día');
       return;
     }
     guardado = valor;
     campo.value = valor;
+    abierto = Boolean(valor);
     pintar();
     cargarResumen();
     alGuardar(valor);
   };
-  campo.addEventListener('change', () => {
-    // Tecleando el año, el campo da por buenos el 0002 y el 0020 antes de llegar al 2027.
-    if (campo.value && campo.value < '2020') return;
-    guardarDia(campo.value);
+  abrir.addEventListener('click', () => {
+    const d = new Date();
+    d.setDate(d.getDate() + DIAS_LLAMAR_PROPUESTOS);
+    campo.value = aISO(d);
+    abierto = true;
+    pintar();
+    campo.focus();
   });
-  hecha.addEventListener('click', () => guardarDia(''));
+  campo.addEventListener('input', pintar);
+  campo.addEventListener('change', pintar);
+  campo.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !guardarDia.hidden) apuntar(campo.value);
+  });
+  guardarDia.addEventListener('click', () => apuntar(campo.value));
+  quitar.addEventListener('click', () => {
+    if (guardado) { apuntar(''); return; }
+    abierto = false;
+    pintar();
+  });
   pintar();
   return el;
 }
