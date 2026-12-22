@@ -9,6 +9,9 @@ concurso que cierra dentro de año y medio. Lo que se protege:
 - La marca se extiende a todo el expediente (los lotes de Cataluña y el anuncio de TED
   del SDA de Ter-Llobregat no dicen «SDA» en el título).
 - El filtro «Solo SDA vigentes» / «Sin SDA».
+- La vista «Sistemas dinámicos»: los de ciberseguridad que siguen admitiendo empresas, casen
+  o no con los perfiles, y por qué está cada uno. Con una regla y no con una lista escrita:
+  la tiene que tener quien se instale la app mañana.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from radar import consultas, db
+from radar import categorias, consultas, db
 from radar.model import Licitacion, parece_sda
 from radar.sources.placsp import parsear_atom
 
@@ -56,6 +59,16 @@ class TestTitulo(unittest.TestCase):
         ):
             with self.subTest(titulo=titulo):
                 self.assertFalse(parece_sda(titulo))
+
+    def test_lo_nombra_mas_adelante_y_dura_mas_de_un_año(self):
+        """«Suministro de… mediante un Sistema Dinámico de Adquisición»: el de Navantia. Un
+        contrato basado no da un año para presentarse."""
+        titulo = ("Suministro de material de red y televisores, montaje incluido, mediante un "
+                  "Sistema Dinámico de Adquisición (SDA)")
+        self.assertTrue(parece_sda(titulo, None, dia(0), dia(1460)))
+        self.assertFalse(parece_sda(titulo, None, dia(0), dia(30)))
+        self.assertFalse(parece_sda(titulo, "Basado en un SDA", dia(0), dia(1460)))
+        self.assertFalse(parece_sda("Suministro de material de red", None, dia(0), dia(1460)))
 
     def test_las_minusculas_no_son_la_sigla(self):
         self.assertFalse(parece_sda("sda de algo"))
@@ -141,6 +154,71 @@ class TestExpediente(Base):
         self.con.execute("UPDATE licitaciones SET sda = NULL")
         self.assertEqual(db.marcar_sda(self.con), 1)
         self.assertEqual(self.sda(lic_id), 1)
+
+
+    def test_la_regla_nueva_se_extiende_solo_desde_lo_recien_marcado(self):
+        self.alta("p", "SDA de servicios TIC", grupo="g")
+        lote = self.alta("c", "Homologació de proveïdors", grupo="g")
+        ajeno = self.alta("s", "SDA de limpieza", grupo="h")
+        hermano = self.alta("t", "Homologación de limpieza", grupo="h")
+        self.con.execute("UPDATE licitaciones SET sda = NULL WHERE id IN (?, ?, ?)",
+                         (lote, hermano, self.con.execute(
+                             "SELECT id FROM licitaciones WHERE id_externo = 'p'").fetchone()[0]))
+        self.assertEqual(db.marcar_sda(self.con, completa=False), 2)
+        self.assertEqual((self.sda(lote), self.sda(ajeno), self.sda(hermano)), (1, 1, None))
+
+
+class TestVista(Base):
+    def vista(self):
+        categorias.clasificar_todo(self.con)
+        self.con.commit()
+        return consultas.sda_vigentes(self.con)
+
+    def test_entra_aunque_no_case_con_ningun_perfil(self):
+        self.alta("aena", "Sistema Dinámico de Adquisición de soluciones de ciberseguridad",
+                  grupo="aena", perfil=False)
+        self.alta("limpieza", "SDA de servicios de limpieza", grupo="l", perfil=False)
+        self.alta("concurso", "Suministro de soluciones de ciberseguridad", grupo="c",
+                  limite=20, perfil=False)
+        [it] = self.vista()
+        self.assertEqual((it["sda_motivo"], it["estado_revision"], it["admite_hasta"][:10]),
+                         ("propio", "nuevo", dia(600)[:10]))
+        self.assertEqual(consultas.sda_sin_decidir([it]), 1)
+        self.assertEqual(consultas.resumen(self.con)["sda_sin_decidir"], 1)
+
+    def test_los_que_ya_no_admiten_a_nadie_no(self):
+        self.alta("x", "SDA de ciberseguridad", grupo="x", limite=-5, publicada=-800,
+                  perfil=False)
+        self.alta("a", "SDA de ciberseguridad", grupo="a", perfil=False)
+        self.con.execute("UPDATE licitaciones SET estado = 'anulada' WHERE id_externo = 'a'")
+        self.assertEqual(self.vista(), [])
+
+    def test_dice_en_que_parte_esta_la_ciberseguridad(self):
+        self.alta("lotes", "SDA de software", grupo="lotes", perfil=False,
+                  cpv=["48730000"], raw={"lotes": [{"nombre": "Lote 1: Ofimática"},
+                                                   {"nombre": "Lote 4: Software de ciberseguridad"}]})
+        self.alta("lista", "SDA de material de red. " + "Cables y conectores. " * 12
+                  + "-Switches -Equipamiento de ciberseguridad -Televisores", grupo="lista",
+                  perfil=False)
+        self.alta("cpv", "SDA de material informático", grupo="cpv", cpv=["48730000"],
+                  perfil=False)
+        self.assertEqual([(it["sda_motivo"], it["sda_lotes"]) for it in self.vista()], [
+            ("lote", ["Lote 4: Software de ciberseguridad"]),
+            ("objeto", ["Equipamiento de ciberseguridad"]),
+            ("cpv", [])])
+
+    def test_un_expediente_sale_una_vez_con_la_ficha_que_trae_el_plazo(self):
+        placsp = self.alta("p", "SDA de ciberseguridad", grupo="g", perfil=False)
+        ted = self.alta("t", "SDA de ciberseguridad", grupo="g", perfil=False, publicada=-1)
+        self.con.execute("UPDATE licitaciones SET fecha_limite_presentacion = NULL"
+                         " WHERE id = ?", (ted,))
+        self.assertEqual([it["id"] for it in self.vista()], [placsp])
+
+    def test_decidido_deja_de_contar(self):
+        lic_id = self.alta("p", "SDA de ciberseguridad", grupo="g", perfil=False)
+        db.fijar_revision(self.con, lic_id, estado="siguiendo")
+        items = self.vista()
+        self.assertEqual((len(items), consultas.sda_sin_decidir(items)), (1, 0))
 
 
 class TestFiltro(Base):

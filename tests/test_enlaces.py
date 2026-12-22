@@ -1,4 +1,4 @@
-"""Consulta previa ↔ licitación: qué pliego sale de cada consulta (`radar/enlaces.py`)."""
+"""Consulta o anuncio previo ↔ licitación: qué pliego sale de cada uno (`radar/enlaces.py`)."""
 
 from __future__ import annotations
 
@@ -25,12 +25,13 @@ class BaseEnlaces(unittest.TestCase):
         self.dir.cleanup()
 
     def _añadir(self, objeto, fecha, *, fuente="placsp:licitaciones", nif=NIF,
-                expediente=None, organo="Agencia de Pruebas", cpv=()) -> int:
+                expediente=None, organo="Agencia de Pruebas", cpv=(),
+                estado="publicada", **kw) -> int:
         self.n += 1
         db.guardar(self.con, Licitacion(
             fuente=fuente, id_externo=f"x{self.n}", objeto=objeto, organo=organo,
             nif_organo=nif, expediente=expediente or f"EXP-{self.n}",
-            fecha_publicacion=fecha + "T00:00:00", cpv=list(cpv), estado="publicada",
+            fecha_publicacion=fecha + "T00:00:00", cpv=list(cpv), estado=estado, **kw,
         ))
         self.con.commit()
         return self.con.execute("SELECT id FROM licitaciones WHERE id_externo = ?",
@@ -44,6 +45,9 @@ class BaseEnlaces(unittest.TestCase):
 
     def _consulta(self, objeto, fecha="2025-01-15", **kw) -> int:
         return self._añadir(objeto, fecha, fuente=CPM, **kw)
+
+    def _previo(self, objeto, fecha="2025-01-15", **kw) -> int:
+        return self._añadir(objeto, fecha, estado="previo", **kw)
 
 
 class TestCalculo(BaseEnlaces):
@@ -124,6 +128,97 @@ class TestCalculo(BaseEnlaces):
         db.escribir_preferencia(self.con, enlaces.CLAVE_VERSION, "0")
         self.assertTrue(enlaces.necesita_pasada_completa(self.con))
         self.assertTrue(enlaces.actualizar(self.con)["completo"])
+
+
+class TestAnunciosPrevios(BaseEnlaces):
+    """El caso real: el previo del antispam de MAZ, «PDC 2025 - 55», y su pliego,
+    «2025/A/SUM/0178», tres meses después."""
+
+    ANTISPAM = "Servicio de protección de la solución antispam y antivirus de correo"
+
+    def _pliego(self, objeto="Contratación de la solución antispam y antivirus de correo",
+                fecha="2025-03-20", **kw):
+        return self._añadir(objeto, fecha, **kw)
+
+    def test_se_enlaza_con_su_pliego(self):
+        self._relleno()
+        p = self._previo(self.ANTISPAM)
+        lic = self._pliego()
+        enlaces.actualizar(self.con)
+        mejor = enlaces.mejores(self.con)[p]
+        self.assertEqual((mejor["licitacion_id"], mejor["nivel"]), (lic, "probable"))
+        origen, = enlaces.de_licitacion(self.con, lic)
+        self.assertEqual((origen["id"], origen["tipo"]), (p, "previo"))
+
+    def test_por_debajo_de_probable_no_se_propone(self):
+        """Los previos de un órgano se escriben con la misma fórmula. El mismo par que en
+        una consulta sale «posible», aquí no sale."""
+        self._relleno()
+        objeto = "Servicio de peritaje médico y comparecencia a juicios"
+        p, c = self._previo(objeto), self._consulta(objeto)
+        self._añadir("Servicio de peritaje médico y comparecencia ante tribunales y "
+                     "organismos oficiales", "2025-05-20")
+        enlaces.actualizar(self.con)
+        mejores = enlaces.mejores(self.con)
+        self.assertEqual(mejores[c]["nivel"], "posible")
+        self.assertNotIn(p, mejores)
+
+    def test_otro_previo_no_es_un_pliego(self):
+        p = self._previo(self.ANTISPAM)
+        self._previo(self.ANTISPAM, "2025-02-20")
+        c = self._consulta(self.ANTISPAM)
+        enlaces.actualizar(self.con)
+        self.assertEqual({p, c} & set(enlaces.mejores(self.con)), set())
+
+    def test_con_su_pliego_en_el_mismo_expediente_no_hay_nada_que_enlazar(self):
+        p = self._previo(self.ANTISPAM, expediente="E-1")
+        self._pliego(expediente="E-1")
+        self._pliego(fecha="2025-06-01")
+        enlaces.actualizar(self.con)
+        self.assertNotIn(p, enlaces.mejores(self.con))
+
+    def test_si_la_ficha_pasa_a_ser_el_pliego_deja_de_estar_enlazada(self):
+        """PLACSP reescribe a veces la ficha del previo con la licitación ya publicada."""
+        self._relleno()
+        p = self._previo(self.ANTISPAM)
+        pliego = self._pliego()
+        enlaces.actualizar(self.con)
+        self.assertIn(p, enlaces.mejores(self.con))
+        self.con.execute("UPDATE licitaciones SET estado = 'publicada' WHERE id = ?", (p,))
+        self.assertNotIn(p, enlaces.mejores(self.con))
+        with self.assertRaises(ValueError):
+            enlaces.decidir(self.con, p, pliego, "si")
+
+    def test_solo_promete_buscar_pliego_a_quien_puede(self):
+        def busca(lic_id):
+            return enlaces.busca_pliego(self.con, self.con.execute(
+                "SELECT * FROM licitaciones WHERE id = ?", (lic_id,)).fetchone())
+        self.assertTrue(busca(self._previo(self.ANTISPAM)))
+        self.assertTrue(busca(self._consulta(self.ANTISPAM, nif=None)))
+        self.assertFalse(busca(self._previo(self.ANTISPAM, nif=None, fuente="ted")))
+        self.assertFalse(busca(self._pliego()))
+        con_pliego = self._previo(self.ANTISPAM, expediente="E-1")
+        self._pliego(expediente="E-1")
+        self.assertFalse(busca(con_pliego))
+
+    def test_en_siguiendo_dice_que_ha_sido_del_pliego(self):
+        self._relleno()
+        p = self._previo(self.ANTISPAM)
+        lic = self._pliego(estado="resuelta", adjudicatario="Redes Digitales",
+                           importe_adjudicacion=130528.67)
+        enlaces.actualizar(self.con)
+        db.fijar_revision(self.con, p, estado="siguiendo")
+        tarjeta, = consultas.siguiendo(self.con)["vencidas"]
+        self.assertEqual((tarjeta["id"], tarjeta["licitada"]), (p, "probable"))
+        self.assertEqual({k: tarjeta["pliego"][k] for k in
+                          ("id", "adjudicatario", "importe_adjudicacion")},
+                         {"id": lic, "adjudicatario": "Redes Digitales",
+                          "importe_adjudicacion": 130528.67})
+        # Y el del icono: seguir el previo sirve para enterarse de que ha salido.
+        self.assertEqual(enlaces.licitadas_desde(self.con, p, consultas.ESTADOS_PROTEGIDOS), 1)
+        enlaces.decidir(self.con, p, lic, "no")
+        tarjeta, = consultas.siguiendo(self.con)["vencidas"]
+        self.assertNotIn("pliego", tarjeta)
 
 
 class TestDecisiones(BaseEnlaces):
@@ -256,7 +351,15 @@ class TestRutas(BaseEnlaces):
         self.assertEqual([x["licitacion_id"] for x in
                           d["licitaciones_de_la_consulta"]["candidatas"]], [self.lic])
         _, d = self.pedir(f"/api/licitacion/{self.lic}")
-        self.assertEqual([x["id"] for x in d["consultas_previas"]], [self.c])
+        self.assertEqual([(x["id"], x["tipo"]) for x in d["consultas_previas"]],
+                         [(self.c, "consulta")])
+
+    def test_la_ficha_de_un_anuncio_previo_tambien(self):
+        previo = self._previo("Simulación de phishing para empleados públicos")
+        enlaces.actualizar(self.con)
+        _, d = self.pedir(f"/api/licitacion/{previo}")
+        self.assertEqual([x["licitacion_id"] for x in
+                          d["licitaciones_de_la_consulta"]["candidatas"]], [self.lic])
 
     def test_es_esta(self):
         codigo, _ = self.pedir("/api/enlace", {"consulta_id": self.c,

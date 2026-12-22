@@ -20,6 +20,9 @@ apunta como visto al seguirlo (`reconocer`).
 
 from __future__ import annotations
 
+import json
+from datetime import date, timedelta
+
 from . import db
 
 PREF_PREPARADO = "avisos_adjudicacion_preparados"
@@ -98,6 +101,43 @@ def _apuntar(con, adjudicaciones: list[dict]) -> int:
     return len(adjudicaciones)
 
 
+# --- Lo ya enseñado ------------------------------------------------------------------
+#
+# Al pulsar «OK» el aviso se olvida: la adjudicación queda apuntada y la foto de los
+# cambios, pisada. La vista «Hoy» enseña también lo de los últimos días, y sale de aquí.
+
+# Cuánto se guarda. La vista mira dos semanas; el resto es margen.
+DIAS_RECORDADOS = 60
+
+
+def recordar(con, tipo: str, avisos: list[dict]) -> None:
+    """Guarda lo que se acaba de confirmar. `tipo`: «cambio» o «adjudicacion»."""
+    con.execute("DELETE FROM cambios_vistos WHERE visto_en < ?",
+                ((date.today() - timedelta(days=DIAS_RECORDADOS)).isoformat(),))
+    con.executemany(
+        "INSERT INTO cambios_vistos (clave, licitacion_id, tipo, datos, visto_en)"
+        " VALUES (?, ?, ?, ?, ?)",
+        [(a["clave"], a["id"], tipo, json.dumps(a, ensure_ascii=False), db.ahora())
+         for a in avisos])
+
+
+def recientes(con, dias: int) -> list[dict]:
+    """Lo confirmado en los últimos `dias`, lo último primero. Los cierres inminentes no:
+    a los pocos días ya han cerrado, y lo que cierra tiene su propio bloque."""
+    salida = []
+    for f in con.execute(
+            "SELECT tipo, datos, visto_en FROM cambios_vistos WHERE visto_en >= ?"
+            " ORDER BY visto_en DESC, id DESC",
+            ((date.today() - timedelta(days=dias)).isoformat(),)):
+        aviso = {**json.loads(f["datos"]), "tipo": f["tipo"], "visto_en": f["visto_en"]}
+        if f["tipo"] == "cambio":
+            aviso["cambios"] = [c for c in aviso["cambios"] if c["tipo"] != "cierre_inminente"]
+            if not aviso["cambios"]:
+                continue
+        salida.append(aviso)
+    return salida
+
+
 def pendientes(con) -> list[dict]:
     """Las adjudicaciones de lo que sigues que todavía no se han enseñado."""
     vistos = _vistos(con)
@@ -121,6 +161,7 @@ def marcar_vistas(con, claves: list[str] | None = None) -> int:
     if claves is not None:
         elegidas = set(claves)
         pendiente = [a for a in pendiente if a["clave"] in elegidas]
+    recordar(con, "adjudicacion", pendiente)
     return _apuntar(con, pendiente)
 
 
@@ -134,7 +175,8 @@ def preparar(con) -> int:
     """La primera vez, lo ya adjudicado cuenta como visto: se avisa de lo que llegue."""
     if db.leer_preferencia(con, PREF_PREPARADO) is not None:
         return 0
-    n = marcar_vistas(con)
+    # Sin `recordar`: lo que se ganó antes de instalar la app no ha cambiado estos días.
+    n = _apuntar(con, pendientes(con))
     db.escribir_preferencia(con, PREF_PREPARADO, db.ahora())
     con.commit()
     return n

@@ -662,6 +662,20 @@ section > .intro { display: none; }
   box-shadow: 0 0 0 1px var(--borde-fuerte);
 }
 .boton-sec:hover { background: var(--relleno); }
+/* --- Hoy --------------------------------------------------------------------- */
+/* Siete cifras en una fila también en la ventana de 1024. */
+#hoy .kpis { grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); margin-bottom: 0; }
+#hoy .kpi { padding: var(--e-3); }
+.hoy-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: var(--e-2) var(--e-4); margin-top: var(--e-2); }
+.hoy-acciones .contacto-linea { margin-top: 0; }
+.hoy-nota { margin: 4px 0 0; font-size: var(--txt-sm); color: var(--texto); white-space: pre-line; }
+
+/* Los partners que ya trabajan con un organismo, cada uno con sus contratos. */
+.partner-organo + .partner-organo { margin-top: var(--e-4); }
+.partner-organo-cab { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--e-2); font-weight: 600; }
+.partner-organo-cuenta { font-size: var(--txt-sm); font-weight: 400; color: var(--texto-sec); }
+.panel .partner-organo .contratos { margin-top: 4px; }
+
 .boton-sec:disabled { opacity: .5; transform: none; }
 .mas { display: flex; margin: var(--e-5) auto 0; }
 
@@ -1249,6 +1263,18 @@ progress:not([value]) { opacity: .7; }
   min-width: 0;
   font-size: var(--txt-sm);
 }
+/* El teléfono y el correo del órgano, en la tarjeta. */
+.contacto-linea { display: flex; flex-wrap: wrap; gap: 2px var(--e-4); margin-top: 3px; font-size: var(--txt-sm); }
+.contacto-linea a { color: var(--acento-texto); font-weight: 500; text-decoration: none; overflow-wrap: anywhere; }
+.contacto-linea a:hover { text-decoration: underline; }
+/* «Volver a llamar»: en ámbar cuando el día ya ha llegado. */
+.llamar { display: inline-flex; align-items: center; gap: var(--e-2); font-size: var(--txt-sm); color: var(--texto-sec); }
+.llamar label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.llamar input { font-size: var(--txt-sm); font-variant-numeric: tabular-nums; }
+.llamar.toca label { color: var(--ambar); font-weight: 600; }
+.llamar.toca input { box-shadow: 0 0 0 1.5px var(--ambar); }
+.pill.encaje { background: transparent; color: var(--texto-sec); cursor: help;
+               outline: 1px dashed var(--borde-fuerte, var(--texto-ter)); outline-offset: -1px; }
 .nota-prospeccion.guardada { box-shadow: 0 0 0 1.5px var(--verde); }
 .pill.renovacion { background: var(--violeta-tenue); color: var(--violeta); cursor: pointer; }
 /* La fecha de fin no la publica la fuente: se ha estimado con la duración. En contorno y
@@ -1270,6 +1296,7 @@ progress:not([value]) { opacity: .7; }
 .pill.renovacion:hover { text-decoration: underline; }
 .prospeccion-apartado { margin-top: var(--e-6); }
 .apartado-titulo { margin: 0 0 var(--e-1); font-size: var(--txt-lg); font-weight: 600; }
+summary.apartado-titulo { cursor: pointer; }
 .apartado-pista { margin: 0 0 var(--e-3); font-size: var(--txt-md); color: var(--texto-sec); max-width: 70ch; }
 
 /* --- Píldoras -------------------------------------------------------------

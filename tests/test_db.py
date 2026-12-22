@@ -471,6 +471,26 @@ class TestTriajePorExpediente(unittest.TestCase):
         self.assertEqual(db.propagar_revisiones_en_grupos(self.con), 0)
         self.assertEqual(self._triaje(), {primero: "descartado", segundo: "siguiendo"})
 
+    def test_lo_visto_cede_ante_lo_decidido_al_unirse(self):
+        """«Vista» no es una decisión: es lo que deja «Limpiar sin revisar». Un expediente
+        descartado seguía en la Bandeja por el anuncio de TED, que estaba «visto»."""
+        decidido, visto = self._anuncio("A1"), self._anuncio("A2")
+        self.con.execute("DELETE FROM revisiones")
+        for lic_id, estado, motivo, notas, cuando in (
+                (decidido, "descartado", "fuera de ámbito", "de PLACSP", "2026-01-01"),
+                (visto, "vista", None, "de TED", "2026-02-01")):
+            self.con.execute(
+                """INSERT INTO revisiones
+                     (licitacion_id, estado, motivo_descarte, notas, actualizado_en)
+                   VALUES (?, ?, ?, ?, ?)""", (lic_id, estado, motivo, notas, cuando))
+        self.assertEqual(db.propagar_revisiones_en_grupos(self.con), 1)
+        fila = self.con.execute("SELECT * FROM revisiones WHERE licitacion_id = ?",
+                                (visto,)).fetchone()
+        self.assertEqual((fila["estado"], fila["motivo_descarte"], fila["notas"]),
+                         ("descartado", "fuera de ámbito", "de TED"))
+        # Idempotente.
+        self.assertEqual(db.propagar_revisiones_en_grupos(self.con), 0)
+
 
 class TestFusionTedPlacsp(unittest.TestCase):
     """Una licitación sobre el umbral europeo se publica en PLACSP y en TED.
@@ -658,6 +678,209 @@ class TestFusionTedPorOrgano(unittest.TestCase):
         self.assertEqual((stats["anuncios_fusionados"], stats["por_organo"]), (1, 0))
         self.assertEqual(db.parejas_ted_por_organo(self.con), ([], 0))
 
+
+
+class TestFusionTedPorAdjudicacion(unittest.TestCase):
+    """La cuarta regla: la adjudicación de TED que no tiene hermano al que seguir va al
+    expediente con la misma adjudicataria y el mismo importe.
+
+    El caso real: el «Lote C» del Banco de España, adjudicado a S2 Grupo por 387.390 €,
+    salía dos veces en la Bandeja, una por PLACSP y otra por TED.
+    """
+
+    BANCO = "Banco de España"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.con = db.conectar(Path(self.dir.name) / "t.db")
+        db.crear_indices_diferidos(self.con)
+
+    def tearDown(self):
+        self.con.close()
+        self.dir.cleanup()
+
+    def _ted(self, ident="T1", *, objeto="Lote C - Servicio de concienciación en ciberseguridad",
+             ganador="S2 GRUPO SOLUCIONES DE SEGURIDAD, S.L.U.", importe=387390.0,
+             organo=BANCO, fecha="2026-12-02", **kw):
+        db.guardar(self.con, lic(**{**dict(
+            fuente="ted", id_externo=ident, expediente=f"{ident}-2026", organo=organo,
+            objeto=f"España – Servicios de formación – {objeto}", estado="adjudicada",
+            adjudicatario=ganador, valor_estimado=importe, importe_sin_iva=None,
+            importe_adjudicacion=None, fecha_publicacion=fecha,
+            fecha_limite_presentacion=None), **kw}))
+
+    def _placsp(self, ident="P1", *, objeto="Servicio de concienciación en ciberseguridad",
+                ganador="S2 Grupo Soluciones de Seguridad S.L.", importe=387390.0,
+                organo=BANCO, fecha="2026-11-24", expediente="LIC-10582", **kw):
+        db.guardar(self.con, lic(**{**dict(
+            fuente="placsp:licitaciones", id_externo=ident, expediente=expediente,
+            organo=organo, objeto=objeto, descripcion="", estado="adjudicada",
+            adjudicatario=ganador, valor_estimado=812905.6, importe_adjudicacion=importe,
+            fecha_adjudicacion=fecha, fecha_publicacion="2026-06-01",
+            fecha_limite_presentacion="2026-07-01T14:00:00"), **kw}))
+
+    def _grupo(self, id_externo):
+        return self.con.execute(
+            "SELECT clave_grupo FROM licitaciones WHERE id_externo = ?", (id_externo,)
+        ).fetchone()["clave_grupo"]
+
+    def _une(self, ted="T1", placsp="P1"):
+        db.fusionar_grupos_ted(self.con)
+        return self._grupo(ted) == self._grupo(placsp)
+
+    def test_misma_ganadora_y_mismo_importe(self):
+        self._placsp()
+        self._ted()
+        stats = db.fusionar_grupos_ted(self.con)
+        self.assertEqual((stats["por_adjudicacion"], stats["anuncios_fusionados"]), (1, 1))
+        self.assertEqual(self._grupo("T1"), self._grupo("P1"))
+        # Idempotente.
+        self.assertEqual(db.fusionar_grupos_ted(self.con)["anuncios_fusionados"], 0)
+
+    def test_con_otro_titulo_basta_el_organo(self):
+        """PLACSP abrevia: «c.b. oficina apoyo…», o el número del contrato y nada más."""
+        self._placsp(objeto="c.b. ofic. apoyo cbsg")
+        self._ted()
+        self.assertTrue(self._une())
+
+    def test_con_otro_nombre_de_organo_basta_el_titulo(self):
+        self._placsp(organo="Gobernador del Banco de España")
+        self._ted()
+        self.assertTrue(self._une())
+
+    def test_ni_el_titulo_ni_el_organo(self):
+        """Las cinco que salían así en la base real eran otro contrato."""
+        self._placsp(organo="Osakidetza", objeto="Mantenimiento de ascensores")
+        self._ted()
+        self.assertFalse(self._une())
+
+    def test_otra_ganadora_u_otro_importe(self):
+        self._placsp("P1", ganador="Otra Empresa, S.A.")
+        self._placsp("P2", importe=387390.01, expediente="LIC-2")
+        self._ted()
+        self.assertFalse(self._une("T1", "P1"))
+        self.assertFalse(self._une("T1", "P2"))
+
+    def test_el_mismo_contrato_de_otro_ano_no_vale(self):
+        self._placsp(fecha="2025-10-01")
+        self._ted()
+        self.assertFalse(self._une())
+
+    def test_dos_expedientes_iguales_no_elige(self):
+        self._placsp("P1")
+        self._placsp("P2", expediente="LIC-2")
+        self._ted()
+        stats = db.fusionar_grupos_ted(self.con)
+        self.assertEqual((stats["por_adjudicacion"], stats["ambiguos_por_adjudicacion"]), (0, 1))
+
+    def test_una_de_las_ganadoras(self):
+        """TED une a varias adjudicatarias con « · »; en PLACSP puede constar solo una."""
+        self._placsp()
+        self._ted(ganador="Otra, S.A. · S2 GRUPO SOLUCIONES DE SEGURIDAD, S.L.U.")
+        self.assertTrue(self._une())
+
+    def test_arrastra_a_su_anuncio_previo(self):
+        """La adjudicación recién unida es el ancla de sus hermanos de TED."""
+        self._placsp()
+        self._ted()
+        self._ted("PIN", estado="previo", ganador=None, importe=None, fecha="2026-05-02")
+        stats = db.fusionar_grupos_ted(self.con)
+        self.assertEqual((stats["por_adjudicacion"], stats["por_titulo"]), (1, 1))
+        self.assertEqual(self._grupo("PIN"), self._grupo("P1"))
+
+    def test_la_licitacion_del_ano_siguiente_no_entra_en_el_expediente_cerrado(self):
+        """Mismo órgano y mismo título un año después: es el contrato siguiente. Unida al
+        anterior, una licitación abierta heredaría su «descartado» y no se vería."""
+        self._placsp()
+        self._ted()
+        self._ted("CN-NUEVO", estado="publicada", ganador=None, importe=400000.0,
+                  fecha="2027-06-01", fecha_limite_presentacion="2027-07-01T14:00:00")
+        self._ted("CAN-NUEVO", ganador="Otra, S.A.", importe=350000.0, fecha="2027-11-15")
+        db.fusionar_grupos_ted(self.con)
+        for anuncio, dentro in (("T1", True), ("CN-NUEVO", False), ("CAN-NUEVO", False)):
+            with self.subTest(anuncio=anuncio):
+                self.assertEqual(self._grupo(anuncio) == self._grupo("P1"), dentro)
+
+    def test_ni_aunque_ya_tenga_unida_su_propia_licitacion(self):
+        self._placsp()
+        self._ted()
+        self._ted("CN", estado="publicada", ganador=None, importe=812905.0,
+                  fecha="2026-06-02")
+        self._ted("CN-NUEVO", estado="publicada", ganador=None, importe=400000.0,
+                  fecha="2027-05-01", fecha_limite_presentacion="2027-06-01T14:00:00")
+        db.fusionar_grupos_ted(self.con)
+        self.assertEqual(self._grupo("CN"), self._grupo("P1"))
+        self.assertNotEqual(self._grupo("CN-NUEVO"), self._grupo("P1"))
+
+    def test_el_previo_del_ano_siguiente_sigue_yendo_al_suyo(self):
+        """El expediente cerrado del año anterior no lo vuelve ambiguo."""
+        self._placsp()
+        self._ted()
+        self._placsp("P2", expediente="LIC-2027", estado="publicada", ganador=None,
+                     importe=None, fecha=None, valor_estimado=400000.0,
+                     fecha_publicacion="2027-06-01",
+                     fecha_limite_presentacion="2027-07-01T14:00:00")
+        self._ted("CN-NUEVO", estado="publicada", ganador=None, importe=400000.0,
+                  fecha="2027-06-01", fecha_limite_presentacion="2027-07-01T14:00:00")
+        self._ted("PIN-NUEVO", estado="previo", ganador=None, importe=None,
+                  fecha="2027-02-01")
+        db.fusionar_grupos_ted(self.con)
+        self.assertEqual(self._grupo("T1"), self._grupo("P1"))
+        self.assertEqual(self._grupo("CN-NUEVO"), self._grupo("P2"))
+        self.assertEqual(self._grupo("PIN-NUEVO"), self._grupo("P2"))
+
+    def test_lo_que_sigues_y_lo_ya_avisado_pasan_al_expediente(self):
+        """Van por la clave del expediente, y al unirse la de TED deja de existir."""
+        self._placsp()
+        self._ted()
+        vieja, nueva = self._grupo("T1"), self._grupo("P1")
+        self.con.execute("INSERT INTO prospeccion (clave, estado, nota, actualizado_en)"
+                         " VALUES (?, 'siguiendo', 'llamar en enero', '2026-12-03')", (vieja,))
+        self.con.execute("INSERT INTO avisos_relicitacion (clave, desde, visto_en)"
+                         " VALUES (?, '2026-11', '2026-12-03')", (vieja,))
+        db.fusionar_grupos_ted(self.con)
+        self.assertEqual([tuple(f) for f in self.con.execute(
+            "SELECT clave, estado, nota FROM prospeccion")],
+            [(nueva, "siguiendo", "llamar en enero")])
+        self.assertEqual([f[0] for f in self.con.execute(
+            "SELECT clave FROM avisos_relicitacion")], [nueva])
+
+    def test_si_la_clave_vieja_se_queda_con_otro_lote_vale_para_los_dos(self):
+        """El título de TED se recorta en la clave, y los lotes de INCIBE la compartían."""
+        largo = "Servicio de concienciación en ciberseguridad para todo el personal" * 2
+        self._placsp(objeto=largo)
+        self._ted("T1", objeto=largo + " lote 1")
+        self._ted("T2", objeto=largo + " lote 2", ganador="Otra, S.A.", importe=9.0,
+                  fecha="2028-01-01")
+        vieja = self._grupo("T1")
+        self.assertEqual(vieja, self._grupo("T2"))
+        self.con.execute("INSERT INTO avisos_relicitacion (clave, desde, visto_en)"
+                         " VALUES (?, '2026-11', '2026-12-03')", (vieja,))
+        db.fusionar_grupos_ted(self.con)
+        self.assertEqual(self._grupo("T2"), vieja)
+        self.assertEqual({f[0] for f in self.con.execute(
+            "SELECT clave FROM avisos_relicitacion")}, {vieja, self._grupo("P1")})
+
+    def test_lo_apuntado_en_el_expediente_de_destino_manda(self):
+        self._placsp()
+        self._ted()
+        for ident, estado in (("T1", "siguiendo"), ("P1", "descartado")):
+            self.con.execute("INSERT INTO prospeccion (clave, estado, actualizado_en)"
+                             " VALUES (?, ?, '2026-12-03')", (self._grupo(ident), estado))
+        db.fusionar_grupos_ted(self.con)
+        self.assertEqual(self.con.execute("SELECT estado FROM prospeccion WHERE clave = ?",
+                                          (self._grupo("P1"),)).fetchone()[0], "descartado")
+
+    def test_sin_el_indice_espera_a_la_busqueda(self):
+        """Al abrir una base que no lo tiene, cada anuncio sería un recorrido de la tabla."""
+        self._placsp()
+        self._ted()
+        self.con.execute(f"DROP INDEX {db.INDICE_ADJUDICACION}")
+        self.assertTrue(db.faltan_indices_diferidos(self.con))
+        self.assertFalse(self._une())
+        db.crear_indices_diferidos(self.con)
+        self.assertFalse(db.faltan_indices_diferidos(self.con))
+        self.assertTrue(self._une())
 
 
 class TestFusionTedSinPlazo(unittest.TestCase):

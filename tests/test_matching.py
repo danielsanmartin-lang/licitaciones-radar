@@ -2,7 +2,7 @@
 si estos dejan de pasar, el filtro se ha roto o se ha vuelto ruidoso."""
 import unittest
 
-from radar.matching import cargar_perfiles, evaluar, patron, prefijo_cpv
+from radar.matching import cargar_perfiles, encaje_de, evaluar, patron, prefijo_cpv
 from radar.model import EXPANSION_ENS, componer_texto_reglas, menciona_sigla_ens
 
 # (debe_casar, texto, cpv, importe, fuente, etiqueta)
@@ -229,6 +229,48 @@ class TestMatching(unittest.TestCase):
                         "los términos ambiguos necesitan contexto o generan ruido",
                     )
 
+
+
+class TestEncaje(unittest.TestCase):
+    """Cuánto se fía uno de una coincidencia, por dónde está la señal. Los títulos son de
+    contratos de verdad."""
+
+    AMBIGUO = ('término ambiguo con contexto: "formacion", "conscienci" · '
+               'contexto: "ciberseguridad", "ciber" · importe relevante')
+    FUERTE = 'término fuerte: "concienciacion en ciberseguridad" · ' + AMBIGUO
+
+    def test_claro_si_lo_dice_el_titulo(self):
+        self.assertEqual(encaje_de("Servicio de concienciación en ciberseguridad", self.FUERTE),
+                         "claro")
+        self.assertEqual(encaje_de("Formación en ciberseguridad", self.AMBIGUO), "claro")
+
+    def test_posible_si_el_termino_esta_fuera_del_titulo(self):
+        self.assertEqual(encaje_de("Renovación de licencias de software", self.FUERTE), "posible")
+        self.assertEqual(encaje_de("Oficina de ciberseguridad", self.AMBIGUO), "posible")
+
+    def test_dudoso_si_solo_hay_terminos_ambiguos(self):
+        self.assertEqual(encaje_de("Diseño y desarrollo de acciones de formación en agroturismo",
+                                   self.AMBIGUO), "dudoso")
+
+    def test_solo_cuenta_el_principio_del_titulo(self):
+        largo = "Servicio de videoasistencia para personas mayores. " + "Alcance. " * 30
+        self.assertEqual(encaje_de(largo + "Formación en ciberseguridad", self.AMBIGUO), "dudoso")
+
+    def test_las_cuñas_de_radio_no_son_formacion(self):
+        for titulo in (
+            "Servei d’inserció de publicitat institucional en mitjans de comunicació "
+            "radiofònics per difondre una campanya de conscienciació en ciberseguretat",
+            "Compra de espacios en medios de comunicación para la concienciación en ciberseguridad",
+        ):
+            with self.subTest(titulo):
+                self.assertEqual(encaje_de(titulo, self.FUERTE), "dudoso")
+        # Salvo que sea justo lo que se busca.
+        self.assertEqual(encaje_de("Compra de espacios publicitarios",
+                                   'término fuerte: "compra de espacios publicitarios"'), "claro")
+
+    def test_un_motivo_que_no_se_entiende_no_aparta_nada(self):
+        for motivo in ("m", "", None):
+            self.assertEqual(encaje_de("Agroturismo", motivo), "claro")
 
 
 class TestSiglaENS(unittest.TestCase):

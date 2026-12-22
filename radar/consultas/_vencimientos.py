@@ -5,9 +5,10 @@ prospección y el calendario de renovaciones.
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 
 from .. import db
+from ..matching import encaje_de, ENCAJE_DUDOSO, ORDEN_ENCAJE
 from ..model import (normalizar, ORIGEN_FIN_APROXIMADA, ORIGEN_FIN_ESTIMADA,
                      ORIGEN_FIN_PUBLICADA)
 from ._comun import (_entrada_expedientes, _GRUPO, _normalizar_busqueda, Ambito,
@@ -43,6 +44,9 @@ ANIOS_SIN_FECHA = 4
 LIMITE_SECCION_PROSPECCION = 100
 # «siguiendo» lleva el expediente al apartado «Vencimientos que sigues» de Siguiendo.
 ESTADOS_PROSPECCION = ("pendiente", "siguiendo", "descartado")
+# Cómo se ordena la ventana: por fecha de fin, o primero lo que mejor encaja (ver
+# `matching.encaje_de`) y dentro de eso por fecha. La pantalla abre por encaje.
+ORDENES_VENCIMIENTOS = ("fecha", "encaje")
 
 
 def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> list[dict]:
@@ -70,6 +74,7 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
                    l.organo_telefono, l.organo_email, l.nivel_admin, l.organo_padre,
                    COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe,
                    group_concat(DISTINCT m.perfil) AS perfil,
+                   group_concat(m.motivo, ' || ') AS motivo,
                    COALESCE(r.estado, 'nuevo') AS revision
               FROM matches m
              CROSS JOIN licitaciones l ON l.id = m.licitacion_id
@@ -81,7 +86,7 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
     for f in filas:
         grupos.setdefault(f["clave"], []).append(dict(f))
     estados = {f["clave"]: dict(f) for f in con.execute(
-        "SELECT clave, estado, nota, actualizado_en FROM prospeccion")}
+        "SELECT clave, estado, nota, actualizado_en, llamar_el FROM prospeccion")}
 
     salida = []
     for clave, anuncios in grupos.items():
@@ -96,7 +101,12 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
         base = max(con_fin, key=_clave_mejor_fin) if con_fin else por_adjudicacion[0]
         e = dict(base)
         e.pop("revision")
+        e.pop("motivo")
         e["clave"] = clave
+        # El mejor de sus anuncios: el de adjudicación suele traer solo el título, y el del
+        # pliego, los lotes y la descripción.
+        e["encaje"] = min((encaje_de(a["objeto"], a["motivo"]) for a in anuncios),
+                          key=ORDEN_ENCAJE.__getitem__)
         e["adjudicatario"] = base["adjudicatario"] or next(
             (a["adjudicatario"] for a in por_adjudicacion if a["adjudicatario"]), None)
         for campo_extra in ("num_ofertas", "prorroga_texto", "prorroga_meses",
@@ -112,10 +122,19 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
         e["perfil"] = ",".join(sorted(
             {p for a in anuncios for p in (a["perfil"] or "").split(",") if p}))
         e["prospeccion"] = estados.get(clave) or {"clave": clave, "estado": "pendiente",
-                                                  "nota": None, "actualizado_en": None}
+                                                  "nota": None, "actualizado_en": None,
+                                                  "llamar_el": None}
         salida.append(e)
     # El incumbente, si es un partner: la renovación se prepara con él, no contra él.
     return anotar_partners(con, salida)
+
+
+def en_dudosos(e: dict) -> bool:
+    """Si un contrato va al apartado de encaje dudoso. Lo que ya has tocado no: seguirlo,
+    apuntarle una nota o un día para llamar dice que sí interesa, diga lo que diga la regla."""
+    p = e["prospeccion"]
+    return (e.get("encaje") == ENCAJE_DUDOSO and p["estado"] != "siguiendo"
+            and not p.get("nota") and not p.get("llamar_el"))
 
 
 def _clave_organo(e: dict) -> str:
@@ -165,20 +184,24 @@ def _casa_busqueda_prospeccion(e: dict, palabras: list[str]) -> bool:
 
 def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
                  perfil: str | None = None, ver_descartados: bool = False,
-                 q: str | None = None, solo_partners: bool = False,
+                 q: str | None = None, solo_partners: bool = False, orden: str = "fecha",
                  limite_apartados: int | None = LIMITE_SECCION_PROSPECCION) -> dict:
     """La lista de prospección: contratos ya adjudicados que vencen pronto.
 
     Es la lista para llamar ANTES de que salga el pliego, cuando el incumbente aún no
-    ha renovado. Tres apartados:
+    ha renovado. Cuatro apartados:
 
     - `items`: los que vencen en los próximos `meses`. Con fecha de fin publicada o, si
       la fuente no la da, estimada a partir de la duración (`fin_origen` dice cuál y
       `fin_base` desde qué fecha). Sin duración no hay estimación: van a `sin_fecha`.
     - `vencidos`: los que acabaron en los últimos MESES_VENCIDOS meses.
     - `sin_fecha`: adjudicados en los últimos ANIOS_SIN_FECHA años sin fecha de fin.
+    - `dudosos`: los de cualquiera de los tres que entraron solo por términos ambiguos y
+      cuyo título no habla de seguridad (ver `matching.encaje_de`). Salen aparte y no
+      cuentan en las ventanas: eran 26 de 142, y entre ellos agroturismo y videoasistencia.
+      Lo que ya se ha tocado no se aparta nunca (`en_dudosos`).
 
-    `vencidos` y `sin_fecha` se recortan a `limite_apartados` (None, enteros: la
+    `vencidos`, `sin_fecha` y `dudosos` se recortan a `limite_apartados` (None, enteros: la
     exportación los lleva todos).
 
     Cada uno lleva su estado de prospección (pendiente, siguiendo o descartado). Los
@@ -191,6 +214,8 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     """
     from .. import relicitacion
 
+    if orden not in ORDENES_VENCIMIENTOS:
+        raise ValueError(f"orden no válido: {orden}. Válidos: {', '.join(ORDENES_VENCIMIENTOS)}")
     expedientes = _expedientes_prospeccion(con, perfil)
     # Las renovaciones se buscan antes de filtrar: «después publicó» tiene que mirar todo
     # lo del órgano, no solo lo que casa con la búsqueda.
@@ -246,7 +271,15 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
         vencidos = [e for e in vencidos if not descartado(e)]
         sin_fecha = [e for e in sin_fecha if not descartado(e)]
 
-    en_ventana.sort(key=lambda e: (e["fecha_fin"], -(e["importe"] or 0), e["id"]))
+    # Lo que entró de rebote, aparte y fuera de las cuentas.
+    dudosos = [e for e in en_ventana + vencidos + sin_fecha if en_dudosos(e)]
+    futuros, en_ventana, vencidos, sin_fecha = (
+        [e for e in lista if not en_dudosos(e)]
+        for lista in (futuros, en_ventana, vencidos, sin_fecha))
+
+    en_ventana.sort(key=lambda e: (ORDEN_ENCAJE[e["encaje"]] if orden == "encaje" else 0,
+                                   e["fecha_fin"], -(e["importe"] or 0), e["id"]))
+    dudosos.sort(key=lambda e: (e["fecha_fin"] is None, e["fecha_fin"] or "", e["id"]))
     vencidos.sort(key=lambda e: (e["fecha_fin"], e["id"]), reverse=True)
     sin_fecha.sort(key=lambda e: ((e["fecha_adjudicacion"] or e["primera_publicacion"] or ""),
                                   e["id"]))
@@ -274,13 +307,18 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
         "sin_fecha": sin_fecha[:limite_apartados],
         "sin_fecha_total": len(sin_fecha),
         "anios_sin_fecha": ANIOS_SIN_FECHA,
+        "dudosos": dudosos[:limite_apartados],
+        "dudosos_total": len(dudosos),
         "descartados_ocultos": 0 if ver_descartados else ocultos,
     }
 
 
 def fijar_prospeccion(con: sqlite3.Connection, clave: str, *, estado: str | None = None,
-                      nota: str | None = None) -> dict:
-    """Apunta en qué punto está la prospección de un expediente."""
+                      nota: str | None = None, llamar_el: str | None = None) -> dict:
+    """Apunta en qué punto está la prospección de un expediente.
+
+    `llamar_el` es el día para volver a llamar (AAAA-MM-DD); vacío, lo quita.
+    """
     if not clave:
         raise ValueError("falta la clave del expediente")
     if estado is not None and estado not in ESTADOS_PROSPECCION:
@@ -288,22 +326,34 @@ def fijar_prospeccion(con: sqlite3.Connection, clave: str, *, estado: str | None
     # Cada cambio toca SOLO su columna, en una sola sentencia. Leer la fila y escribirla
     # entera perdía la nota: el servidor atiende cada petición en su hilo, y cambiar el
     # estado justo al terminar de escribir la nota manda las dos a la vez.
-    columnas = {k: v for k, v in (("estado", estado), ("nota", nota)) if v is not None}
+    columnas = {k: v for k, v in (("estado", estado), ("nota", nota),
+                                  ("llamar_el", llamar_el)) if v is not None}
     if "nota" in columnas:
         columnas["nota"] = columnas["nota"].strip() or None
+    if "llamar_el" in columnas:
+        dia = columnas["llamar_el"].strip()
+        if dia:
+            try:
+                # Con `strptime`: `fromisoformat` admite más formatos según la versión.
+                dia = datetime.strptime(dia, "%Y-%m-%d").date().isoformat()
+            except ValueError:
+                raise ValueError("el día para volver a llamar tiene que ser AAAA-MM-DD") from None
+        columnas["llamar_el"] = dia or None
     if columnas:
         con.execute(
-            f"""INSERT INTO prospeccion (clave, estado, nota, actualizado_en)
-                VALUES (?, ?, ?, ?)
+            f"""INSERT INTO prospeccion (clave, estado, nota, llamar_el, actualizado_en)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(clave) DO UPDATE SET
                     {", ".join(f"{c} = excluded.{c}" for c in columnas)},
                     actualizado_en = excluded.actualizado_en""",
-            (clave, columnas.get("estado", "pendiente"), columnas.get("nota"), db.ahora()))
+            (clave, columnas.get("estado", "pendiente"), columnas.get("nota"),
+             columnas.get("llamar_el"), db.ahora()))
         con.commit()
-    fila = con.execute("SELECT estado, nota FROM prospeccion WHERE clave = ?",
+    fila = con.execute("SELECT estado, nota, llamar_el FROM prospeccion WHERE clave = ?",
                        (clave,)).fetchone()
     return {"clave": clave, "estado": fila["estado"] if fila else "pendiente",
-            "nota": fila["nota"] if fila else None}
+            "nota": fila["nota"] if fila else None,
+            "llamar_el": fila["llamar_el"] if fila else None}
 
 
 _NOMBRE_BASE_FIN = {
@@ -340,6 +390,7 @@ def explicar_fin(e: dict) -> str:
 
 _ETIQUETA_ORIGEN_FIN = {ORIGEN_FIN_PUBLICADA: "Publicada", ORIGEN_FIN_ESTIMADA: "Estimada",
                         ORIGEN_FIN_APROXIMADA: "Aproximada"}
+_ETIQUETA_ENCAJE = {"claro": "Claro", "posible": "Posible", "dudoso": "Dudoso"}
 _ETIQUETA_SEGUIMIENTO = {"pendiente": "Pendiente", "siguiendo": "Siguiendo",
                          "descartado": "Descartado"}
 

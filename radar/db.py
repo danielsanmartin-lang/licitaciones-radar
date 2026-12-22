@@ -271,8 +271,26 @@ CREATE TABLE IF NOT EXISTS prospeccion (
     clave          TEXT PRIMARY KEY,
     estado         TEXT NOT NULL DEFAULT 'pendiente',
     nota           TEXT,
-    actualizado_en TEXT NOT NULL
+    actualizado_en TEXT NOT NULL,
+    -- «Volver a llamar»: el día (AAAA-MM-DD), y el último día del que ya se avisó al
+    -- abrir. Guardar la fecha avisada y no un «sí» hace que cambiarla vuelva a avisar.
+    llamar_el      TEXT,
+    llamar_avisado TEXT
 );
+
+-- Los cambios de lo que sigues que ya se enseñaron en el aviso al abrir. El aviso
+-- compara con la última foto y, al pulsar «OK», la pisa: sin esto, lo que cambió ayer no
+-- se podía volver a ver. Lo lee la vista «Hoy» (ver `consultas._hoy`). `datos` es lo que
+-- se enseñó, en JSON.
+CREATE TABLE IF NOT EXISTS cambios_vistos (
+    id            INTEGER PRIMARY KEY,
+    clave         TEXT NOT NULL,
+    licitacion_id INTEGER,
+    tipo          TEXT NOT NULL,   -- cambio | adjudicacion
+    datos         TEXT NOT NULL,
+    visto_en      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cambios_vistos ON cambios_vistos (visto_en);
 
 -- Empresas y organismos favoritos: botones encima de Adjudicatarios y Organismos para
 -- tener su ficha a un clic. `clave` es por lo que se reconoce: la razón social
@@ -454,6 +472,11 @@ COLUMNAS_NUEVAS = {
     "licitaciones_versiones": [
         ("fecha_cambio", "TEXT"),
     ],
+    # «Volver a llamar» en Vencimientos: el día y el último del que se avisó.
+    "prospeccion": [
+        ("llamar_el", "TEXT"),
+        ("llamar_avisado", "TEXT"),
+    ],
     # Ver el comentario de la columna en el esquema de `ingest_log`.
     "ingest_log": [
         ("frescura", "TEXT"),
@@ -485,6 +508,8 @@ INDICES_NUEVOS = (
 # matando la creación a medias, que vuelve a empezar en la siguiente apertura. En la
 # búsqueda no tapa nada.
 INDICE_CONSULTAS = "idx_lic_nif_exp"
+INDICE_ADJUDICACION = "idx_lic_importe_adj"
+INDICE_ADJUDICATARIO = "idx_lic_adjudicatario"
 INDICES_DIFERIDOS = (
     # Para enlazar una consulta previa con la licitación que sale de ella: mismo NIF de
     # órgano y mismo número de expediente, sin mayúsculas ni espacios. Es un índice de
@@ -493,6 +518,16 @@ INDICES_DIFERIDOS = (
     # la base entera tardaba minutos.
     f"CREATE INDEX IF NOT EXISTS {INDICE_CONSULTAS} ON licitaciones "
     "(nif_organo, lower(replace(expediente, ' ', '')))",
+    # Para encontrar el expediente de una adjudicación de TED por su importe (ver
+    # `parejas_ted_por_adjudicacion`). Sin él serían 22 s de recorrido en cada búsqueda;
+    # crearlo sobre una base real de 5 GB son 27 s, una vez.
+    f"CREATE INDEX IF NOT EXISTS {INDICE_ADJUDICACION} ON licitaciones "
+    "(importe_adjudicacion) WHERE importe_adjudicacion IS NOT NULL",
+    # Para saber qué ha ganado cada partner, y con qué organismo, en toda la base y no
+    # solo en lo que casa con los perfiles (ver `consultas.contratos_de_partners`). Sin él
+    # son 25 s de recorrido; con él, medio segundo. Ocupa 23 MB.
+    f"CREATE INDEX IF NOT EXISTS {INDICE_ADJUDICATARIO} ON licitaciones "
+    "(adjudicatario) WHERE adjudicatario IS NOT NULL",
 )
 
 
@@ -500,6 +535,11 @@ def crear_indices_diferidos(con) -> None:
     for sql in INDICES_DIFERIDOS:
         con.execute(sql)
     con.commit()
+
+
+def faltan_indices_diferidos(con) -> bool:
+    return not all(hay_indice(con, n) for n in (INDICE_CONSULTAS, INDICE_ADJUDICACION,
+                                              INDICE_ADJUDICATARIO))
 
 
 def hay_indice(con, nombre: str) -> bool:
@@ -543,7 +583,7 @@ VERSION_FIN_ESTIMADO = "1"
 # Se sube cuando cambia `model.parece_sda` o `propagar_sda`: vuelve a marcar los sistemas
 # dinámicos de adquisición de lo ya guardado. Barato: los candidatos salen del índice de
 # texto completo, no de recorrer la tabla.
-VERSION_SDA = "1"
+VERSION_SDA = "2"
 
 # Igual, para `estimar_fin_por_expediente`.
 VERSION_FIN_POR_EXPEDIENTE = "1"
@@ -755,10 +795,16 @@ def fusionar_grupos_ted(con: sqlite3.Connection) -> dict:
     Lo que esta regla no puede unir —TED sin importe, o un importe ambiguo— pasa después
     por una segunda, de órgano, día de cierre y título, que une también con Cataluña:
     ver `parejas_ted_por_organo`. Y los anuncios de TED sin plazo —previo, adjudicación—
-    siguen después a sus hermanos de TED ya unidos: ver `parejas_ted_por_titulo`.
-    `anuncios_fusionados` cuenta los de las tres, `por_organo` los de la segunda y
-    `por_titulo` los de la tercera.
+    siguen después a sus hermanos de TED ya unidos: ver `parejas_ted_por_titulo`. La
+    adjudicación que no tiene hermano al que seguir se busca por quién ganó y por cuánto:
+    ver `parejas_ted_por_adjudicacion`.
+    `anuncios_fusionados` cuenta los de las cuatro, `por_organo` los de la segunda,
+    `por_titulo` los de la tercera y `por_adjudicacion` los de la cuarta.
+
+    Lo que estaba apuntado por la clave que deja de existir pasa a la nueva: ver
+    `_mover_lo_apuntado`.
     """
+    apuntado = _anuncios_de_lo_apuntado(con)
     grupos = con.execute(
         """SELECT l.importe_referencia AS importe,
                   substr(l.fecha_limite_presentacion, 1, 10) AS limite,
@@ -800,11 +846,66 @@ def fusionar_grupos_ted(con: sqlite3.Connection) -> dict:
     # Y la última, sobre lo que las dos anteriores ya han unido: los anuncios de TED sin
     # plazo —el previo, el de adjudicación— que se quedaron atrás.
     hermanos, ambiguos_titulo = unir_ted_sin_plazo(con)
-    fusionadas += hermanos
+
+    # Las adjudicaciones que siguen sueltas. Las que se unen aquí son a su vez el ancla de
+    # sus hermanos —el previo de ese mismo contrato—, así que la anterior se repite.
+    adjudicaciones, ambiguos_adjudicacion = parejas_ted_por_adjudicacion(con)
+    if adjudicaciones:
+        con.executemany("UPDATE licitaciones SET clave_grupo = ? WHERE id = ?",
+                        [(clave, ted_id) for ted_id, clave in adjudicaciones])
+        mas, ambiguos_titulo = unir_ted_sin_plazo(con)
+        hermanos += mas
+    fusionadas += hermanos + len(adjudicaciones)
+    _mover_lo_apuntado(con, apuntado)
     con.commit()
     return {"grupos": len(cambios), "anuncios_fusionados": fusionadas, "ambiguos": ambiguos,
             "por_organo": len(parejas), "ambiguos_por_organo": ambiguos_organo,
-            "por_titulo": hermanos, "ambiguos_por_titulo": ambiguos_titulo}
+            "por_titulo": hermanos, "ambiguos_por_titulo": ambiguos_titulo,
+            "por_adjudicacion": len(adjudicaciones),
+            "ambiguos_por_adjudicacion": ambiguos_adjudicacion}
+
+
+# Lo que se guarda por `clave_grupo` y tiene que seguir al expediente cuando cambia de clave:
+# lo que sigues desde Vencimientos y los avisos ya vistos. `avisos_cambios` no: es la foto
+# del expediente, y con el que acaba de unirse todo parecería un cambio (los documentos, el
+# plazo). Sin foto se hace una nueva sin avisar.
+TABLAS_POR_CLAVE = ("prospeccion", "avisos_relicitacion", "avisos_adjudicacion")
+
+
+def _anuncios_de_lo_apuntado(con: sqlite3.Connection) -> dict[str, list[int]]:
+    """Los anuncios de cada clave que sale en `TABLAS_POR_CLAVE`, antes de unir nada."""
+    claves = {f[0] for tabla in TABLAS_POR_CLAVE
+              for f in con.execute(f"SELECT clave FROM {tabla}")}
+    return {clave: [f[0] for f in con.execute(
+                "SELECT id FROM licitaciones WHERE clave_grupo = ?", (clave,))]
+            for clave in claves}
+
+
+def _mover_lo_apuntado(con: sqlite3.Connection, antes: dict[str, list[int]]) -> None:
+    """Lleva a la clave nueva lo apuntado en un expediente cuyos anuncios se han unido a otro.
+
+    El caso real: el aviso de relicitación de un contrato de INCIBE, ya visto, volvía a
+    salir al unirse su adjudicación de TED con la de PLACSP. Y un contrato seguido desde
+    Vencimientos dejaba de estarlo. Si el expediente de destino ya tenía lo suyo, manda. Y
+    si la clave vieja se queda con algún anuncio —el título de TED se recorta, y los lotes
+    de INCIBE la compartían—, conserva también lo suyo.
+    """
+    for clave, ids in antes.items():
+        ahora_en = {f[0] for tanda in _por_tandas(ids) for f in con.execute(
+            "SELECT clave_grupo FROM licitaciones"
+            f" WHERE id IN ({', '.join('?' * len(tanda))})", tanda)}
+        nuevas = ahora_en - {clave, None}
+        if not nuevas:
+            continue
+        for tabla in TABLAS_POR_CLAVE:
+            for f in con.execute(f"SELECT * FROM {tabla} WHERE clave = ?", (clave,)).fetchall():
+                valores = dict(f)
+                con.executemany(
+                    f"INSERT OR IGNORE INTO {tabla} ({', '.join(valores)})"
+                    f" VALUES ({', '.join('?' * len(valores))})",
+                    [tuple({**valores, "clave": nueva}.values()) for nueva in nuevas])
+            if clave not in ahora_en:
+                con.execute(f"DELETE FROM {tabla} WHERE clave = ?", (clave,))
 
 
 def unir_ted_sin_plazo(con: sqlite3.Connection) -> tuple[int, int]:
@@ -833,6 +934,9 @@ def unir_ted_sin_plazo(con: sqlite3.Connection) -> tuple[int, int]:
 DIAS_PREVIO_ANTES = 365
 DIAS_ADJUDICACION_DESPUES = 730
 DIAS_OTRO_ANUNCIO = 365
+# Y de otra adjudicación del mismo procedimiento, cuando solo se conoce esa: la de otro
+# lote, que se resuelve por las mismas fechas.
+DIAS_OTRA_ADJUDICACION = 120
 
 
 def parejas_ted_por_titulo(con: sqlite3.Connection) -> tuple[list[tuple[int, str]], int]:
@@ -858,9 +962,18 @@ def parejas_ted_por_titulo(con: sqlite3.Connection) -> tuple[list[tuple[int, str
       antes del de licitación (`DIAS_PREVIO_ANTES`); la adjudicación, después
       (`DIAS_ADJUDICACION_DESPUES`). Así no se cuela la adjudicación del contrato anterior
       con el mismo título.
+
+    Si de ese expediente solo hay unida una **adjudicación** (ver
+    `parejas_ted_por_adjudicacion`), el orden es el contrario: el anuncio de licitación va
+    antes, y lo que se publique después con el mismo título es el contrato siguiente. Sin
+    esa distinción, la licitación nueva de cada año habría entrado en el expediente ya
+    cerrado del anterior —y heredado su «descartado»—, y medido sobre la base real se
+    colaban 15 adjudicaciones de otro año. Un expediente así, si las fechas no cuadran, ni
+    siquiera cuenta para decidir que hay más de uno. Y tenga lo que tenga unido, una
+    licitación publicada después de su primera adjudicación tampoco es suya.
     """
     from .model import (ESTADO_ADJUDICADA, ESTADO_ANULADA, ESTADO_FORMALIZADA,
-                        ESTADO_PREVIO, ESTADO_RESUELTA, Licitacion)
+                        ESTADO_PREVIO, ESTADO_PUBLICADA, ESTADO_RESUELTA, Licitacion)
 
     cerrados = {ESTADO_ADJUDICADA, ESTADO_FORMALIZADA, ESTADO_RESUELTA, ESTADO_ANULADA}
     filas = con.execute(
@@ -877,17 +990,40 @@ def parejas_ted_por_titulo(con: sqlite3.Connection) -> tuple[list[tuple[int, str
         return Licitacion(fuente="ted", id_externo=f["id_externo"], organo=f["organo"],
                           expediente=f["expediente"], objeto=f["objeto"]).clave_grupo
 
-    # Clave por título -> {expediente al que ya está unido: primera publicación de TED}.
-    destinos: dict[str, dict[str, str]] = {}
+    # Clave por título -> {expediente al que ya está unido: (primera publicación de TED,
+    # primera adjudicación de TED o None, si lo único que hay unido son adjudicaciones)}.
+    destinos: dict[str, dict[str, tuple[str, str | None, bool]]] = {}
     sueltos = []
     for f in filas:
         if f["anclado"]:
             if f["publicada"]:
                 d = destinos.setdefault(por_titulo(f), {})
-                previa = d.get(f["clave_grupo"])
-                d[f["clave_grupo"]] = min(previa, f["publicada"]) if previa else f["publicada"]
+                fecha, adjudicada, solo = d.get(f["clave_grupo"], (f["publicada"], None, True))
+                cerrado = f["estado"] in cerrados
+                if cerrado:
+                    adjudicada = min(adjudicada or f["publicada"], f["publicada"])
+                d[f["clave_grupo"]] = (min(fecha, f["publicada"]), adjudicada,
+                                       solo and cerrado)
         else:
             sueltos.append(f)
+
+    def cuadra(f, ancla: tuple[str, str | None, bool]) -> bool:
+        fecha, adjudicada, solo_adjudicacion = ancla
+        if f["estado"] == ESTADO_PUBLICADA and adjudicada and f["publicada"] > adjudicada:
+            return False
+        try:
+            dias = (date.fromisoformat(f["publicada"]) - date.fromisoformat(fecha)).days
+        except ValueError:
+            return False
+        if f["estado"] == ESTADO_PREVIO:
+            return -DIAS_PREVIO_ANTES <= dias <= 0
+        if solo_adjudicacion:
+            if f["estado"] in cerrados:
+                return abs(dias) <= DIAS_OTRA_ADJUDICACION
+            return -DIAS_OTRO_ANUNCIO <= dias <= 0
+        if f["estado"] in cerrados:
+            return 0 <= dias <= DIAS_ADJUDICACION_DESPUES
+        return abs(dias) <= DIAS_OTRO_ANUNCIO
 
     parejas: list[tuple[int, str]] = []
     ambiguos = 0
@@ -895,25 +1031,107 @@ def parejas_ted_por_titulo(con: sqlite3.Connection) -> tuple[list[tuple[int, str
     for f in sueltos:
         if not f["publicada"]:
             continue
-        candidatos = destinos.get(por_titulo(f))
+        candidatos = {clave: ancla for clave, ancla in destinos.get(por_titulo(f), {}).items()
+                      if not ancla[2] or cuadra(f, ancla)}
         if not candidatos:
             continue
         if len(candidatos) > 1:
             ambiguos += 1
             continue
-        (clave, licitada), = candidatos.items()
-        try:
-            dias = (date.fromisoformat(f["publicada"]) - date.fromisoformat(licitada)).days
-        except ValueError:
-            continue
-        if f["estado"] == ESTADO_PREVIO:
-            cuadra = -DIAS_PREVIO_ANTES <= dias <= 0
-        elif f["estado"] in cerrados:
-            cuadra = 0 <= dias <= DIAS_ADJUDICACION_DESPUES
-        else:
-            cuadra = abs(dias) <= DIAS_OTRO_ANUNCIO
-        if cuadra and _titulo_casa_con_grupo(con, f, clave, textos):
+        (clave, ancla), = candidatos.items()
+        if cuadra(f, ancla) and _titulo_casa_con_grupo(con, f, clave, textos):
             parejas.append((f["id"], clave))
+    return parejas, ambiguos
+
+
+# Días entre la adjudicación publicada en la fuente nacional y el anuncio de TED. TED puede
+# adelantarse unos días a PLACSP y tardar meses. Con el título a favor se admite más que
+# sin él, donde solo queda el órgano para confirmar que es el mismo contrato.
+DIAS_TED_ANTES_DE_ADJUDICAR = 30
+DIAS_TED_TRAS_ADJUDICAR = 365
+DIAS_TED_TRAS_ADJUDICAR_SIN_TITULO = 120
+
+
+def parejas_ted_por_adjudicacion(con: sqlite3.Connection) -> tuple[list[tuple[int, str]], int]:
+    """Las adjudicaciones de TED sueltas, con el expediente que dice lo mismo.
+
+    Devuelve `([(id del anuncio, clave_grupo de destino)], ambiguos)` y no escribe nada.
+
+    El anuncio de adjudicación de TED no lleva plazo, y muchas veces no hay de él un
+    anuncio de licitación al que seguir: el radar no lo tenía, o el título de uno y otro no
+    es igual. Salía en la Bandeja al lado del expediente de PLACSP ya adjudicado, con otro
+    triaje. El caso real: el «Lote C» del Banco de España, adjudicado a S2 Grupo por
+    387.390 €, dos veces.
+
+    Lo que tienen en común es el resultado: **la misma adjudicataria y el mismo importe de
+    adjudicación, al céntimo**. No basta, porque un acuerdo marco reparte contratos iguales
+    entre las mismas empresas, así que además:
+
+    - Que el título se parezca (`_titulo_casa_con_grupo`) o que el órgano sea el mismo. Con
+      ninguna de las dos, las 5 que salían eran otro contrato. Una sola basta: el órgano se
+      escribe distinto en cada sitio y PLACSP abrevia muchos títulos («c.b. oficina apoyo a
+      la ciberseguridad en capadr»).
+    - Que las fechas cuadren (`DIAS_TED_TRAS_ADJUDICAR`), por los contratos que se repiten
+      cada año con la misma empresa y el mismo precio.
+    - Que lleve a un único expediente. Si no, no se elige.
+    """
+    from .consultas import empresas_en, normalizar_empresa
+
+    # Sin el índice, cada anuncio sería un recorrido de la tabla. Lo crea la búsqueda antes
+    # de llegar aquí; al abrir una base que aún no lo tiene, esta regla espera a la próxima.
+    if not hay_indice(con, INDICE_ADJUDICACION):
+        return [], 0
+
+    def empresas(adjudicatario: str) -> set:
+        return {normalizar_empresa(e) for e in empresas_en(adjudicatario)} - {None}
+
+    def dia(texto: str | None) -> date | None:
+        try:
+            return date.fromisoformat((texto or "")[:10])
+        except ValueError:
+            return None
+
+    sueltas = con.execute(
+        """SELECT t.id, t.organo, t.objeto, t.adjudicatario, t.importe_referencia AS importe,
+                  t.fecha_publicacion AS publicada
+             FROM licitaciones t
+            WHERE t.fuente = 'ted' AND t.adjudicatario IS NOT NULL
+              AND t.importe_referencia > 0 AND t.clave_grupo IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM licitaciones h
+                               WHERE h.clave_grupo = t.clave_grupo AND h.fuente != 'ted')"""
+    ).fetchall()
+    parejas: list[tuple[int, str]] = []
+    ambiguos = 0
+    textos: dict[str, set] = {}
+    for t in sueltas:
+        ganadoras, publicada = empresas(t["adjudicatario"]), dia(t["publicada"])
+        if not ganadoras or publicada is None:
+            continue
+        organo = _organo_comparable(t["organo"])
+        destinos = set()
+        for c in con.execute(
+                """SELECT clave_grupo, organo, adjudicatario,
+                          COALESCE(fecha_adjudicacion, fecha_publicacion) AS adjudicada
+                     FROM licitaciones
+                    WHERE importe_adjudicacion = ? AND fuente != 'ted'
+                      AND adjudicatario IS NOT NULL AND clave_grupo IS NOT NULL""",
+                (t["importe"],)):
+            adjudicada = dia(c["adjudicada"])
+            if c["clave_grupo"] in destinos or adjudicada is None:
+                continue
+            dias = (publicada - adjudicada).days
+            if not -DIAS_TED_ANTES_DE_ADJUDICAR <= dias <= DIAS_TED_TRAS_ADJUDICAR:
+                continue
+            if not ganadoras & empresas(c["adjudicatario"]):
+                continue
+            if (_titulo_casa_con_grupo(con, t, c["clave_grupo"], textos)
+                    or (dias <= DIAS_TED_TRAS_ADJUDICAR_SIN_TITULO and organo
+                        and organo == _organo_comparable(c["organo"]))):
+                destinos.add(c["clave_grupo"])
+        if len(destinos) == 1:
+            parejas.append((t["id"], destinos.pop()))
+        elif destinos:
+            ambiguos += 1
     return parejas, ambiguos
 
 
@@ -1149,8 +1367,9 @@ def migrar(con: sqlite3.Connection) -> list[str]:
             if n:
                 aplicadas.append(f"texto de reglas calculado ({n} filas)")
 
-        if leer_preferencia(con, "version_sda") != VERSION_SDA:
-            n = marcar_sda(con)
+        version_sda = leer_preferencia(con, "version_sda")
+        if version_sda != VERSION_SDA:
+            n = marcar_sda(con, completa=version_sda is None)
             escribir_preferencia(con, "version_sda", VERSION_SDA)
             con.commit()
             if n:
@@ -1685,13 +1904,18 @@ def estimar_fin_por_expediente(con) -> int:
     return len(cambios)
 
 
-def marcar_sda(con) -> int:
+def marcar_sda(con, *, completa: bool = True) -> int:
     """Marca los SDA de lo ya guardado por su título y extiende la marca al expediente.
 
     Los candidatos salen del índice de texto completo (instantáneo), no de recorrer la
     tabla: un GLOB sobre 750.000 títulos tarda 20 s al abrir la app. El índice no
     distingue mayúsculas, así que «sda» trae también palabras sueltas en minúsculas; el
     filtro de verdad es `model.parece_sda` sobre el título original.
+
+    `completa=False` extiende la marca solo desde lo que se acaba de marcar. Es lo que toca
+    cuando cambia la regla del título: lo que ya estaba marcado ya se extendió, y buscarlo
+    otra vez es recorrer la tabla entera (16 s con el disco frío, en la primera apertura
+    después de actualizar).
     """
     from .model import parece_sda
 
@@ -1699,13 +1923,24 @@ def marcar_sda(con) -> int:
         """SELECT l.id, l.objeto, l.procedimiento, l.sda, l.fecha_publicacion,
                   l.fecha_limite_presentacion FROM licitaciones_fts f
              JOIN licitaciones l ON l.id = f.rowid
-            WHERE licitaciones_fts MATCH 'sda OR (dinamic* AND adquisici*)'""").fetchall()
+            WHERE licitaciones_fts MATCH 'sda OR sdas OR (sistema* AND dinamic*)'""").fetchall()
     marcar = [(f["id"],) for f in filas
               if f["sda"] is None and parece_sda(f["objeto"], f["procedimiento"],
                                                  f["fecha_publicacion"],
                                                  f["fecha_limite_presentacion"])]
     con.executemany("UPDATE licitaciones SET sda = 1 WHERE id = ?", marcar)
-    return len(marcar) + propagar_sda(con)
+    if completa:
+        return len(marcar) + propagar_sda(con)
+    ids = [i for (i,) in marcar]
+    extendidas = 0
+    for tanda in _por_tandas(ids):
+        extendidas += con.execute(
+            f"""UPDATE licitaciones SET sda = 1
+                 WHERE sda IS NULL AND clave_grupo IN (
+                       SELECT clave_grupo FROM licitaciones
+                        WHERE id IN ({", ".join("?" * len(tanda))})
+                          AND clave_grupo IS NOT NULL)""", tanda).rowcount
+    return len(marcar) + extendidas
 
 
 def propagar_sda(con) -> int:
@@ -1869,11 +2104,14 @@ def propagar_revisiones_en_grupos(con) -> int:
     fusión devolvería la tarjeta a la bandeja. Por eso se llama detrás de
     `fusionar_grupos_ted` y de `recomputar_claves_grupo`.
 
-    Solo AÑADE: nunca sobrescribe una decisión ya tomada. Si dos anuncios del mismo
-    expediente tienen triajes distintos —posible únicamente en bases anteriores a
-    este cambio— se dejan como están en vez de elegir por la persona.
+    Nunca sobrescribe una decisión ya tomada: si dos anuncios que se acaban de unir
+    estaban uno siguiéndose y otro descartado, se dejan como están en vez de elegir por la
+    persona. «Vista» no es una decisión (ver ESTADOS_REVISION), así que ese sí cede: el
+    «Lote C» del Banco de España estaba descartado en PLACSP y «visto» en TED, y al
+    unirlos seguía en la Bandeja por el de TED. Las notas de cada uno se conservan.
     """
     columnas = ", ".join(f"r.{c} AS {c}" for c in CAMPOS_REVISION)
+    cedidos = _ceder_ante_la_decision(con)
     faltantes = con.execute(
         f"""SELECT l.id AS id, {", ".join(f"c.{c}" for c in CAMPOS_REVISION)}
               FROM licitaciones l
@@ -1881,7 +2119,8 @@ def propagar_revisiones_en_grupos(con) -> int:
                    SELECT l2.clave_grupo AS clave, {columnas},
                           ROW_NUMBER() OVER (
                               PARTITION BY l2.clave_grupo
-                              ORDER BY r.actualizado_en DESC, r.licitacion_id DESC
+                              ORDER BY r.estado IN ('nuevo', 'vista'),
+                                       r.actualizado_en DESC, r.licitacion_id DESC
                           ) AS rn
                      FROM revisiones r
                      JOIN licitaciones l2 ON l2.id = r.licitacion_id
@@ -1891,7 +2130,7 @@ def propagar_revisiones_en_grupos(con) -> int:
                AND l.id NOT IN (SELECT licitacion_id FROM revisiones)"""
     ).fetchall()
     if not faltantes:
-        return 0
+        return cedidos
     momento = ahora()
     antes = con.total_changes
     con.executemany(
@@ -1901,7 +2140,35 @@ def propagar_revisiones_en_grupos(con) -> int:
         [(f["id"], *(f[c] for c in CAMPOS_REVISION), momento) for f in faltantes],
     )
     con.commit()
-    return con.total_changes - antes
+    return con.total_changes - antes + cedidos
+
+
+def _ceder_ante_la_decision(con) -> int:
+    """En los expedientes con anuncios decididos y otros en «nuevo» o «vista», estos toman
+    la decisión de aquellos. Con decisiones contrarias no se toca nada."""
+    por_grupo: dict[str, list] = {}
+    for f in con.execute(
+            """SELECT r.*, l.clave_grupo AS clave FROM revisiones r
+                 JOIN licitaciones l ON l.id = r.licitacion_id
+                WHERE l.clave_grupo IS NOT NULL
+                ORDER BY r.actualizado_en DESC, r.licitacion_id DESC"""):
+        por_grupo.setdefault(f["clave"], []).append(f)
+    cambios = []
+    for filas in por_grupo.values():
+        decididas = [f for f in filas if f["estado"] not in ("nuevo", "vista")]
+        if len({f["estado"] for f in decididas}) != 1:
+            continue
+        d = decididas[0]
+        cambios += [(d["estado"], d["motivo_descarte"], d["asignado_a"], d["notas"], ahora(),
+                     f["licitacion_id"]) for f in filas if f["estado"] in ("nuevo", "vista")]
+    if cambios:
+        con.executemany(
+            """UPDATE revisiones SET estado = ?, motivo_descarte = ?,
+                      asignado_a = COALESCE(asignado_a, ?), notas = COALESCE(notas, ?),
+                      actualizado_en = ?
+                WHERE licitacion_id = ?""", cambios)
+        con.commit()
+    return len(cambios)
 
 
 def _por_tandas(ids, tamano: int = 500):

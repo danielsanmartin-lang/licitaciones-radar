@@ -65,7 +65,7 @@ def cmd_ingest(args) -> int:
     con_registro = db.conectar(args.bd)
     # Lo que no conviene hacer al abrir la aplicación (ver `db.INDICES_DIFERIDOS`). Sobre
     # una base que ya los tiene no cuesta nada.
-    if not db.hay_indice(con_registro, db.INDICE_CONSULTAS):
+    if db.faltan_indices_diferidos(con_registro):
         progreso.imprimir("Preparando un índice nuevo de la base (una sola vez, unos segundos)…")
         db.crear_indices_diferidos(con_registro)
     # Lo mismo: las fechas de fin estimadas de lo que ya estaba guardado (ver
@@ -164,19 +164,19 @@ def _evaluar_perfiles(con, perfiles, *, incremental: bool = False) -> None:
 
 
 def _enlazar_consultas(con) -> None:
-    """Qué pliego ha salido de cada consulta previa (ver `radar/enlaces.py`).
+    """Qué pliego ha salido de cada consulta o anuncio previo (ver `radar/enlaces.py`).
 
     Después de evaluar los perfiles, igual que la clasificación: solo trabaja con los
     órganos que han publicado algo desde la última vez, salvo la primera vez —o tras
-    cambiar la forma de puntuar—, que recorre todos y tarda unos veinte segundos.
+    cambiar la forma de puntuar—, que recorre todos y tarda menos de un minuto.
     """
     if enlaces.necesita_pasada_completa(con):
-        progreso.imprimir("\nEnlazando consultas previas con sus licitaciones "
+        progreso.imprimir("\nEnlazando consultas y anuncios previos con sus licitaciones "
                           "(solo esta vez, unos segundos)...")
     r = enlaces.actualizar(con)
     if r.get("completo"):
-        progreso.imprimir(f"  {r['enlazadas']} de {r['consultas']} consultas previas "
-                          "con alguna licitación que puede salir de ellas")
+        progreso.imprimir(f"  {r['enlazadas']} de {r['consultas']} consultas y anuncios "
+                          "previos con alguna licitación que puede salir de ellos")
 
 
 def _imprimir_temas(clas: dict, imprimir) -> None:

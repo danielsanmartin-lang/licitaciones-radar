@@ -463,6 +463,8 @@ async function cargarResumen() {
       : `${f.vistos.toLocaleString('es-ES')} vistas, ${f.nuevos} nuevas`}`
   ).join('\n');
   $('cuenta-bandeja').textContent = d.sin_revisar ? d.sin_revisar.toLocaleString('es-ES') : '';
+  $('cuenta-hoy').textContent = d.llamadas_hoy ? d.llamadas_hoy.toLocaleString('es-ES') : '';
+  $('cuenta-sda').textContent = d.sda_sin_decidir ? d.sda_sin_decidir.toLocaleString('es-ES') : '';
   $('cuenta-siguiendo').textContent =
     d.siguiendo_en_plazo ? d.siguiendo_en_plazo.toLocaleString('es-ES') : '';
   avisarIcono(d.insignia);
@@ -889,6 +891,8 @@ function tarjeta(it) {
     meta.appendChild(pildora(`ganó ${it.adjudicatario.slice(0, 38)}`, { clase: 'incumbente' }));
   }
   if (it.partner) meta.appendChild(pildoraPartner(it.partner));
+  const conPartners = pildoraPartnersOrgano(it.partners_organo);
+  if (conPartners) meta.appendChild(conPartners);
   const crit = resumenCriterios(it);
   if (crit) {
     const sub = it.peso_subjetivo > 0 ? ` (${Math.round(it.peso_subjetivo)} % juicio de valor)` : '';
@@ -912,7 +916,7 @@ function tarjeta(it) {
       : 'con prórroga';
     meta.appendChild(pildora(pTxt, { clase: 'prorroga', titulo: `Prórroga: ${it.prorroga_texto}` }));
   }
-  // El enlace entre una consulta previa y el pliego que sale de ella (ver
+  // El enlace entre una consulta o un anuncio previo y el pliego que sale de ellos (ver
   // `radar/enlaces.py`). En la consulta, si ya se ha licitado; en el pliego, que hubo
   // consulta antes: el órgano habló con el mercado, y alguien pudo influir en lo que pide.
   if (it.licitada) {
@@ -921,7 +925,8 @@ function tarjeta(it) {
       clase: firme ? 'licitada' : 'licitada posible', ico: 'ico-destello',
       titulo: TEXTO_NIVEL[it.licitada] }));
   } else if (it.consulta_previa) {
-    meta.appendChild(pildora('Hubo consulta previa', {
+    meta.appendChild(pildora(it.tipo_previa === 'previo' ? 'Hubo anuncio previo'
+      : 'Hubo consulta previa', {
       clase: 'consulta-previa', titulo: TEXTO_NIVEL[it.consulta_previa] }));
   }
   // Varios anuncios del mismo expediente colapsados en una fila.

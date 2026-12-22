@@ -48,11 +48,11 @@ async function cerrarCajon() {
   marcarSeleccionada(null);
 }
 
-let vistaActual = 'bandeja';
+let vistaActual = 'hoy';
 
-// El orden de la barra lateral, que es también el de los atajos ⌘1…⌘9.
-const VISTAS = ['bandeja', 'resumen', 'otras', 'siguiendo', 'vencimientos', 'adjudicatarios',
-                'organismos', 'analitica', 'ajustes', 'cobertura', 'versiones'];
+// El orden de la barra lateral, que es también el de los atajos ⌘1…⌘9 (las nueve primeras).
+const VISTAS = ['hoy', 'bandeja', 'resumen', 'otras', 'sda', 'siguiendo', 'vencimientos',
+                'adjudicatarios', 'organismos', 'analitica', 'ajustes', 'cobertura', 'versiones'];
 // Las fichas: vistas sin entrada en la barra lateral, a las que se llega desde un nombre.
 // Mientras se mira una, la barra lateral resalta la lista de la que es. El desglose (los
 // expedientes de una barra) resalta la pestaña del gráfico de donde se viene (`padre`).
@@ -205,7 +205,7 @@ function pintarCabecera(vista) {
   actualizarAccionesVista(vista);
   const cab = document.querySelector('.vista-cabecera');
   if (cab) cab.classList.remove('con-scroll');
-  document.title = vista === 'bandeja' ? 'Radar de Licitaciones'
+  document.title = vista === 'hoy' ? 'Radar de Licitaciones'
     : `${sec.dataset.titulo} · Radar de Licitaciones`;
 }
 
@@ -242,8 +242,10 @@ function mostrarVista(vista, { ficha = null, apilar = true } = {}) {
     b.setAttribute('aria-selected', activa ? 'true' : 'false');
   }
   const cargas = {
+    hoy: cargarHoy,
     resumen: cargarResumenVista,
     otras: cargarOtras,
+    sda: cargarSda,
     siguiendo: cargarSiguiendo,
     vencimientos: cargarVencimientos,
     adjudicatarios: () => {
@@ -508,6 +510,7 @@ async function abrirPanel(id) {
       <ul class="criterios-lista"></ul>
     </details>
     <div id="p-consulta" hidden></div>
+    <div id="p-partners" hidden><h4>Partners que ya trabajan aquí</h4></div>
     <div id="p-bajas" hidden>
       <h4 class="con-ayuda" title="${AYUDA_BAJA}">Bajas de este organismo</h4>
       <ul class="bajas-lineas"></ul>
@@ -602,6 +605,7 @@ async function abrirPanel(id) {
   pintarLotesPanel(d.lotes_detalle, terminos);
   pintarCriteriosPanel(d.criterios);
   pintarBajasPanel(d.bajas);
+  pintarPartnersPanel(d);
   const loteEncaja = textoLotesEncajan(d);
   if (loteEncaja) $('p-motivo').before(crear('p', 'lote-encaja', loteEncaja));
   pintarEnlacesConsulta(d);
@@ -655,6 +659,8 @@ async function abrirPanel(id) {
       cargarResumen();
       // En «Siguiendo», dejar de seguirla la saca de allí; son pocas y se rehace.
       if (vistaActual === 'siguiendo') cargarSiguiendo();
+      if (vistaActual === 'sda') cargarSda();
+      if (vistaActual === 'hoy') cargarHoy();
     });
   }
 
@@ -819,14 +825,17 @@ function seccionesParaCopiar(d) {
                    c.importe && fmtImporte(c.importe), c.estado,
                    c.adjudicatario && `ganó ${c.adjudicatario}`,
                    `coincidencia ${c.nivel}`].filter(Boolean).join(' · '));
-    if (lineas.length) secciones.push(['Licitaciones que salieron de esta consulta', lineas]);
+    if (lineas.length) {
+      secciones.push([esConsulta(d) ? 'Licitaciones que salieron de esta consulta'
+        : 'Licitaciones que salieron de este anuncio previo', lineas]);
+    }
   } else {
     const lineas = (d.consultas_previas || [])
       .filter((c) => c.decision !== 'no')
       .map((c) => [c.objeto || '(sin objeto)',
-                   c.fecha_publicacion && `consulta del ${fmtFecha(c.fecha_publicacion)}`,
+                   c.fecha_publicacion && `${NOMBRE_PREVIA[c.tipo]} del ${fmtFecha(c.fecha_publicacion)}`,
                    `coincidencia ${c.nivel}`].filter(Boolean).join(' · '));
-    if (lineas.length) secciones.push(['Viene de una consulta previa', lineas]);
+    if (lineas.length) secciones.push([tituloOrigen(d.consultas_previas), lineas]);
   }
 
   const bajas = lineasBajas(d.bajas);
@@ -939,11 +948,23 @@ async function copiarAlPortapapeles(html, texto) {
   }
 }
 
-// --- Consulta previa ↔ licitación ------------------------------------------
+// --- Consulta o anuncio previo ↔ licitación --------------------------------
 //
-// PLACSP no dice qué pliego sale de cada consulta previa: lo deduce el radar (ver
-// `radar/enlaces.py`) y lo enseña con su nivel de confianza, para que lo cierre una
-// persona con «Es esta» o «No es esta».
+// PLACSP no dice qué pliego sale de cada consulta previa ni de cada anuncio previo: lo
+// deduce el radar (ver `radar/enlaces.py`) y lo enseña con su nivel de confianza, para que
+// lo cierre una persona con «Es esta» o «No es esta».
+
+const NOMBRE_PREVIA = { consulta: 'consulta', previo: 'anuncio previo' };
+
+function esConsulta(d) {
+  return d.fuente === 'placsp:consultas_previas';
+}
+
+function tituloOrigen(origen) {
+  const hay = (tipo) => origen.some((c) => c.tipo === tipo);
+  if (hay('consulta') && hay('previo')) return 'Viene de una consulta y de un anuncio previo';
+  return hay('previo') ? 'Viene de un anuncio previo' : 'Viene de una consulta previa';
+}
 
 const TEXTO_NIVEL = {
   confirmada: 'Confirmada por ti',
@@ -968,9 +989,10 @@ function pintarEnlacesConsulta(d) {
     }
     if (!e.candidatas.length) {
       caja.appendChild(crear('p', 'pista',
-        'Todavía no. Este órgano no ha publicado nada que se le parezca desde la consulta. ' +
-        'El radar lo vuelve a mirar en cada búsqueda y, si la sigues, el icono de la ' +
-        'aplicación te avisa cuando salga.'));
+        'Todavía no. Este órgano no ha publicado nada que se le parezca desde ' +
+        `${esConsulta(d) ? 'la consulta' : 'el anuncio previo'}. ` +
+        `El radar lo vuelve a mirar en cada búsqueda y, si ${esConsulta(d) ? 'la' : 'lo'} ` +
+        'sigues, el icono de la aplicación te avisa cuando salga.'));
       return;
     }
     for (const c of e.candidatas) {
@@ -989,11 +1011,12 @@ function pintarEnlacesConsulta(d) {
   const origen = d.consultas_previas || [];
   if (!origen.length) return;
   caja.hidden = false;
-  caja.appendChild(crear('h4', '', 'Viene de una consulta previa'));
+  caja.appendChild(crear('h4', '', tituloOrigen(origen)));
   for (const c of origen) {
     caja.appendChild(filaEnlace(c, {
       nivel: c.nivel,
-      detalle: c.fecha_publicacion ? `consulta del ${fmtFecha(c.fecha_publicacion)}` : '',
+      detalle: c.fecha_publicacion
+        ? `${NOMBRE_PREVIA[c.tipo]} del ${fmtFecha(c.fecha_publicacion)}` : '',
       decidir: { consulta_id: c.id, licitacion_id: c.licitacion_id, decision: c.decision },
     }));
   }

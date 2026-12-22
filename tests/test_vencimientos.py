@@ -504,7 +504,8 @@ class TestProspeccion(unittest.TestCase):
         consultas.fijar_prospeccion(self.con, "k", nota="Llamar en diciembre")
         consultas.fijar_prospeccion(self.con, "k", estado="siguiendo")
         self.assertEqual(consultas.fijar_prospeccion(self.con, "k"),
-                         {"clave": "k", "estado": "siguiendo", "nota": "Llamar en diciembre"})
+                         {"clave": "k", "estado": "siguiendo", "nota": "Llamar en diciembre",
+                          "llamar_el": None})
         consultas.fijar_prospeccion(self.con, "k", nota="  ")
         self.assertIsNone(consultas.fijar_prospeccion(self.con, "k")["nota"])
 
@@ -539,7 +540,8 @@ class TestProspeccion(unittest.TestCase):
         self._añadir("vencido", fin=self._fecha("-1 months"))
         self._añadir("sin-fin", adjudicada=self._fecha("-1 years"))
         self.assertEqual(self._hojas_excel(meses=3),
-                         {"Vencen en 3 meses": 1, "Vencidos (6 meses)": 1, "Sin fecha": 1})
+                         {"Vencen en 3 meses": 1, "Vencidos (6 meses)": 1, "Sin fecha": 1,
+                          "Encaje dudoso": 0})
         self.assertEqual(self._hojas_excel(meses=6)["Vencen en 6 meses"], 2)
 
     def test_el_excel_no_recorta_a_cien_ni_lleva_lo_descartado_salvo_que_se_pida(self):

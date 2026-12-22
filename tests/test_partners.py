@@ -125,6 +125,77 @@ class TestPartners(Base):
                          consultas.vencimientos(self.con, meses=6)["por_mes"])
 
 
+class TestConQuePartnerIr(Base):
+    """Los partners que ya trabajan con un organismo, y con qué contratos."""
+
+    def setUp(self):
+        super().setUp()
+        consultas._MEMO_PARTNERS.clear()
+        self.addCleanup(consultas._MEMO_PARTNERS.clear)
+        for sql in db.INDICES_DIFERIDOS:
+            self.con.execute(sql)
+        self.con.commit()
+        consultas.fijar_partner(self.con, TRC, True)
+
+    def ganado(self, ide, organo, nif, *, fin=100, adjudicatario=TRC, clave=None):
+        db.guardar(self.con, Licitacion(
+            fuente="prueba", id_externo=ide, objeto=f"Contrato {ide}", organo=organo,
+            nif_organo=nif, estado="adjudicada", fecha_publicacion=dia(-90) + "T10:00:00",
+            fecha_adjudicacion=dia(-60), fecha_fin_prevista=dia(fin),
+            clave_grupo=clave or f"g-{ide}", adjudicatario=adjudicatario,
+            importe_adjudicacion=5_000.0))
+        self.con.commit()
+
+    def test_cuenta_lo_del_organo_y_lo_de_la_misma_entidad(self):
+        """También lo que no casa con ningún perfil: da igual de qué fuera el contrato."""
+        self.ganado("a", "Alcaldía de Vigo", "P3605700H")
+        self.ganado("b", "Junta de Gobierno de Vigo", "P3605700H", fin=-5)
+        self.ganado("c", "Alcaldía de Lugo", "P2702800J")
+        [p] = consultas.partners_del_organo(self.con, "Alcaldía de Vigo", "P3605700H")
+        self.assertEqual((p["partner"], p["contratos"], p["aqui"], p["vigentes"]),
+                         (TRC, 2, 1, 1))
+        self.assertEqual({c["objeto"] for c in p["items"]}, {"Contrato a", "Contrato b"})
+
+    def test_un_nif_de_relleno_no_junta_organismos(self):
+        self.ganado("a", "Alcaldía de Vigo", "0")
+        self.assertEqual(consultas.partners_del_organo(self.con, "Alcaldía de Lugo", "0"), [])
+
+    def test_un_expediente_cuenta_una_vez_y_el_que_se_mira_ninguna(self):
+        self.ganado("a", "Alcaldía de Vigo", "P3605700H", clave="g")
+        self.ganado("a2", "Alcaldía de Vigo", "P3605700H", clave="g")
+        [p] = consultas.partners_del_organo(self.con, "Alcaldía de Vigo")
+        self.assertEqual(p["contratos"], 1)
+        self.assertEqual(consultas.partners_del_organo(self.con, "Alcaldía de Vigo",
+                                                       excluir="g"), [])
+
+    def test_varios_partners_en_una_ute(self):
+        consultas.fijar_partner(self.con, "Grupalia SL", True)
+        self.ganado("u", "Alcaldía de Vigo", "P3605700H", adjudicatario=UTE_TRC)
+        self.assertEqual({p["partner"] for p in consultas.partners_del_organo(
+            self.con, "Alcaldía de Vigo")}, {TRC, "Grupalia SL"})
+
+    def test_la_tarjeta_lleva_cuantos_y_no_la_lista(self):
+        self.ganado("a", "Alcaldía de Vigo", "P3605700H")
+        items = [{"id": 0, "organo": "Alcaldía de Vigo", "nif_organo": "P3605700H"},
+                 {"id": 0, "organo": "Alcaldía de Lugo", "nif_organo": None}]
+        consultas.anotar_partners_organo(self.con, items)
+        self.assertEqual([len(i["partners_organo"]) for i in items], [1, 0])
+        self.assertNotIn("items", items[0]["partners_organo"][0])
+
+    def test_sin_el_indice_no_se_sabe_y_sin_partners_no_hay(self):
+        self.con.execute(f"DROP INDEX {db.INDICE_ADJUDICATARIO}")
+        self.assertIsNone(consultas.partners_del_organo(self.con, "Órgano"))
+        consultas.fijar_partner(self.con, TRC, False)
+        self.assertEqual(consultas.partners_del_organo(self.con, "Órgano"), [])
+
+    def test_sociedad_unipersonal_es_la_misma_empresa(self):
+        partners = [(consultas.normalizar_empresa(TRC), TRC)]
+        for nombre in ("TRC INFORMATICA, S.L. (Sociedad Unipersonal)",
+                       "TRC INFORMATICA SOCIEDAD UNIPERSONAL", "TRC INFORMATICA, S.L.U."):
+            with self.subTest(nombre):
+                self.assertEqual(consultas.partner_de(nombre, partners), TRC)
+
+
 class TestPorHttp(Base):
     def setUp(self):
         super().setUp()

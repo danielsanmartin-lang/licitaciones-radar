@@ -281,9 +281,11 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
     if fusion["anuncios_fusionados"]:
         log.info(
             "%-28s %6d anuncios unidos a su expediente de PLACSP o Cataluña, %d de ellos "
-            "por órgano y título (%d grupos ambiguos, sin tocar)",
+            "por órgano y título y %d por adjudicataria e importe (%d ambiguos, sin tocar)",
             "dedup ted", fusion["anuncios_fusionados"], fusion["por_organo"],
-            fusion["ambiguos"] + fusion["ambiguos_por_organo"],
+            fusion["por_adjudicacion"],
+            fusion["ambiguos"] + fusion["ambiguos_por_organo"]
+            + fusion["ambiguos_por_adjudicacion"],
         )
 
     # También después de la fusión: el anuncio de TED que acaba de entrar en el expediente

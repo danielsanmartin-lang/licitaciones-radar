@@ -269,6 +269,8 @@ function vigilarBusqueda() {
       // de «Buscar ahora»—, nadie más va a contar lo que ha traído.
       if (!enArranque) avisarBusquedaTerminada();
       if (vistaActual === 'resumen') cargarResumenVista();
+      if (vistaActual === 'hoy') cargarHoy();
+      if (vistaActual === 'sda') cargarSda();
     }
     // Lo último, y después de recargar: quien espera la promesa destapa la bandeja ya
     // con lo que se acaba de traer, no con lo de ayer rellenándose a la vista.

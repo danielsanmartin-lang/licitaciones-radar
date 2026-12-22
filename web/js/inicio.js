@@ -70,6 +70,12 @@ $('analitica-perfil').addEventListener('change', () => {
 });
 // «Solo de partners» en Vencimientos (los partners se marcan en Adjudicatarios).
 $('vencimientos-partners').addEventListener('change', () => cargarVencimientos());
+$('vencimientos-orden').addEventListener('change', () => {
+  try {
+    localStorage.setItem(ORDEN_VENCIMIENTOS, $('vencimientos-orden').value);
+  } catch { /* sin almacén, volverá al de fábrica al recargar */ }
+  cargarVencimientos();
+});
 $('adjudicatarios-ambito').addEventListener('change', () => {
   ambitoAdjudicatarios = $('adjudicatarios-ambito').value;
   cargarAdjudicatarios();
@@ -237,10 +243,15 @@ try {
   }
 } catch { /* sin almacén se abre con el de fábrica, que es lo correcto */ }
 
+try {
+  if (localStorage.getItem(ORDEN_VENCIMIENTOS) === 'fecha') $('vencimientos-orden').value = 'fecha';
+} catch { /* sin almacén, por encaje */ }
+
 // Dentro de la app de macOS la barra de título va integrada: la clase deja libre la franja
 // de arriba, que es la que la ventana usa para arrastrarse (ver `html.nativa` en styles.css).
 if (ventanaNativa()) document.documentElement.classList.add('nativa');
-pintarCabecera('bandeja');
+pintarCabecera('hoy');
+$('filtros').hidden = true;
 // La versión, al pie de la barra lateral. No sale a internet: es la que ejecuta el servidor.
 pedirJSON('/api/actualizacion/estado')
   .then((e) => { if (e && e.version) $('version-app').textContent = `Versión ${e.version}`; })
@@ -249,6 +260,7 @@ pedirJSON('/api/actualizacion/estado')
 // La bandeja se pinta por detrás de la pantalla de arranque, con lo que ya haya en la
 // base, para que al destaparla no haya que esperar a nada más.
 cargarResumen();
+cargarHoy();
 cargarLista();
 cargarTemas();
 // Y `arrancar()` decide qué pasa delante: instalar la versión nueva si la hay, y

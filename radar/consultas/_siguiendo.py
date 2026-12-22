@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from .. import enlaces
 from ._comun import _marca_visita, _preferencia, ESTADOS_PROTEGIDOS
 from ._bandeja import bandeja, contar
 from ._vencimientos import _expedientes_prospeccion, _marcar_renovaciones
@@ -106,6 +107,11 @@ def siguiendo(con) -> dict:
         ganador = _adjudicacion(con, it)
         if ganador:
             it.update(ganador)
+    # De una consulta o un anuncio previo lo que se espera es su pliego, no una adjudicación
+    # propia: si ya ha salido, la tarjeta dice qué ha sido de él.
+    for it in (*en_plazo, *vencidas):
+        if it.get("licitada") in enlaces.NIVELES_FIRMES:
+            it["pliego"] = enlaces.pliego_de(con, it["id"])
     return {"en_plazo": en_plazo, "vencidas": vencidas, "vencimientos": contratos,
             "total": len(en_plazo) + len(vencidas) + len(contratos)}
 
