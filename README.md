@@ -10,6 +10,14 @@ which contracts are about to expire and who is winning the work. It runs locally
 with only the Python standard library, drawing on PLACSP (Spain's public procurement
 platform), the EU's TED journal and Catalonia's own platform.
 
+![The Analítica (Analytics) view: median contract size, median discount, share of tenders with a single bidder, publishing pace through the year and upcoming expiries](docs/capturas/analitica.png)
+
+| Bandeja (Inbox): what matches your search terms | Vencimientos (Expiries): who to call before the new tender comes out |
+| --- | --- |
+| ![The inbox, with its counters, filters and list of tenders](docs/capturas/bandeja.png) | ![Calendar of contracts about to expire and the list below it](docs/capturas/vencimientos.png) |
+
+<sub>Real published tenders. The partners and the marks on each tender are examples, and contact details are blurred.</sub>
+
 > **About the language.** The interface, the search profiles and everything you read on
 > screen are in Spanish, as are the code and its comments. This README quotes on-screen
 > labels in Spanish, with an English gloss on first use, so they can be matched to the
