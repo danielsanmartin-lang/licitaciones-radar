@@ -270,6 +270,21 @@ def nombre_de_empresa(variantes) -> str:
     return max(variantes, key=lambda v: (not _es_ute(v), len(v)))
 
 
+def nombre_para_marcar(veces: dict[str, int]) -> str:
+    """El nombre con el que se guarda una empresa al marcarla: el que más se publica, y no
+    el de `nombre_de_empresa`. `veces`: cuántos anuncios trae cada razón social.
+
+    El más largo depende del ámbito y a veces es una rareza de cuatro anuncios: guardada
+    como «INETUM ESPAÑA, S.A. (IECISA-…-EMPRESA EXTINGUIDA)», no se la reconocía en los
+    cientos que la llaman «INETUM ESPAÑA, S.A.»."""
+    return max(veces, key=lambda v: (not _es_ute(v), veces[v], len(v), v))
+
+
+# Un NIF de verdad tiene nueve caracteres. Los hay de relleno («0», «-»), que juntarían a
+# quienes no tienen nada que ver.
+LARGO_NIF = 9
+
+
 # --- Partners ---------------------------------------------------------------------
 #
 # Se reconocen por la razón social normalizada, como los favoritos, y también dentro de

@@ -10,6 +10,8 @@ Lo que se protege:
   (su botón la desmarca) de la UTE que la lleva dentro (solo la etiqueta).
 - Que la empresa se enseñe con su razón social y no con la de una UTE que comparte su NIF:
   al marcarla como partner se guardaba la UTE.
+- Que la empresa se reconozca en todos los ámbitos, aunque en cada uno se titule con otra
+  de sus razones sociales, y que desde cualquiera se pueda desmarcar.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
@@ -238,7 +241,86 @@ class TestPorHttp(Base):
         codigo, d = self.pedir("/api/vencimientos?meses=6&partners=1")
         self.assertEqual((codigo, len(d["items"])), (200, 2))
 
+    # La misma empresa en dos ámbitos: en «p» solo sale con su nombre de siempre; en «q»,
+    # además, con uno más largo que comparte su NIF y que se queda con el título. En «r»
+    # solo sale el largo.
+    CORTO, LARGO, NIF = "ACME, S.A.", "ACME, S.A. (Otra Sau-Empresa Extinguida)", "A12345678"
+
+    def acme_en_varios_ambitos(self):
+        for ide, nombre, perfiles in (("c1", self.CORTO, "pq"), ("c2", self.CORTO, "pq"),
+                                      ("l1", self.LARGO, "qr")):
+            db.guardar(self.con, Licitacion(
+                fuente="prueba", id_externo=ide, objeto=f"Objeto {ide}", organo="Órgano",
+                estado="adjudicada", fecha_publicacion=dia(-200) + "T10:00:00",
+                fecha_adjudicacion=dia(-150), clave_grupo=f"g-{ide}", adjudicatario=nombre,
+                nif_adjudicatario=self.NIF, importe_adjudicacion=10_000.0))
+            for perfil in perfiles:
+                self.con.execute(
+                    "INSERT INTO matches (licitacion_id, perfil, puntuacion, motivo, creado_en)"
+                    " SELECT id, ?, 3.0, 'm', ? FROM licitaciones WHERE id_externo = ?",
+                    (perfil, db.ahora(), ide))
+        for sql in db.INDICES_DIFERIDOS:
+            self.con.execute(sql)
+        self.con.commit()
+
+    def ficha(self, nombre, perfil):
+        codigo, d = self.pedir("/api/competidor?" + urllib.parse.urlencode(
+            {"empresa": nombre, "perfil": perfil}))
+        self.assertEqual(codigo, 200)
+        return d
+
+    def fila(self, perfil):
+        return next(e for e in self.pedir(f"/api/adjudicatarios?perfil={perfil}")[1]["items"]
+                    if e["empresa"].startswith("ACME"))
+
+    # (ruta, el campo que dice si está marcada, el cuerpo sin él, cómo se listan)
+    MARCAS = (("/api/partners", "partner", {}, "items"),
+              ("/api/favoritos", "favorito", {"tipo": "empresa"}, "empresa"))
+
+    def test_se_reconoce_en_todos_los_ambitos_aunque_cambie_el_titulo(self):
+        self.acme_en_varios_ambitos()
+        self.assertEqual([self.ficha(self.CORTO, "p")["empresa"],
+                          self.ficha(self.CORTO, "q")["empresa"]], [self.CORTO, self.LARGO])
+        for ruta, campo, cuerpo, lista in self.MARCAS:
+            # Marcada con cualquiera de los dos nombres: con el largo hay bases ya guardadas.
+            for guardado in (self.CORTO, self.LARGO):
+                with self.subTest(campo, guardado=guardado):
+                    self.pedir(ruta, {**cuerpo, "nombre": guardado, campo: True})
+                    for nombre, perfil in ((self.CORTO, "p"), (self.CORTO, "q"),
+                                           (self.LARGO, "q"), (self.LARGO, "r")):
+                        self.assertTrue(self.ficha(nombre, perfil)[campo], (nombre, perfil))
+                    for perfil in "pqr":
+                        self.assertTrue(self.fila(perfil)[campo], perfil)
+                    # Y se quita desde el ámbito donde se titula de la otra forma.
+                    d = self.ficha(guardado, "q" if guardado == self.CORTO else "r")
+                    r = self.pedir(ruta, {**cuerpo, "nombre": d["nombre_marca"], campo: False,
+                                          "claves": d[f"{campo}_claves"]})[1]
+                    self.assertEqual(r[lista], [])
+                    self.assertFalse(self.ficha(self.CORTO, "q")[campo])
+
+    def test_marcada_desde_cualquier_ambito_se_guarda_con_su_nombre_de_siempre(self):
+        """Con el largo, las tarjetas de casi todos sus contratos se quedaban sin etiqueta y
+        su ficha no existía fuera del ámbito donde se marcó."""
+        self.acme_en_varios_ambitos()
+        self.assertEqual(self.ficha(self.LARGO, "q")["nombre_marca"], self.CORTO)
+        self.assertEqual(self.fila("q")["nombre_marca"], self.CORTO)
+
+    def test_la_ute_publicada_con_el_nif_de_una_socia_no_es_la_socia(self):
+        self.acme_en_varios_ambitos()
+        lic = self.alta("ute-acme", adjudicatario="UTE ACME - GRUPALIA", fin=10)
+        self.con.execute("UPDATE licitaciones SET nif_adjudicatario = ? WHERE id = ?",
+                         (self.NIF, lic))
+        self.con.execute("UPDATE matches SET perfil = 's' WHERE licitacion_id = ?", (lic,))
+        self.con.commit()
+        self.pedir("/api/partners", {"nombre": self.CORTO, "partner": True})
+        self.assertFalse(self.ficha("UTE ACME - GRUPALIA", "s")["partner"])
+
     def test_el_endpoint_valida(self):
+        for claves in ("acme", [1]):
+            self.assertEqual(self.pedir("/api/partners", {
+                "nombre": TRC, "partner": False, "claves": claves})[0], 400)
+            self.assertEqual(self.pedir("/api/favoritos", {
+                "tipo": "empresa", "nombre": TRC, "favorito": False, "claves": claves})[0], 400)
         self.assertEqual(self.pedir("/api/partners", {"nombre": TRC, "partner": "sí"})[0], 400)
         self.assertEqual(self.pedir("/api/partners", {"nombre": " ", "partner": True})[0], 400)
 

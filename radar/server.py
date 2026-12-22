@@ -126,6 +126,14 @@ def _filtros_bandeja(params: dict) -> dict:
     )
 
 
+def _claves_del_cuerpo(cuerpo: dict) -> list[str]:
+    """Las `claves` con las que está marcada una empresa, al quitarle la marca."""
+    claves = cuerpo.get("claves") or []
+    if not isinstance(claves, list) or not all(isinstance(c, str) for c in claves):
+        raise ValueError("claves debe ser una lista de textos")
+    return claves
+
+
 def _construir_lotes_detalle(raw: dict, lotes_encajan: list[dict]) -> list[dict]:
     """Combina los lotes de PLACSP (`raw['lotes']`), sus adjudicaciones por lote
     (`raw['adjudicaciones']`) y cuáles encajan con los perfiles (`lotes_encajan`)."""
@@ -243,6 +251,21 @@ class Manejador(BaseHTTPRequestHandler):
 
     def _error(self, mensaje: str, codigo: int = 400) -> None:
         self._json({"error": mensaje}, codigo)
+
+    def _marcas_de_empresa(self):
+        """La función que dice si una empresa —una fila del ranking o su ficha— es partner o
+        favorita, y con qué claves está guardada, que son las que hay que quitar."""
+        guardadas = {t: consultas.marcas_guardadas(self.con, t) for t in ("partner", "favorito")}
+
+        def marcas(empresa: dict) -> dict:
+            salida: dict = {}
+            for tipo, lista in guardadas.items():
+                claves = consultas.marcas_de(lista, empresa["variantes"], empresa["nifs"])
+                salida[tipo] = bool(claves)
+                salida[f"{tipo}_claves"] = claves
+            return salida
+
+        return marcas
 
     def _descarga(self, cuerpo: bytes, tipo: str, nombre: str) -> None:
         """Una descarga. Con `attachment`, que es lo que hace que la ventana de macOS la
@@ -459,17 +482,14 @@ class Manejador(BaseHTTPRequestHandler):
                 return self._error(str(exc))
             datos = consultas.adjudicatarios(self.con, ambito=ambito, limite=limite,
                                              q=params.get("q") or None)
-            favoritas = consultas.claves_favoritas(self.con, "empresa")
             partners = consultas.claves_partner(self.con)
-
-            claves_partner = {c for c, _ in partners}
+            marcas = self._marcas_de_empresa()
 
             # `partner`: es ella, y el botón de la fila la desmarca. `con_partner`: el partner
             # que lleva dentro, aunque sea una UTE, que es lo que dice la etiqueta.
             def marcar(items):
-                return [{**it,
-                         "favorito": consultas.normalizar_empresa(it["empresa"]) in favoritas,
-                         "partner": consultas.normalizar_empresa(it["empresa"]) in claves_partner,
+                return [{**{k: v for k, v in it.items() if k != "variantes"},
+                         **marcas(it),
                          "con_partner": consultas.partner_de(it["empresa"], partners)}
                         for it in items]
 
@@ -522,19 +542,18 @@ class Manejador(BaseHTTPRequestHandler):
                 return self._error(f"No hay expedientes de {quien} en «{ambito.etiqueta}».", 404)
             # Aparte de la ficha, que va en caché: marcar o desmarcar no la invalida.
             tipo = "organismo" if partes.path == "/api/organismo" else "empresa"
-            nombre = ficha.get("organo") if tipo == "organismo" else ficha.get("empresa")
-            extra = {"favorito": consultas.clave_favorito(tipo, nombre)
-                     in consultas.claves_favoritas(self.con, tipo)}
             if tipo == "organismo":
+                nombre = ficha.get("organo")
+                extra = {"favorito": consultas.clave_favorito(tipo, nombre)
+                         in consultas.claves_favoritas(self.con, tipo)}
                 # Los partners que ya trabajan con él, con sus contratos: de toda la base,
                 # sea cual sea el ámbito que se mire.
                 extra["partners_organo"] = consultas.partners_del_organo(
                     self.con, nombre, ficha.get("nifs"))
-            if tipo == "empresa":
-                # Exacta, y no «hay un partner dentro»: el botón de la ficha marca o desmarca
+            else:
+                # Ella, y no «hay un partner dentro»: el botón de la ficha marca o desmarca
                 # esta empresa, y la ficha de una UTE con un partner no es la del partner.
-                extra["partner"] = consultas.normalizar_empresa(nombre) in {
-                    c for c, _ in consultas.claves_partner(self.con)}
+                extra = self._marcas_de_empresa()(ficha)
             self._json({**ficha, **extra})
 
         elif partes.path == "/api/motivos-descarte":
@@ -1135,7 +1154,7 @@ class Manejador(BaseHTTPRequestHandler):
             try:
                 self._json(consultas.fijar_favorito(
                     self.con, str(cuerpo.get("tipo") or ""), str(cuerpo.get("nombre") or ""),
-                    cuerpo["favorito"]))
+                    cuerpo["favorito"], _claves_del_cuerpo(cuerpo)))
             except ValueError as exc:
                 self._error(str(exc))
 
@@ -1144,7 +1163,8 @@ class Manejador(BaseHTTPRequestHandler):
                 return self._error("partner debe ser true o false")
             try:
                 self._json({"items": consultas.fijar_partner(
-                    self.con, str(cuerpo.get("nombre") or ""), cuerpo["partner"])})
+                    self.con, str(cuerpo.get("nombre") or ""), cuerpo["partner"],
+                    _claves_del_cuerpo(cuerpo))})
             except ValueError as exc:
                 self._error(str(exc))
 

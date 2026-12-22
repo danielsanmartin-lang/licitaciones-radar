@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections import Counter
 from datetime import date
 
 from .. import db
 from ._comun import (_a_fecha, _anuncios_del_ambito, _GRUPO, _importe, _mediana_redondeada,
                      _memo_fichas, _nombre_procedimiento, _normalizar_busqueda,
                      _por_expediente, _es_ute, Ambito, empresas_en, nombre_de_empresa,
-                     normalizar_empresa)
+                     nombre_para_marcar, normalizar_empresa)
 from ._bandeja import _tarjetas
 from ._empresas import _emparejar_nifs, _enlazar_por_nif, _ranking_empresas
 from ._vencimientos import _clave_mejor_fin
@@ -310,8 +311,9 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
         # Las razones sociales de ESTA empresa, no el campo `adjudicatario` entero: en un
         # expediente por lotes trae a todas las ganadoras unidas con « · » o «||», y como
         # título se coge la variante más larga, la ficha se titulaba con la lista entera.
-        variantes = sorted({n for f in anuncios for n in empresas_en(f["adjudicatario"])
-                            if es_suya(n)}) or [empresa]
+        veces = Counter(n for f in anuncios for n in empresas_en(f["adjudicatario"])
+                        if es_suya(n)) or Counter([empresa])
+        variantes = sorted(veces)
 
         # Lo que le toca de cada expediente. Si lo ganó junto a otras, el anuncio no dice
         # cuánto se llevó cada una y se reparte a partes iguales, como el ranking de
@@ -360,6 +362,7 @@ def ficha_competidor(con: sqlite3.Connection, empresa: str, *,
 
         datos = {
             "empresa": nombre_de_empresa(variantes),
+            "nombre_marca": nombre_para_marcar(veces),
             "variantes": variantes,
             "nifs": nifs_emp,
             "ambito": ambito.etiqueta,
