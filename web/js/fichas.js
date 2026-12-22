@@ -1288,6 +1288,9 @@ function pintarFichaOrganismo(cont, d, ambito) {
   nota(metodo(gana), 'El órgano es el que firma, tal como lo publica la fuente: una misma agencia ' +
     'puede tener varias fichas, una por firmante.');
 
+  const partners = bloquePartnersOrgano(d);
+  if (partners) cont.appendChild(partners);
+
   // En mosaico, como el detalle de la Analítica: dos columnas sin los huecos de las filas.
   cont.appendChild(mosaico([
     meses, bloqueProximo(d),

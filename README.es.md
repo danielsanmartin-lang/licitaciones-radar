@@ -277,10 +277,11 @@ python3 radar.py ingest --primera-carga --etapas 2 3 4
 
 ## Cómo se usa
 
-Las vistas están en la **barra lateral**, como en Zepo Desk: Bandeja, Resumen y Otras
-licitaciones arriba; Siguiendo, Vencimientos, Adjudicatarios, Organismos y Analítica en
+Las vistas están en la **barra lateral**, como en Zepo Desk: Hoy, la que se abre primero;
+Bandeja, Resumen, Otras licitaciones y Sistemas dinámicos en «Licitaciones»; Siguiendo, Vencimientos, Adjudicatarios, Organismos y Analítica en
 «Mercado»; y Términos de búsqueda, Qué cubre y qué no e Historial de versiones al pie,
-junto al estado del radar (la última búsqueda, cómo van las fuentes y la versión). **⌘1…⌘9** cambian de vista en ese mismo orden.
+junto al estado del radar (la última búsqueda, cómo van las fuentes y la versión). **⌘1…⌘9** abren las nueve
+primeras en ese mismo orden.
 
 **«‹» vuelve a la pantalla anterior**, como el «atrás» de un navegador: está a la izquierda
 del título de cada vista, y también con **⌘[** (menú Ver → Atrás) o el botón «atrás» del
@@ -334,7 +335,9 @@ que se quita con **OK** (pulsar un aviso hace lo mismo y abre su ficha):
 - **Relicitaciones que se acercan**: contratos de Vencimientos cuya relicitación esperada,
   con confianza alta o media, empieza en menos de dos meses (ver
   [Vencimientos](#vencimientos)). Una vez por ventana: si la estimación cambia, vuelve a
-  avisar.
+  avisar. Los de encaje dudoso no avisan.
+- **Llamadas para hoy**: los contratos de Vencimientos a los que pusiste un día en «Volver a
+  llamar» y ya ha llegado, con el teléfono, el correo y tu nota. Una vez por fecha.
 
 **Si la búsqueda tarda.** A veces la Plataforma de Contratación del Estado responde muy
 despacio —se han visto 0,05 MB/s, con páginas de unos 13 MB—, y entonces una búsqueda
@@ -465,7 +468,7 @@ vencido.
 
 ### Consultas previas y su pliego
 
-Una consulta preliminar de mercado es el órgano preguntando antes de escribir el pliego,
+Vale también para los **anuncios previos**, con lo que se dice al final. Una consulta preliminar de mercado es el órgano preguntando antes de escribir el pliego,
 y lo que interesa después es **cuándo sale ese pliego**. PLACSP no lo dice —el anuncio de
 licitación no lleva ninguna referencia a la consulta—, así que el radar lo deduce en cada
 búsqueda, entre lo que el mismo órgano publica en los dos años siguientes:
@@ -485,10 +488,20 @@ licitación») y el pliego, **«Hubo consulta previa»**: el órgano habló con 
 antes, y alguien pudo influir en lo que pide.
 
 Si **sigues** una consulta, el número del icono de la aplicación sube cuando sale su
-pliego (segura, probable o confirmada por ti).
+pliego (segura, probable o confirmada por ti). Y en Siguiendo, su tarjeta dice qué ha sido
+de él: hasta cuándo está abierto, o quién lo ganó y por cuánto.
 
-La primera búsqueda después de actualizar recorre todas las consultas, unos veinte
-segundos; las siguientes, solo los órganos que han publicado algo nuevo.
+Un **anuncio previo** de PLACSP —el órgano avisando de lo que piensa sacar— tiene el mismo
+problema: casi nunca lleva el número de expediente del pliego. El del antispam de MAZ es
+«PDC 2025 - 55» y su pliego, «2025/A/SUM/0178»; quien seguía el previo lo veía como
+«adjudicación pendiente» dos años después de adjudicarse. Se enlaza igual que una
+consulta, pero solo si es segura o probable: por debajo acierta la mitad, porque muchos
+órganos redactan todos sus previos con la misma fórmula. De 2.601 previos reales sin
+pliego en su expediente, 685 lo encuentran. Los de TED no entran, porque no traen el NIF
+del órgano.
+
+La primera búsqueda después de actualizar recorre todas las consultas y anuncios previos,
+menos de un minuto; las siguientes, solo los órganos que han publicado algo nuevo.
 
 ### Bandeja
 
@@ -547,6 +560,19 @@ no, por el título, que tiene que *presentarse* como SDA —los contratos basado
 también lo citan, y esos sí son licitaciones normales— y dar al menos 90 días para
 presentarse. El filtro está en «Más filtros».
 
+Los de ciberseguridad tienen su propia vista, casen o no con tus perfiles (ver [Sistemas
+dinámicos](#sistemas-dinámicos)).
+
+**Con qué partner ir.** Si has marcado partners (con «Marcar como partner» en su ficha),
+cada licitación abierta dice cuáles **ya trabajan con ese organismo** —«Telefónica
+Soluciones ya trabaja aquí», «2 partners ya trabajan aquí»—. Al abrirla, «Partners que ya
+trabajan aquí» los enseña a todos con sus contratos: cuántos, cuántos siguen en vigor,
+hasta cuándo y por cuánto; pulsar uno abre su ficha. Se cuentan los contratos que han
+ganado solos o en UTE, sean o no de tu temática, con ese mismo órgano o con otro de la
+misma entidad (el mismo NIF), y la lista dice cuántos son de cada cosa. También sale en
+los pliegos de «Hoy», en Siguiendo y en la ficha del organismo. La primera vez
+hace falta que termine una búsqueda, que es cuando se crea el índice que lo hace rápido.
+
 **Lotes que encajan.** En una licitación de muchos lotes en la que solo uno o dos son lo
 tuyo, la tarjeta sigue siendo la licitación entera, pero lleva una línea destacada:
 **«Encaja el lote 3 · Concienciación… · 85.000 € (de 2,1 M€ en total)»**. El orden por
@@ -589,8 +615,53 @@ distintas con el mismo importe redondo y el mismo cierre, que se midieron 10 cas
 sobre 629) **no se fusiona nada**: mejor dos filas separadas que mezclar el triaje de
 dos expedientes.
 
+El anuncio de **adjudicación** de TED no lleva fecha de cierre, así que se busca por el
+resultado: la misma empresa ganadora y el mismo importe de adjudicación al céntimo, con el
+órgano o el título a favor y las fechas cerca. De 1.825 sueltos en una base real se unen
+736, y 32 se quedan como están porque encajan con más de un expediente. Si al unir dos
+fichas una estaba decidida y la otra solo «vista», manda la decisión.
+
 Cuando entran licitaciones nuevas desde tu última visita aparece una pestaña verde
 **«N nuevas»** para ver solo esas.
+
+### Hoy
+
+La pantalla con la que se abre: lo que hay que hacer, sacado de las demás vistas. Arriba,
+las cifras, que llevan a su apartado; debajo:
+
+- **Llamadas apuntadas**: las atrasadas, las de hoy y las de los próximos siete días, con
+  el teléfono, el correo y tu nota. «Ya he llamado» quita la fecha; cambiarla la aplaza.
+- **Qué ha cambiado en lo que sigues**: lo que aún no has confirmado y lo de los últimos 14
+  días, aunque ya hubieras dado «OK» en el aviso.
+- **Cierran pronto**: lo que sigues o vas a presentar y cierra en 14 días.
+- **Pliegos al caer**: contratos que se repiten y cuya relicitación se espera ya o en dos
+  meses, con confianza alta o media.
+- **Pliegos con retraso**: ya tenían que haber salido. De los de confianza baja, solo los
+  de un contrato todavía en vigor; con todos, sobre la base real, serían 70 en vez de 18.
+
+Lo que tiene día para volver a llamar pasa a las llamadas y no sale dos veces, y
+«Descartar» es el mismo de Vencimientos. La cifra de la barra lateral son las llamadas que
+tocan ya.
+
+### Sistemas dinámicos
+
+Los **SDA de ciberseguridad que siguen admitiendo empresas** (qué es un SDA, en
+[Bandeja](#bandeja)). Los contratos que salen de un SDA solo los ven las empresas que ya
+están dentro, así que interesa entrar aunque hoy no haya nada tuyo. Y en la Bandeja no se
+veían: «Suministros y soluciones de ciberseguridad» de Aena, abierto hasta 2028, no nombra
+ni la concienciación ni el correo.
+
+No es una lista escrita a mano: es una regla sobre la base de cada uno, así que la tiene
+cualquiera que instale la app y los nuevos aparecen solos. Entran los vigentes que son de
+la temática «Ciberseguridad» —por el título, por algún lote o por el CPV— y los que casan
+con tus perfiles; cada tarjeta dice por cuál de esas cosas está y en qué lote. Sobre la
+base real son 10 de unos 700 SDA vigentes, entre ellos los de Aena, el Consorci de Serveis
+Universitaris de Catalunya (dos), Navantia, Correos y el de software de la Administración
+del Estado.
+
+En cada uno se decide: **Pedir entrar** (lo lleva a Siguiendo, con sus avisos de cambios),
+**Ya estamos dentro** o **No interesa**. Es el mismo triaje de la Bandeja. La cifra de la
+barra lateral son los que quedan sin decidir.
 
 ### Otras licitaciones
 
@@ -649,13 +720,25 @@ cada uno de los doce meses que vienen, con sus incumbentes al pasar el ratón. *
 mes abre esos contratos**, con la misma tarjeta de aquí abajo y su «Seguir». Arriba se
 elige **el perfil** —todos, o solo concienciación, o solo correo—.
 
-Debajo de la ventana, dos apartados más:
+**El encaje.** De los 102 contratos de la pantalla, 20 habían entrado solo por palabras que valen para
+muchas cosas: agroturismo, cuñas de radio, videoasistencia. La lista se ordena por
+**mejor encaje**, y dentro de eso por fecha («Ordenar: vencen antes» deja solo la fecha):
+
+- **claro**: el título nombra uno de tus términos fuertes, o uno ambiguo con su contexto.
+- **posible** (lleva etiqueta): el término está en la descripción o en un lote, o el título
+  habla de seguridad pero no de lo tuyo.
+- **dudoso**: solo términos ambiguos y un título que no habla de seguridad, o una compra de
+  espacio publicitario. Van **aparte**, en un apartado plegado al final, y no cuentan en
+  los totales. Si sigues uno, le pones una nota o un día para llamar, vuelve a la lista.
+
+Debajo de la ventana, tres apartados más:
 
 - **Vencidos en los últimos seis meses.** Ya han acabado; si la renovación no ha salido,
   el órgano la está preparando o ha prorrogado, y es el momento de llamar.
 - **Sin fecha de fin.** Adjudicados en los últimos cuatro años de los que no se puede ni
   estimar cuándo acaban, porque la fuente no publica la duración. No se inventa una
   fecha: van de la adjudicación más antigua a la más reciente.
+- **Encaje dudoso**, plegado.
 
 **Fechas estimadas.** Cuando la fuente no publica la fecha de fin, se calcula con la
 duración del contrato a partir de la adjudicación o del inicio de ejecución. Si tampoco
@@ -677,6 +760,11 @@ ZIP anuales de plataformas autonómicas (unos tres minutos con la caché descarg
 ```bash
 python3 radar.py vencimientos --estimar 2024,2025,2026
 ```
+
+Cada tarjeta lleva el **teléfono y el correo del órgano**, si la fuente los publica (más o
+menos la mitad; Cataluña no los da), para llamar o escribir sin abrir la ficha. Y **Volver
+a llamar**: pon un día y, cuando llegue, la app te avisa al abrirse y lo deja en
+[Hoy](#hoy) hasta que pulses «Ya he llamado» o cambies la fecha.
 
 En cada tarjeta, **Seguir** la lleva a Siguiendo, a su grupo «Vencimientos que sigues»,
 y **Descartar** la quita de la lista; cada una lleva además una nota de una línea («hablé
@@ -704,12 +792,13 @@ aviso al abrir cuando falta poco. Sobre la base real salen 3 de confianza alta, 
 media y 153 de baja.
 
 **Exportar Excel** pregunta dónde guardarlo (la próxima vez propone la misma carpeta) y
-baja un `.xlsx` con tres hojas: los que vencen en la ventana elegida
-(con 3 meses, menos filas que con 6), los vencidos hace poco y los que no tienen fecha.
+baja un `.xlsx` con cuatro hojas: los que vencen en la ventana elegida
+(con 3 meses, menos filas que con 6), los vencidos hace poco, los que no tienen fecha y los
+de encaje dudoso.
 Van enteros, sin el recorte de la pantalla, con lo necesario para entender cada contrato
 —objeto, descripción, órgano, incumbente, importe, duración, fechas, si la de fin es
 estimada y cómo, CPV, la relicitación esperada con su confianza y su porqué, el
-seguimiento, la nota y el enlace a la ficha oficial— y respetan
+seguimiento, el día para volver a llamar, el encaje, la nota y el enlace a la ficha oficial— y respetan
 el perfil y «Ver descartados». El órgano y el incumbente de cada tarjeta llevan
 a su ficha.
 
@@ -1510,7 +1599,7 @@ config/perfiles.json  tus búsquedas guardadas — esto es lo que se edita (no s
 config/perfiles.equipo.json  los términos del equipo: viajan en la app (`radar.py compartir-perfiles`)
 config/perfiles.ejemplo.json  la plantilla genérica de la que se crea el anterior
 web/                  la interfaz: index.html, styles.css y js/
-web/js/               trece scripts clásicos, sin compilar; inicio.js, el que arranca, va el último
+web/js/               catorce scripts clásicos, sin compilar; inicio.js, el que arranca, va el último
 macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas

@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import (automatica, avisos_adjudicacion, avisos_cambios, bajas, busqueda, categorias,
+from . import (automatica, avisos_adjudicacion, avisos_cambios, avisos_llamadas, bajas, busqueda, categorias,
                consultas, db, desglose, enlaces, pipeline, relicitacion, rutas)
 from .db import ESTADOS_REVISION
 from .sources.base import NUTS2_CCAA
@@ -353,11 +353,13 @@ class Manejador(BaseHTTPRequestHandler):
 
         elif partes.path == "/api/bandeja":
             try:
-                self._json(consultas.bandeja(
+                datos = consultas.bandeja(
                     self.con, **_filtros_bandeja(params),
                     limite=min(int(params.get("limite", 200)), 1000),
                     offset=int(params.get("offset", 0)),
-                ))
+                )
+                consultas.anotar_partners_organo(self.con, datos["items"])
+                self._json(datos)
             except sqlite3.OperationalError as exc:
                 if _es_bloqueo(exc):
                     raise
@@ -371,7 +373,9 @@ class Manejador(BaseHTTPRequestHandler):
             self._json(consultas.opciones_bandeja(self.con))
 
         elif partes.path == "/api/siguiendo":
-            self._json(consultas.siguiendo(self.con))
+            datos = consultas.siguiendo(self.con)
+            consultas.anotar_partners_organo(self.con, datos["en_plazo"])
+            self._json(datos)
 
         elif partes.path == "/api/avisos-al-abrir":
             # El diálogo al entrar: lo que sigues y se ha adjudicado desde el último «OK»,
@@ -381,7 +385,17 @@ class Manejador(BaseHTTPRequestHandler):
                 "relicitaciones": relicitacion.pendientes(self.con),
                 # Plazo movido, documentos nuevos, rectificación o anulación.
                 "cambios": avisos_cambios.pendientes(self.con),
+                # «Volver a llamar» de un contrato de Vencimientos, el día que toca.
+                "llamadas": avisos_llamadas.pendientes(self.con),
             })
+
+        elif partes.path == "/api/hoy":
+            self._json(consultas.hoy(self.con))
+
+        elif partes.path == "/api/sda":
+            # Los sistemas dinámicos de ciberseguridad que siguen admitiendo empresas.
+            items = consultas.anotar_partners_organo(self.con, consultas.sda_vigentes(self.con))
+            self._json({"items": items, "sin_decidir": consultas.sda_sin_decidir(items)})
 
         elif partes.path == "/api/otras":
             elegidas = [c for c in (params.get("categorias") or "").split(",") if c]
@@ -425,10 +439,14 @@ class Manejador(BaseHTTPRequestHandler):
                 meses = max(1, min(int(params.get("meses", 6)), 60))
             except ValueError:
                 return self._error("meses no válido")
-            self._json(consultas.vencimientos(
-                self.con, meses=meses, perfil=params.get("perfil") or None,
-                ver_descartados=params.get("descartados") == "1",
-                q=params.get("q") or None, solo_partners=params.get("partners") == "1"))
+            try:
+                self._json(consultas.vencimientos(
+                    self.con, meses=meses, perfil=params.get("perfil") or None,
+                    ver_descartados=params.get("descartados") == "1",
+                    q=params.get("q") or None, solo_partners=params.get("partners") == "1",
+                    orden=params.get("orden") or "fecha"))
+            except ValueError as exc:
+                self._error(str(exc))
 
         elif partes.path == "/api/adjudicatarios":
             try:
@@ -507,6 +525,11 @@ class Manejador(BaseHTTPRequestHandler):
             nombre = ficha.get("organo") if tipo == "organismo" else ficha.get("empresa")
             extra = {"favorito": consultas.clave_favorito(tipo, nombre)
                      in consultas.claves_favoritas(self.con, tipo)}
+            if tipo == "organismo":
+                # Los partners que ya trabajan con él, con sus contratos: de toda la base,
+                # sea cual sea el ámbito que se mire.
+                extra["partners_organo"] = consultas.partners_del_organo(
+                    self.con, nombre, ficha.get("nifs"))
             if tipo == "empresa":
                 # Exacta, y no «hay un partner dentro»: el botón de la ficha marca o desmarca
                 # esta empresa, y la ficha de una UTE con un partner no es la del partner.
@@ -766,9 +789,15 @@ class Manejador(BaseHTTPRequestHandler):
             consultas.anotar_llego_cerrada(self.con, [d])
             # Si la ganó un partner, la ficha y cada lote lo dicen, como la tarjeta.
             consultas.anotar_partners(self.con, [d, *d["lotes_detalle"]])
-            # De una consulta previa, qué pliego ha salido de ella; de un pliego, de qué
-            # consulta viene. Ver `enlaces.py`.
-            if d.get("fuente") == enlaces.FUENTE_CONSULTAS:
+            # Con quién ir: los partners que ya trabajan con este organismo y sus contratos.
+            # Sin contar este expediente, que si lo ganó uno ya lo dice la línea de arriba.
+            d["partners_organo"] = consultas.partners_del_organo(
+                self.con, d.get("organo"), d.get("nif_organo"),
+                excluir=d.get("clave_grupo") or str(lic_id))
+            d["hay_partners"] = bool(consultas.claves_partner(self.con))
+            # De una consulta o un anuncio previo, qué pliego ha salido; de un pliego, de
+            # cuál viene. Ver `enlaces.py`.
+            if enlaces.busca_pliego(self.con, d):
                 d["licitaciones_de_la_consulta"] = enlaces.de_consulta(self.con, lic_id)
             else:
                 d["consultas_previas"] = enlaces.de_licitacion(self.con, lic_id)
@@ -831,10 +860,14 @@ class Manejador(BaseHTTPRequestHandler):
                 meses = max(1, min(int(params.get("meses", 6)), 60))
             except ValueError:
                 return self._error("meses no válido")
-            cuerpo = consultas.prospeccion_excel(
-                self.con, meses=meses, perfil=params.get("perfil") or None,
-                ver_descartados=params.get("descartados") == "1",
-                q=params.get("q") or None, solo_partners=params.get("partners") == "1")
+            try:
+                cuerpo = consultas.prospeccion_excel(
+                    self.con, meses=meses, perfil=params.get("perfil") or None,
+                    ver_descartados=params.get("descartados") == "1",
+                    q=params.get("q") or None, solo_partners=params.get("partners") == "1",
+                    orden=params.get("orden") or "fecha")
+            except ValueError as exc:
+                return self._error(str(exc))
             self._descarga(
                 cuerpo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 f"vencimientos-{meses}-meses-{date.today().isoformat()}.xlsx")
@@ -927,7 +960,8 @@ class Manejador(BaseHTTPRequestHandler):
 
         elif partes.path == "/api/avisos-al-abrir/vistos":
             # «OK» en el diálogo: lo enseñado deja de avisarse.
-            listas = {k: cuerpo.get(k) for k in ("adjudicaciones", "relicitaciones", "cambios")}
+            listas = {k: cuerpo.get(k) for k in ("adjudicaciones", "relicitaciones", "cambios",
+                                                 "llamadas")}
             for k, v in listas.items():
                 if v is not None and not (isinstance(v, list)
                                           and all(isinstance(c, str) for c in v)):
@@ -939,6 +973,8 @@ class Manejador(BaseHTTPRequestHandler):
                 n += relicitacion.marcar_vistas(self.con, listas["relicitaciones"])
             if listas["cambios"]:
                 n += avisos_cambios.marcar_vistos(self.con, listas["cambios"])
+            if listas["llamadas"]:
+                n += avisos_llamadas.marcar_vistas(self.con, listas["llamadas"])
             self.con.commit()
             self._json({"ok": True, "vistos": n})
 
@@ -958,10 +994,14 @@ class Manejador(BaseHTTPRequestHandler):
 
         elif partes.path == "/api/prospeccion":
             # En qué punto está la prospección de un contrato que vence (Vencimientos).
+            for campo in ("nota", "llamar_el"):
+                if not isinstance(cuerpo.get(campo), (str, type(None))):
+                    return self._error(f"{campo} debe ser un texto")
             try:
                 fila = consultas.fijar_prospeccion(
                     self.con, str(cuerpo.get("clave") or ""),
-                    estado=cuerpo.get("estado"), nota=cuerpo.get("nota"))
+                    estado=cuerpo.get("estado"), nota=cuerpo.get("nota"),
+                    llamar_el=cuerpo.get("llamar_el"))
             except ValueError as exc:
                 return self._error(str(exc))
             self._json({"ok": True, **fila})

@@ -32,7 +32,7 @@ import json
 from datetime import date
 
 from . import db
-from .avisos_adjudicacion import _claves_seguidas, _donde
+from .avisos_adjudicacion import _claves_seguidas, _donde, recordar
 from .model import (
     ESTADO_ANULADA, ESTADO_EVALUACION, ESTADO_PREVIO, ESTADO_RESUELTA, ESTADOS_VIVOS,
 )
@@ -218,8 +218,11 @@ def marcar_vistos(con, claves: list[str] | None = None, hoy: date | None = None)
     """«OK»: se apunta la foto de ahora de lo enseñado. Sin claves, de todo lo pendiente."""
     hoy_d = hoy or date.today()
     elegidas = None if claves is None else set(claves)
-    fotos = [f for f in (_foto(con, c["clave"], hoy=hoy_d) for c in pendientes(con, hoy=hoy_d)
-                         if elegidas is None or c["clave"] in elegidas) if f]
+    vistos = [c for c in pendientes(con, hoy=hoy_d)
+              if elegidas is None or c["clave"] in elegidas]
+    # Antes de pisar la foto: después ya no se sabe qué había cambiado.
+    recordar(con, "cambio", vistos)
+    fotos = [f for f in (_foto(con, c["clave"], hoy=hoy_d) for c in vistos) if f]
     return _apuntar(con, fotos)
 
 

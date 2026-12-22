@@ -283,24 +283,32 @@ def claves_partner(con) -> list[tuple[str, str]]:
 
 
 _SEPARA_PALABRAS = re.compile(r"[\s-]+")
+# La coletilla de las sociedades de un solo socio, que cada anuncio pone o no: marcada como
+# partner «Telefónica Soluciones… S.A. SOCIEDAD UNIPERSONAL», no se la reconocía en los que
+# la escriben sin ella, que son casi todos (medido: 47 contratos en vez de 356). No va
+# en `_SUFIJOS` porque cambiaría la clave con la que están guardados partners y favoritos.
+_UNIPERSONAL = re.compile(r"\b(?:sociedad )?unipersonal\b")
 
 
 def _palabras_empresa(clave: str) -> str:
     # El guion de las UTE separa como un espacio; los bordes, para buscar palabras enteras.
     # Sin la expresión dentro de la f-string: con barra invertida no compila antes de 3.12.
-    palabras = _SEPARA_PALABRAS.sub(" ", clave).strip()
+    # Si solo era la coletilla, se deja: vacía casaría con todas.
+    palabras = _SEPARA_PALABRAS.sub(" ", _UNIPERSONAL.sub(" ", clave)).strip() or clave
     return f" {palabras} "
 
 
-def partner_de(adjudicatario: str | None, partners: list[tuple[str, str]],
-               _claves: dict | None = None) -> str | None:
-    """El nombre del partner que está entre las adjudicatarias, o None.
+def partners_de(adjudicatario: str | None, partners: list[tuple[str, str]],
+                _claves: dict | None = None) -> list[str]:
+    """Los nombres de los partners que están entre las adjudicatarias (en una UTE o un
+    contrato por lotes puede haber más de uno), en el orden en que salen.
 
     `_claves` guarda las normalizaciones entre llamadas: son veinte expresiones regulares
     por nombre, y Vencimientos pasa por miles.
     """
     if not adjudicatario or not partners:
-        return None
+        return []
+    salida: list[str] = []
     for nombre in empresas_en(adjudicatario):
         if _claves is not None and nombre in _claves:
             clave = _claves[nombre]
@@ -312,9 +320,15 @@ def partner_de(adjudicatario: str | None, partners: list[tuple[str, str]],
             continue
         texto = _palabras_empresa(clave)
         for clave_partner, nombre_partner in partners:
-            if _palabras_empresa(clave_partner) in texto:
-                return nombre_partner
-    return None
+            if nombre_partner not in salida and _palabras_empresa(clave_partner) in texto:
+                salida.append(nombre_partner)
+    return salida
+
+
+def partner_de(adjudicatario: str | None, partners: list[tuple[str, str]],
+               _claves: dict | None = None) -> str | None:
+    """El nombre del partner que está entre las adjudicatarias, o None."""
+    return next(iter(partners_de(adjudicatario, partners, _claves)), None)
 
 
 def anotar_partners(con, items: list[dict], campo: str = "adjudicatario") -> list[dict]:

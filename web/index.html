@@ -29,6 +29,16 @@
         <rect x="3.5" y="5.5" width="17" height="14" rx="1.8"/>
         <path d="M8 3.5v4M16 3.5v4M3.5 10.5h17"/>
       </symbol>
+      <!-- El calendario con el día marcado: «Hoy». -->
+      <symbol id="ico-hoy" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="14" rx="1.8"/>
+        <path d="M8 3.5v4M16 3.5v4M3.5 10.5h17M9 15l2.2 2.2 4-4.2"/>
+      </symbol>
+      <!-- Una puerta abierta: un sistema dinámico en el que se puede entrar. -->
+      <symbol id="ico-puerta" viewBox="0 0 24 24">
+        <path d="M3.5 20.5h17M6 20.5V5a1.2 1.2 0 0 1 1.2-1.2H13V20.5"/>
+        <path d="M13 5.8l5 1.4v13.3M10 12.2v.1"/>
+      </symbol>
       <symbol id="ico-trofeo" viewBox="0 0 24 24">
         <path d="M7.5 4h9v4.5a4.5 4.5 0 0 1-9 0z"/>
         <path d="M7.5 5.8H4.8v1a3 3 0 0 0 2.9 3M16.5 5.8h2.7v1a3 3 0 0 1-2.9 3"/>
@@ -186,7 +196,7 @@
     </div>
   </div>
 
-  <!-- Los avisos al entrar: lo que sigues y ha cambiado (plazo, documentos,
+  <!-- Los avisos al entrar: las llamadas que tocan hoy, lo que sigues y ha cambiado (plazo, documentos,
        rectificación, anulación) o se ha adjudicado, y las relicitaciones esperadas cuya
        ventana se abre. Solo se quita con «OK», que apunta lo enseñado para
        no volver a avisar. Lo rellena `avisarAdjudicaciones()`. -->
@@ -229,8 +239,11 @@
       </div>
 
       <div class="lateral-lista" role="tablist" aria-orientation="vertical">
+        <button class="tab activo" role="tab" aria-selected="true" aria-controls="vista-hoy"
+                data-vista="hoy"><span class="tab-ico tono-acento"><svg class="ico" aria-hidden="true"><use href="#ico-hoy"/></svg></span><span class="tab-txt">Hoy</span><span class="cuenta" id="cuenta-hoy" title="llamadas para hoy"></span></button>
+
         <p class="lateral-seccion">Licitaciones</p>
-        <button class="tab activo" role="tab" aria-selected="true" aria-controls="vista-bandeja"
+        <button class="tab" role="tab" aria-selected="false" aria-controls="vista-bandeja"
                 data-vista="bandeja"><span class="tab-ico tono-acento"><svg class="ico" aria-hidden="true"><use href="#ico-bandeja"/></svg></span><span class="tab-txt">Bandeja</span><span class="cuenta" id="cuenta-bandeja" title="sin revisar"></span></button>
         <!-- «N nuevas desde tu última visita», colgando de la Bandeja porque es un filtro
              de ella y no una vista aparte. Lo rellena `cargarResumen()`. -->
@@ -239,6 +252,8 @@
                 data-vista="resumen"><span class="tab-ico tono-ambar"><svg class="ico" aria-hidden="true"><use href="#ico-destello"/></svg></span><span class="tab-txt">Resumen</span></button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="vista-otras"
                 data-vista="otras"><span class="tab-ico tono-violeta"><svg class="ico" aria-hidden="true"><use href="#ico-capas"/></svg></span><span class="tab-txt">Otras licitaciones</span></button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="vista-sda"
+                data-vista="sda"><span class="tab-ico tono-turquesa"><svg class="ico" aria-hidden="true"><use href="#ico-puerta"/></svg></span><span class="tab-txt">Sistemas dinámicos</span><span class="cuenta" id="cuenta-sda" title="sin decidir"></span></button>
 
         <p class="lateral-seccion">Mercado</p>
         <button class="tab" role="tab" aria-selected="false" aria-controls="vista-siguiendo"
@@ -283,9 +298,9 @@
            así el texto de cada vista vive al lado de su marcado y no en el JavaScript. -->
       <header class="vista-cabecera">
         <button id="atras" class="atras" type="button" disabled title="No hay pantalla anterior" aria-label="No hay pantalla anterior"><svg class="ico" aria-hidden="true"><use href="#ico-atras"/></svg></button>
-        <span class="vista-icono tono-acento" id="vista-icono"><svg class="ico" aria-hidden="true"><use id="vista-icono-uso" href="#ico-bandeja"/></svg></span>
+        <span class="vista-icono tono-acento" id="vista-icono"><svg class="ico" aria-hidden="true"><use id="vista-icono-uso" href="#ico-hoy"/></svg></span>
         <div class="vista-titulos">
-          <h1 id="vista-titulo">Bandeja</h1>
+          <h1 id="vista-titulo">Hoy</h1>
           <p id="vista-sub" class="vista-sub"></p>
         </div>
         <div class="vista-acciones" id="vista-acciones">
@@ -349,7 +364,16 @@
           <div id="aviso-version" class="avisos" hidden></div>
 
           <main>
-            <section id="vista-bandeja" role="tabpanel" data-titulo="Bandeja" data-icono="ico-bandeja"
+            <!-- Lo que hay que hacer hoy. Es la vista con la que se abre: la rellena
+                 `cargarHoy()`. -->
+            <section id="vista-hoy" role="tabpanel" data-titulo="Hoy" data-icono="ico-hoy"
+                     data-tono="acento">
+              <p class="intro">A quién llamar, qué ha cambiado en lo que sigues y qué pliegos
+                están al caer.</p>
+              <div id="hoy" class="analitica"></div>
+            </section>
+
+            <section id="vista-bandeja" role="tabpanel" hidden data-titulo="Bandeja" data-icono="ico-bandeja"
                      data-tono="acento">
               <p class="intro">Lo que encaja con tus perfiles. Cada cifra es un filtro: púlsala y la
                 lista enseña exactamente esas licitaciones.</p>
@@ -501,6 +525,20 @@
               <button id="otras-mas" class="boton-sec mas" hidden>Cargar más</button>
             </section>
 
+            <!-- Los sistemas dinámicos de ciberseguridad abiertos. No es una lista escrita a
+                 mano: sale de la base con la misma regla para todos. La rellena
+                 `cargarSda()`. -->
+            <section id="vista-sda" role="tabpanel" hidden data-titulo="Sistemas dinámicos"
+                     data-icono="ico-puerta" data-tono="turquesa">
+              <p class="intro">
+                Listas de proveedores de ciberseguridad en las que se puede pedir entrar ahora.
+                Los contratos que salen de ellas solo los ven las empresas que
+                <strong>ya están dentro</strong>. «Pedir entrar» la lleva a Siguiendo, con sus
+                avisos; las nuevas aparecen solas.
+              </p>
+              <div id="sda-lista"></div>
+            </section>
+
             <!-- Lo que sigues y lo presentado, aunque ya no case con ningún perfil, en tres
                  grupos. De lo que ya no está en plazo interesa quién se lo llevó. El tercero
                  son los contratos que sigues desde Vencimientos: no son pliegos con plazo,
@@ -525,7 +563,8 @@
               <p class="intro">
                 Tu lista de prospección: contratos ya adjudicados que vencen pronto, para
                 llamar <strong>antes</strong> de que salga el pliego. Pulsa «Seguir» en los
-                que te interesen y pasarán a Siguiendo. Cuando la fuente no publica la fecha
+                que te interesen y pasarán a Siguiendo, y pon un día en «Volver a llamar» para
+                que te avise. Cuando la fuente no publica la fecha
                 de fin, se estima con la duración y lo dice la etiqueta
                 <span class="pill fin-estimado"><span>estimada</span></span>
                 o <span class="pill fin-estimado fin-aproximado"><span>aproximada</span></span>;
@@ -534,6 +573,10 @@
               <div class="filtros">
                 <input type="search" id="vencimientos-q" placeholder="Buscar en objeto, órgano, incumbente, expediente…" autocomplete="off">
                 <select id="vencimientos-perfil" class="selector-ambito" aria-label="Perfil"></select>
+                <select id="vencimientos-orden" class="selector-ambito" aria-label="Orden">
+                  <option value="encaje">Ordenar: mejor encaje</option>
+                  <option value="fecha">Ordenar: vencen antes</option>
+                </select>
                 <label class="check"><input type="checkbox" id="vencimientos-descartados"> Ver descartados</label>
                 <label class="check" title="Los contratos que tiene adjudicados un partner, solo o en UTE: la renovación se prepara con él"><input type="checkbox" id="vencimientos-partners"> Solo de partners</label>
               </div>
@@ -541,7 +584,7 @@
               <div class="ventanas" id="ventanas"></div>
               <p class="total-ventana" id="total-ventana"></p>
               <div id="lista-vencimientos" class="lista"></div>
-              <!-- Los otros dos apartados de la prospección. Los rellena
+              <!-- Los otros apartados de la prospección. Los rellena
                    `cargarVencimientos()`; sin nada que enseñar se quedan ocultos. -->
               <div id="prospeccion-vencidos" class="prospeccion-apartado" hidden>
                 <h3 class="apartado-titulo"></h3>
@@ -553,6 +596,12 @@
                 <p class="apartado-pista"></p>
                 <div class="lista"></div>
               </div>
+              <!-- Lo que entró solo por términos ambiguos, plegado. -->
+              <details id="prospeccion-dudosos" class="prospeccion-apartado" hidden>
+                <summary class="apartado-titulo"></summary>
+                <p class="apartado-pista"></p>
+                <div class="lista"></div>
+              </details>
             </section>
 
             <section id="vista-adjudicatarios" role="tabpanel" hidden data-titulo="Adjudicatarios"
@@ -799,6 +848,7 @@
   <script src="/js/resumen.js"></script>
   <script src="/js/vencimientos.js"></script>
   <script src="/js/fichas.js"></script>
+  <script src="/js/hoy.js"></script>
   <script src="/js/ajustes.js"></script>
   <script src="/js/panel.js"></script>
   <script src="/js/graficos.js"></script>

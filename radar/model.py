@@ -159,6 +159,14 @@ _SDA_BASADO = re.compile(r"\b(especific|derivad|derivat|basad|basat)|\bcategoria
 DIAS_MINIMOS_SDA = 90
 # Cuántos caracteres detrás del SDA se mira si dice «específico», «categoría 2»…
 VENTANA_BASADO_SDA = 40
+# Con un año o más de plazo, basta con que el título nombre el SDA en cualquier sitio:
+# «Suministro de material de red… mediante un sistema dinámico de adquisición». Ningún
+# contrato basado admite ofertas durante un año. Medido sobre la base real: 239 fichas más
+# (los vigentes pasan de 532 a 697 expedientes), ninguna de las que PLACSP marca como
+# basadas llega a ese margen, y por debajo de él la regla no aportaba nada fiable.
+DIAS_SDA_SEGURO = 365
+_SDA_NOMBRADO = re.compile(r"\bsistemas? (?:de )?(?:adquisicion )?dinami")
+_SDA_SIGLA_MAYUSCULAS = re.compile(r"\bSDAs?\b")
 
 
 def parece_sda(objeto: str | None, procedimiento: str | None = None,
@@ -168,6 +176,7 @@ def parece_sda(objeto: str | None, procedimiento: str | None = None,
         return False
     if procedimiento and "basado" in normalizar(procedimiento):
         return False
+    margen = None
     if publicacion and limite:
         try:
             margen = (datetime.fromisoformat(limite[:10])
@@ -177,6 +186,9 @@ def parece_sda(objeto: str | None, procedimiento: str | None = None,
         if margen is not None and margen < DIAS_MINIMOS_SDA:
             return False
     norm = normalizar(objeto)
+    if (margen is not None and margen >= DIAS_SDA_SEGURO
+            and (_SDA_NOMBRADO.search(norm) or _SDA_SIGLA_MAYUSCULAS.search(objeto))):
+        return True
     m = _SDA_TEXTO.search(norm)
     if "SDA" in objeto:
         sigla = _SDA_SIGLA.search(norm)

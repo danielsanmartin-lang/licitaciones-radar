@@ -156,6 +156,14 @@ def _expedientes(con) -> list[dict]:
             if e["prospeccion"]["estado"] != "descartado"]
 
 
+def _para_avisar(con) -> list[dict]:
+    """Los que merecen un aviso: sin los de encaje dudoso, que son un curso de agroturismo
+    con un módulo de ciberseguridad."""
+    from .consultas import en_dudosos
+
+    return [e for e in _expedientes(con) if not en_dudosos(e)]
+
+
 def de_organismo(con, organo: str, hoy: date | None = None) -> list[dict]:
     """Para su ficha: lo que suele licitar con ritmo conocido y cuándo se espera."""
     hoy = hoy or date.today()
@@ -175,7 +183,7 @@ def pendientes(con, hoy: date | None = None) -> list[dict]:
     """Las relicitaciones de confianza alta o media cuya ventana se abre ya (o en menos
     de DIAS_AVISO_ANTES) y de las que todavía no se ha avisado con esta ventana."""
     hoy = hoy or date.today()
-    expedientes = _expedientes(con)
+    expedientes = _para_avisar(con)
     anotar(con, expedientes, hoy)
     vistos = {f[0]: f[1] for f in con.execute(
         "SELECT clave, desde FROM avisos_relicitacion")}

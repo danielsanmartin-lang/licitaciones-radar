@@ -7,7 +7,8 @@ import sqlite3
 from ._comun import Ambito
 from ._bandeja import bandeja
 from ._empresas import adjudicatarios
-from ._vencimientos import (_dd_mm_aaaa, _ETIQUETA_ORIGEN_FIN, _ETIQUETA_SEGUIMIENTO,
+from ._vencimientos import (_dd_mm_aaaa, _ETIQUETA_ENCAJE, _ETIQUETA_ORIGEN_FIN,
+                            _ETIQUETA_SEGUIMIENTO,
                             explicar_fin, vencimientos)
 from ._siguiendo import siguiendo
 from ._fichas import organismos
@@ -19,6 +20,7 @@ def _columnas_prospeccion():
     return [
         Columna("Vence", FECHA, 11), Columna("Días", ENTERO, 7),
         Columna("Fecha de fin", ancho=11), Columna("Cómo se ha calculado", ancho=46),
+        Columna("Encaje", ancho=9),
         Columna("Objeto", ancho=60), Columna("Descripción", ancho=60),
         Columna("Órgano", ancho=40), Columna("NIF del órgano", ancho=13),
         Columna("Comunidad", ancho=16), Columna("Incumbente", ancho=36),
@@ -32,7 +34,8 @@ def _columnas_prospeccion():
         Columna("Publicado después por el órgano", ancho=40),
         Columna("Relicitación esperada", ancho=16), Columna("Confianza", ancho=10),
         Columna("Por qué", ancho=40),
-        Columna("Seguimiento", ancho=11), Columna("Nota", ancho=30),
+        Columna("Seguimiento", ancho=11), Columna("Volver a llamar", FECHA, 13),
+        Columna("Nota", ancho=30),
         Columna("Ficha oficial", ENLACE, 40),
     ]
 
@@ -42,6 +45,7 @@ def _fila_prospeccion(e: dict) -> list:
     return [
         e.get("fecha_fin"), e.get("dias_para_vencer"),
         _ETIQUETA_ORIGEN_FIN.get(e.get("fin_origen"), ""), explicar_fin(e),
+        _ETIQUETA_ENCAJE.get(e.get("encaje"), ""),
         e["objeto"], e.get("descripcion"), e["organo"], e.get("nif_organo"), e["ccaa"],
         e["adjudicatario"], round(e["importe"], 2) if e["importe"] else None,
         round(e["duracion_meses"]) if e["duracion_meses"] else None,
@@ -55,27 +59,29 @@ def _fila_prospeccion(e: dict) -> list:
         *((r["texto"], r["confianza"], r["motivo"]) if (r := e.get("relicitacion"))
           else (None, None, None)),
         _ETIQUETA_SEGUIMIENTO.get(e["prospeccion"]["estado"], e["prospeccion"]["estado"]),
-        e["prospeccion"]["nota"], e["url_detalle"],
+        e["prospeccion"].get("llamar_el"), e["prospeccion"]["nota"], e["url_detalle"],
     ]
 
 
 def prospeccion_excel(con: sqlite3.Connection, *, meses: int = 6, perfil: str | None = None,
                       ver_descartados: bool = False, q: str | None = None,
-                      solo_partners: bool = False) -> bytes:
-    """La lista de Vencimientos en un `.xlsx`: la ventana elegida, lo vencido hace poco y
-    lo que no tiene fecha, cada cosa en su hoja y entera, sin el recorte de la pantalla.
+                      solo_partners: bool = False, orden: str = "fecha") -> bytes:
+    """La lista de Vencimientos en un `.xlsx`: la ventana elegida, lo vencido hace poco, lo
+    que no tiene fecha y lo de encaje dudoso, cada cosa en su hoja y entera, sin el recorte
+    de la pantalla.
     Con `q` o `solo_partners`, solo lo que se ve en pantalla."""
     from ..excel import Hoja, libro
 
     v = vencimientos(con, meses=meses, perfil=perfil, limite=100_000,
                      ver_descartados=ver_descartados, q=q, solo_partners=solo_partners,
-                     limite_apartados=None)
+                     orden=orden, limite_apartados=None)
     columnas = _columnas_prospeccion()
     hojas = [
         Hoja(f"Vencen en {meses} meses", columnas, [_fila_prospeccion(e) for e in v["items"]]),
         Hoja(f"Vencidos ({v['meses_vencidos']} meses)", columnas,
              [_fila_prospeccion(e) for e in v["vencidos"]]),
         Hoja("Sin fecha", columnas, [_fila_prospeccion(e) for e in v["sin_fecha"]]),
+        Hoja("Encaje dudoso", columnas, [_fila_prospeccion(e) for e in v["dudosos"]]),
     ]
     return libro(hojas)
 

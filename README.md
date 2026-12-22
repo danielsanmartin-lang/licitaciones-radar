@@ -294,13 +294,14 @@ python3 radar.py ingest --primera-carga --etapas 2 3 4
 
 ## How to use it
 
-The views live in the **sidebar**, as in Zepo Desk: Bandeja (Inbox), Resumen (Summary)
-and Otras licitaciones (Other tenders) at the top; Siguiendo (Following), Vencimientos
+The views live in the **sidebar**, as in Zepo Desk: Hoy (Today), the one that opens first;
+Bandeja (Inbox), Resumen (Summary), Otras licitaciones (Other tenders) and Sistemas
+dinámicos (Dynamic purchasing systems) under «Licitaciones» (Tenders); Siguiendo (Following), Vencimientos
 (Expiring contracts), Adjudicatarios (Winning bidders), Organismos (Contracting bodies) and
 Analítica (Analytics) under «Mercado» (Market); and Términos de búsqueda (Search terms),
 Qué cubre y qué no (What it covers) and Historial de versiones (Version history) at the
 bottom, next to the radar's status (last search, how the sources are doing and the
-version). **⌘1…⌘9** switch views in that same order.
+version). **⌘1…⌘9** open the first nine in that same order.
 
 **«‹» goes back to the previous screen**, like a browser's back button: it sits to the left
 of each view's title, and also works with **⌘[** (View → Back menu) or a mouse's back
@@ -354,7 +355,9 @@ up that you dismiss with **OK** (clicking an alert does the same and opens its r
 - **Re-tenders coming up**: Vencimientos contracts whose expected re-tender, with high or
   medium confidence, starts in less than two months (see
   [Vencimientos](#vencimientos-expiring-contracts)). Once per window: if the estimate
-  changes, it alerts again.
+  changes, it alerts again. Doubtful matches do not alert.
+- **Calls for today**: the Vencimientos contracts you gave a «Volver a llamar» (Call back)
+  day that has now arrived, with the phone, the email and your note. Once per date.
 
 **If the search is slow.** The State Procurement Platform sometimes answers very slowly
 —0.05 MB/s has been seen, with pages of about 13 MB—, and then an ordinary search can run
@@ -490,7 +493,7 @@ plus the followed contracts that have not ended yet.
 
 ### Market consultations and their tender
 
-A preliminary market consultation is the contracting body asking around before it writes
+This also covers **prior notices**, with the caveats at the end. A preliminary market consultation is the contracting body asking around before it writes
 the tender documents, and what matters next is **when those documents come out**. PLACSP
 does not say —the tender notice carries no reference to the consultation—, so the radar
 works it out on every search, among what the same body publishes in the following two
@@ -512,10 +515,20 @@ licitación») and the tender **«Hubo consulta previa»**: the body talked to t
 first, and someone may have shaped what it asks for.
 
 If you **follow** a consultation, the number on the app icon goes up when its tender
-comes out (certain, probable or confirmed by you).
+comes out (certain, probable or confirmed by you). And in Siguiendo its card says what has
+become of the tender: how long it stays open, or who won it and for how much.
 
-The first search after updating goes through every consultation, about twenty seconds;
-the following ones only through the bodies that have published something new.
+A PLACSP **prior notice** (anuncio previo) —the body announcing what it plans to buy— has
+the same problem: it hardly ever carries the tender's file number. The one for MAZ's
+antispam is «PDC 2025 - 55» and its tender «2025/A/SUM/0178»; anyone following the prior
+notice still saw it as «adjudicación pendiente» (award pending) two years after it was
+awarded. It is linked just like a consultation, but only when certain or probable: below
+that only half are right, because many bodies word all their prior notices the same way. Of
+2,601 real prior notices with no tender in their own file, 685 find one. TED prior notices
+are left out, because they do not carry the body's tax ID.
+
+The first search after updating goes through every consultation and prior notice, under a
+minute; the following ones only through the bodies that have published something new.
 
 ### Bandeja (Inbox)
 
@@ -578,6 +591,20 @@ present and, otherwise, by the title, which has to *introduce itself* as an SDA 
 based on an SDA mention it too, and those are ordinary tenders— and give at least 90 days
 to apply. The filter is in «Más filtros».
 
+The cybersecurity ones have their own view, whether or not they match your profiles (see
+[Sistemas dinámicos](#sistemas-dinámicos-dynamic-purchasing-systems)).
+
+**Which partner to go with.** If you have marked partners (with «Marcar como partner» on
+their profile), each open tender says which of them **already work with that body**
+—«Telefónica Soluciones ya trabaja aquí», «2 partners ya trabajan aquí»—. Opening it,
+«Partners que ya trabajan aquí» shows them all with their contracts: how many, how many are
+still in force, until when and for how much; clicking one opens its record. It counts the
+contracts they have won alone or in a joint venture, on your topic or not, with that same
+body or with another one of the same entity (same tax ID), and the list says how many are
+which. It also shows on the overdue tenders in «Hoy», in Siguiendo and on the contracting
+body's profile. The first time, a search has to finish: that is when the index that makes
+it fast is built.
+
 **Matching lots.** In a tender with many lots where only one or two are yours, the card is
 still the whole tender, but it carries a highlighted line: **«Encaja el lote 3 ·
 Concienciación… · 85.000 € (de 2,1 M€ en total)»** (lot 3 matches · … · €85,000 out of
@@ -623,8 +650,55 @@ with the same round value and the same closing date; 10 such cases were measured
 629) **nothing is merged**: better two separate rows than mixing up the triage of two
 procurement files.
 
+TED's **award** notice has no closing date, so it is matched on the outcome: the same
+winning company and the same award value to the cent, with the body or the title in
+agreement and the dates close. Of 1,825 loose ones in a real database 736 are merged, and
+32 are left alone because they fit more than one file. If one of the two merged entries had
+a decision and the other was only «vista» (seen), the decision wins.
+
 When new tenders have come in since your last visit, a green **«N nuevas»** (N new) tab
 appears so you can see just those.
+
+### Hoy (Today)
+
+The screen the app opens with: what there is to do, taken from the other views. The figures
+at the top lead to their section; below:
+
+- **Llamadas apuntadas** (Scheduled calls): overdue ones, today's and those of the next
+  seven days, with the phone, the email and your note. «Ya he llamado» (I have called)
+  clears the date; changing it postpones the call.
+- **Qué ha cambiado en lo que sigues** (What changed in what you follow): what you have not
+  confirmed yet and the last 14 days, even if you had already pressed «OK» on the alert.
+- **Cierran pronto** (Closing soon): what you follow or will bid on that closes in 14 days.
+- **Pliegos al caer** (Tenders about to come out): recurring contracts whose re-tender is
+  expected now or within two months, with high or medium confidence.
+- **Pliegos con retraso** (Overdue tenders): they should already be out. Of the
+  low-confidence ones, only those whose contract is still in force; with all of them, on the
+  real database, there would be 70 instead of 18.
+
+Anything with a day to call back moves to the calls and does not appear twice, and
+«Descartar» is the same as in Vencimientos. The figure in the sidebar is the calls due now.
+
+### Sistemas dinámicos (Dynamic purchasing systems)
+
+The **cybersecurity SDAs still admitting companies** (what an SDA is, under
+[Bandeja](#bandeja-inbox)). Only the companies already inside see the contracts that come
+out of an SDA, so it is worth joining even if there is nothing for you today. And the Inbox
+did not show them: Aena's «Suministros y soluciones de ciberseguridad», open until 2028,
+mentions neither awareness nor email.
+
+It is not a hand-written list: it is a rule over each user's database, so anyone who
+installs the app gets it and new ones appear by themselves. It takes the ones in force
+whose topic is «Ciberseguridad» —by title, by some lot or by CPV— and the ones that match
+your profiles; each card says which of those it is there for, and in which lot. On the real
+database that is 10 out of some 700 SDAs in force, among them those of Aena, the Consorci
+de Serveis Universitaris de Catalunya (two), Navantia, Correos and the central government's
+software one.
+
+For each one you decide: **Pedir entrar** (Ask to join: it goes to Siguiendo, with its
+change alerts), **Ya estamos dentro** (We are already in) or **No interesa** (Not
+interested). It is the same triage as in the Inbox. The figure in the sidebar is the ones
+left to decide.
 
 ### Otras licitaciones (Other tenders)
 
@@ -688,13 +762,27 @@ twelve months, with their incumbents on hover. **Clicking a month opens those
 contracts**, with the same card as below and its «Seguir» (Follow). At the top you choose
 **the profile** —all of them, or only awareness, or only email—.
 
-Below the window, two more sections:
+**The match.** Of the 102 contracts on the screen, 20 had come in only through words that fit many
+things: rural tourism, radio spots, remote assistance. The list is sorted by **best match**
+and, within that, by date («Ordenar: vencen antes» leaves only the date):
+
+- **claro** (clear): the title names one of your strong terms, or an ambiguous one with its
+  context.
+- **posible** (possible, tagged): the term is in the description or in a lot, or the title
+  is about security but not about your niche.
+- **dudoso** (doubtful): only ambiguous terms and a title that is not about security, or a
+  purchase of advertising space. They go **apart**, in a folded section at the end, and do
+  not count in the totals. If you follow one, or give it a note or a day to call, it goes
+  back to the list.
+
+Below the window, three more sections:
 
 - **Expired in the last six months.** They have already ended; if the renewal has not
   come out, the body is preparing it or has extended, and it is the moment to call.
 - **No end date.** Awarded in the last four years whose end cannot even be estimated,
   because the source does not publish the duration. No date is made up: they go from the
   oldest award to the most recent.
+- **Doubtful match**, folded.
 
 **Estimated dates.** When the source does not publish the end date, it is computed from
 the contract duration and the award or start date. If those are missing too —PLACSP's
@@ -715,6 +803,11 @@ files of regional platforms once (about three minutes with the cache downloaded)
 ```bash
 python3 radar.py vencimientos --estimar 2024,2025,2026
 ```
+
+Each card carries the **body's phone and email**, when the source publishes them (about
+half; Catalonia does not), to call or write without opening the record. And **Volver a
+llamar** (Call back): set a day and, when it comes, the app tells you on opening and keeps
+it in [Hoy](#hoy-today) until you press «Ya he llamado» or change the date.
 
 On each card, **Seguir** (Follow) moves it to Siguiendo, into its «Vencimientos que
 sigues» group, and **Descartar** (Discard) removes it from the list; each one also takes
@@ -745,12 +838,12 @@ contracting body's profile and in the alert on opening when it is close. On the 
 database: 3 high, 28 medium and 153 low.
 
 **Exportar Excel** (Export to Excel) asks where to save it (next time it suggests the same
-folder) and downloads an `.xlsx` with three sheets: the ones
-ending in the chosen window (3 months gives fewer rows than 6), the recently expired and
-the ones with no date. They go in full, without the on-screen cut, with what it takes to
+folder) and downloads an `.xlsx` with four sheets: the ones
+ending in the chosen window (3 months gives fewer rows than 6), the recently expired, the
+ones with no date and the doubtful matches. They go in full, without the on-screen cut, with what it takes to
 understand each contract —subject, description, body, incumbent, value, duration, dates,
 whether the end date is estimated and how, CPV, the expected re-tender with its
-confidence and reason, follow-up, note and the link to the
+confidence and reason, follow-up, day to call back, match, note and the link to the
 official record— and they respect the profile and «Ver descartados». The contracting body and the incumbent on each card lead
 to their profile.
 
@@ -1573,7 +1666,7 @@ config/perfiles.json  tus búsquedas guardadas — esto es lo que se edita (no s
 config/perfiles.equipo.json  los términos del equipo: viajan en la app (`radar.py compartir-perfiles`)
 config/perfiles.ejemplo.json  la plantilla genérica de la que se crea el anterior
 web/                  la interfaz: index.html, styles.css y js/
-web/js/               trece scripts clásicos, sin compilar; inicio.js, el que arranca, va el último
+web/js/               catorce scripts clásicos, sin compilar; inicio.js, el que arranca, va el último
 macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas

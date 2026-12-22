@@ -60,6 +60,7 @@ function cerrarArranque() {
 // --- Avisos al entrar ----------------------------------------------------------
 //
 // Al entrar (y al terminar una búsqueda con la app abierta), un diálogo con:
+// - las llamadas apuntadas para hoy en Vencimientos (ver `radar/avisos_llamadas.py`);
 // - cada licitación que sigues o en la que te has presentado y tiene adjudicatario
 //   nuevo: quién ganó y por cuánto (ver `radar/avisos_adjudicacion.py`);
 // - las relicitaciones esperadas cuya ventana se abre: el momento de llamar al cliente
@@ -133,12 +134,17 @@ async function avisarAdjudicaciones() {
   const adj = (r && r.adjudicaciones) || [];
   const reli = (r && r.relicitaciones) || [];
   const camb = (r && r.cambios) || [];
+  const llam = (r && r.llamadas) || [];
   // Dos llamadas casi a la vez (entrar y terminar la búsqueda): solo pinta la primera.
-  if ((!adj.length && !reli.length && !camb.length) || avisosEnPantalla || enArranque) return;
+  if (![adj, reli, camb, llam].some((l) => l.length) || avisosEnPantalla || enArranque) return;
   avisosEnPantalla = { adjudicaciones: adj.map((a) => a.clave),
                        relicitaciones: reli.map((a) => a.clave),
-                       cambios: camb.map((a) => a.clave) };
+                       cambios: camb.map((a) => a.clave),
+                       llamadas: llam.map((a) => a.clave) };
   const titulos = [];
+  if (llam.length) {
+    titulos.push(llam.length === 1 ? 'Hoy toca una llamada' : `Hoy tocan ${llam.length} llamadas`);
+  }
   if (camb.length) {
     titulos.push(camb.length === 1 ? 'Ha cambiado algo que sigues'
       : `Han cambiado ${camb.length} licitaciones que sigues`);
@@ -155,7 +161,14 @@ async function avisarAdjudicaciones() {
   const lista = $('adjudicadas-lista');
   lista.textContent = '';
   // Con más de un tipo de aviso, cada uno con su encabezado.
-  const varios = [adj, reli, camb].filter((l) => l.length).length > 1;
+  const varios = [adj, reli, camb, llam].filter((l) => l.length).length > 1;
+  if (llam.length && varios) lista.appendChild(crear('li', 'seccion', 'Llamadas para hoy'));
+  for (const a of llam) {
+    lista.appendChild(itemAviso(a.objeto,
+      [a.organo, a.organo_telefono, a.organo_email].filter(Boolean).join(' · '),
+      `Volver a llamar el ${fmtFecha(a.llamar_el)}` + (a.nota ? `: ${a.nota}` : ''),
+      'cuando', a.id));
+  }
   // Primero lo que cambia en lo que sigues: un plazo que se mueve es lo más urgente.
   if (camb.length && varios) lista.appendChild(crear('li', 'seccion', 'Cambios en lo que sigues'));
   for (const c of camb) {

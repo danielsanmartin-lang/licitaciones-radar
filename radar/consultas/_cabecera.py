@@ -8,9 +8,10 @@ import re
 import sqlite3
 from datetime import datetime
 
-from .. import enlaces
+from .. import avisos_llamadas, enlaces
 from ._comun import _entrada_expedientes, _marca_visita, ESTADOS_PROTEGIDOS
 from ._bandeja import contar, sin_revisar_por_plazo
+from ._sda import sda_sin_decidir, sda_vigentes
 from ._siguiendo import _novedades, _siguiendo_en_plazo, _ultima_busqueda, _ultima_visita
 
 
@@ -82,6 +83,10 @@ def resumen(con: sqlite3.Connection, *, en_marcha: bool = False,
         # El número de la entrada «Siguiendo» de la barra lateral: lo que sigues o has
         # presentado y todavía está en plazo.
         "siguiendo_en_plazo": _siguiendo_en_plazo(con),
+        # Los de «Hoy» y «Sistemas dinámicos»: las llamadas que tocan ya, y los SDA de
+        # ciberseguridad abiertos que nadie ha mirado.
+        "llamadas_hoy": avisos_llamadas.para_hoy(con),
+        "sda_sin_decidir": sda_sin_decidir(sda_vigentes(con)),
         "novedades": _novedades(con),
         # El número del icono de la aplicación en el Dock: lo nuevo desde la última
         # visita, más las consultas previas que sigues cuyo pliego ha salido desde

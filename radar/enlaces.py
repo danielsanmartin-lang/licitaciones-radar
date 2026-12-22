@@ -1,4 +1,4 @@
-"""Qué licitación ha salido de cada consulta preliminar de mercado.
+"""Qué licitación ha salido de cada consulta preliminar de mercado y de cada anuncio previo.
 
 Una consulta previa es el aviso más temprano que hay: el órgano pregunta al mercado
 antes de escribir el pliego. Lo que interesa después es saber cuándo sale ese pliego, y
@@ -22,9 +22,19 @@ de cada 5; por debajo de 0,5, la mitad. Por eso por debajo de 0,5 no se guarda n
 lo que queda se enseña con su nivel («segura», «probable», «posible») y con un «es
 esta / no es esta» para que lo cierre una persona.
 
-El cálculo es incremental. La primera vez recorre los órganos de todas las consultas
-(unos 20 s sobre una base real de 4 GB); después, en cada búsqueda, solo los órganos que
-han publicado algo nuevo.
+**Los anuncios previos, igual.** Un anuncio previo de PLACSP («el año que viene sacaremos
+esto») casi nunca lleva el expediente del pliego: el del antispam de MAZ es «PDC 2025 - 55»
+y su pliego, «2025/A/SUM/0178». Seguirlo no servía de nada: el pliego salió a los tres
+meses, se adjudicó, y el previo seguía en Siguiendo como «adjudicación pendiente» dos años
+después. Se enlazan con las mismas cuentas, pero solo de 0,65 para arriba: medido sobre los
+2.601 previos sueltos de una base real, ahí aciertan unos 9 de cada 10 (649 enlazados, más
+36 por expediente), y entre 0,5 y 0,65 solo la mitad, porque muchos órganos los redactan
+con la misma fórmula. Los de TED no entran: no publican el NIF del órgano, y los une a su
+expediente `db.unir_ted_sin_plazo`.
+
+El cálculo es incremental. La primera vez recorre los órganos de todas las consultas y
+anuncios previos (menos de un minuto sobre una base real de 5 GB); después, en cada
+búsqueda, solo los órganos que han publicado algo nuevo.
 """
 
 from __future__ import annotations
@@ -36,13 +46,13 @@ from collections import Counter
 from datetime import date, timedelta
 
 from . import db
-from .model import normalizar
+from .model import ESTADO_PREVIO, normalizar
 
 FUENTE_CONSULTAS = "placsp:consultas_previas"
 
 # Se sube cuando cambia la forma de puntuar: la búsqueda siguiente lo rehace todo. Las
 # decisiones de las personas («es esta», «no es esta») van en otra tabla y no se tocan.
-VERSION = "1"
+VERSION = "2"
 CLAVE_VERSION = "enlaces_version"
 CLAVE_HASTA = "enlaces_hasta_id"
 
@@ -52,6 +62,8 @@ DIAS_VENTANA = 730
 
 UMBRAL = 0.5
 UMBRAL_PROBABLE = 0.65
+# El de los anuncios previos: por debajo acierta la mitad (ver arriba).
+UMBRAL_PREVIO = UMBRAL_PROBABLE
 # Compartir un CPV de cinco cifras suma algo, pero poco: casi todo lo que contrata un
 # mismo órgano cae en los mismos tres o cuatro CPV.
 PLUS_CPV = 0.1
@@ -90,6 +102,17 @@ def _cpvs(valor: str | None) -> set[str]:
     return {c[:5] for c in (valor or "").split() if len(c) >= 5}
 
 
+def es_previa(f) -> bool:
+    """Si una ficha es de las que anuncian un pliego que todavía no existe: una consulta
+    preliminar de mercado o un anuncio previo. Vale una fila o un diccionario."""
+    return f["fuente"] == FUENTE_CONSULTAS or f["estado"] == ESTADO_PREVIO
+
+
+def _es_previa_sql(alias: str) -> str:
+    """La misma condición que `es_previa`, para una consulta."""
+    return f"({alias}.fuente = '{FUENTE_CONSULTAS}' OR {alias}.estado = '{ESTADO_PREVIO}')"
+
+
 # --- Cálculo -----------------------------------------------------------------
 
 
@@ -113,16 +136,16 @@ def actualizar(con: sqlite3.Connection, *, completo: bool = False) -> dict:
     if completo:
         con.execute("DELETE FROM enlaces_consulta")
         nifs = [f[0] for f in con.execute(
-            "SELECT DISTINCT nif_organo FROM licitaciones"
-            " WHERE fuente = ? AND nif_organo IS NOT NULL", (FUENTE_CONSULTAS,))]
+            "SELECT DISTINCT l.nif_organo FROM licitaciones l"
+            f" WHERE {_es_previa_sql('l')} AND l.nif_organo IS NOT NULL")]
     else:
         desde = int(db.leer_preferencia(con, CLAVE_HASTA) or 0)
         nifs = [f[0] for f in con.execute(
-            """SELECT DISTINCT l.nif_organo FROM licitaciones l
+            f"""SELECT DISTINCT l.nif_organo FROM licitaciones l
                 WHERE l.id > ? AND l.nif_organo IS NOT NULL
                   AND EXISTS (SELECT 1 FROM licitaciones c
-                               WHERE c.nif_organo = l.nif_organo AND c.fuente = ?)""",
-            (desde, FUENTE_CONSULTAS))]
+                               WHERE c.nif_organo = l.nif_organo AND {_es_previa_sql('c')})""",
+            (desde,))]
 
     consultas = enlazadas = 0
     for nif in nifs:
@@ -138,10 +161,16 @@ def actualizar(con: sqlite3.Connection, *, completo: bool = False) -> dict:
 
 def _enlazar_organo(con: sqlite3.Connection, nif: str) -> tuple[int, int]:
     filas = con.execute(
-        """SELECT id, fuente, expediente, objeto, descripcion, cpv, fecha_publicacion,
+        """SELECT id, fuente, estado, expediente, objeto, descripcion, cpv, fecha_publicacion,
                   clave_grupo
              FROM licitaciones WHERE nif_organo = ?""", (nif,)).fetchall()
-    consultas = [f for f in filas if f["fuente"] == FUENTE_CONSULTAS and f["fecha_publicacion"]]
+    # Los expedientes que ya tienen pliego. Uno que solo tiene su anuncio previo no es una
+    # licitación que haya salido de nada, y un previo que comparte expediente con su pliego
+    # ya va en la misma tarjeta: no hay nada que enlazar.
+    con_pliego = {f["clave_grupo"] or str(f["id"]) for f in filas if not es_previa(f)}
+    consultas = [f for f in filas if es_previa(f) and f["fecha_publicacion"]
+                 and (f["fuente"] == FUENTE_CONSULTAS
+                      or (f["clave_grupo"] or str(f["id"])) not in con_pliego)]
     if not consultas:
         return 0, 0
 
@@ -153,6 +182,8 @@ def _enlazar_organo(con: sqlite3.Connection, nif: str) -> tuple[int, int]:
         if f["fuente"] == FUENTE_CONSULTAS or not f["fecha_publicacion"]:
             continue
         clave = f["clave_grupo"] or str(f["id"])
+        if clave not in con_pliego:
+            continue
         g = grupos.get(clave)
         if g is None:
             g = grupos[clave] = {"id": f["id"], "pub": f["fecha_publicacion"],
@@ -189,6 +220,7 @@ def _enlazar_organo(con: sqlite3.Connection, nif: str) -> tuple[int, int]:
         norma_c = math.sqrt(sum(peso(w) for w in tc))
         exp_c = _expediente(c["expediente"])
         cpv_c = _cpvs(c["cpv"])
+        umbral = UMBRAL if c["fuente"] == FUENTE_CONSULTAS else UMBRAL_PREVIO
         try:
             limite = (date.fromisoformat(c["fecha_publicacion"][:10])
                       + timedelta(days=DIAS_VENTANA)).isoformat()
@@ -206,7 +238,7 @@ def _enlazar_organo(con: sqlite3.Connection, nif: str) -> tuple[int, int]:
                 parecido = sum(peso(w) for w in comunes) / (norma_c * g["norma"])
                 if cpv_c & g["cpv"]:
                     parecido += PLUS_CPV
-            if mismo or parecido >= UMBRAL:
+            if mismo or parecido >= umbral:
                 explicacion = sorted(comunes, key=lambda w: (-peso(w), w))[:PALABRAS_EXPLICACION]
                 candidatas.append((mismo, round(parecido, 3), g["id"], ", ".join(explicacion)))
 
@@ -237,22 +269,27 @@ def _todas(con: sqlite3.Connection, consulta_id: int | None = None) -> list[dict
 
     Lo confirmado a mano entra aunque el cálculo ya no lo proponga —porque se cambió la
     puntuación o el objeto del pliego—: lo que decide una persona no lo deshace un número.
+
+    Se comprueba que siga siendo una consulta o un anuncio previo: PLACSP reescribe a veces
+    la ficha del previo con el pliego ya publicado, y entonces ella misma es la licitación.
     """
     filtro_e = filtro_d = ""
     params: list = []
     if consulta_id is not None:
-        filtro_e, filtro_d = " WHERE e.consulta_id = ?", " AND d.consulta_id = ?"
+        filtro_e, filtro_d = " AND e.consulta_id = ?", " AND d.consulta_id = ?"
         params = [consulta_id, consulta_id]
     filas = con.execute(
         f"""SELECT e.consulta_id, e.licitacion_id, e.puntuacion, e.mismo_expediente,
-                   e.palabras, d.decision
+                   e.palabras, d.decision, c.fuente AS fuente_consulta
               FROM enlaces_consulta e
+              JOIN licitaciones c ON c.id = e.consulta_id AND {_es_previa_sql('c')}
               LEFT JOIN enlaces_decision d
                 ON d.consulta_id = e.consulta_id AND d.licitacion_id = e.licitacion_id
-              {filtro_e}
+             WHERE 1{filtro_e}
             UNION ALL
-            SELECT d.consulta_id, d.licitacion_id, NULL, 0, NULL, d.decision
+            SELECT d.consulta_id, d.licitacion_id, NULL, 0, NULL, d.decision, c.fuente
               FROM enlaces_decision d
+              JOIN licitaciones c ON c.id = d.consulta_id AND {_es_previa_sql('c')}
              WHERE d.decision = 'si'{filtro_d}
                AND NOT EXISTS (SELECT 1 FROM enlaces_consulta e
                                 WHERE e.consulta_id = d.consulta_id
@@ -266,6 +303,11 @@ def _todas(con: sqlite3.Connection, consulta_id: int | None = None) -> list[dict
     salida.sort(key=lambda d: (NIVELES.index(d["nivel"]), -(d["puntuacion"] or 0),
                                d["licitacion_id"]))
     return salida
+
+
+def _tipo(fuente: str) -> str:
+    """Cómo se llama en pantalla lo que hubo antes del pliego."""
+    return "consulta" if fuente == FUENTE_CONSULTAS else "previo"
 
 
 def _mejor_de(enlaces: list[dict]) -> dict | None:
@@ -323,7 +365,32 @@ def _resumen(con: sqlite3.Connection, lic_id: int) -> dict | None:
         "importe": ultimo["importe_referencia"],
         "adjudicatario": next((a["adjudicatario"] for a in anuncios if a["adjudicatario"]),
                               None),
+        "importe_adjudicacion": next((a["importe_adjudicacion"] for a in anuncios
+                                      if a["adjudicatario"]), None),
     }
+
+
+def busca_pliego(con: sqlite3.Connection, f) -> bool:
+    """Si la ficha de `f` tiene que decir si se ha licitado ya.
+
+    Las consultas, siempre. Un anuncio previo, solo si se le ha podido buscar pliego: con
+    NIF de órgano (los de TED no lo traen) y sin él en su propio expediente. En los demás,
+    «todavía no» sería mentira.
+    """
+    if f["fuente"] == FUENTE_CONSULTAS:
+        return True
+    return (es_previa(f) and bool(f["nif_organo"])
+            and all(es_previa(a) for a in _grupo_de(con, f["id"])))
+
+
+def pliego_de(con: sqlite3.Connection, consulta_id: int) -> dict | None:
+    """El pliego que ha salido de una consulta o un anuncio previo, si se sabe con firmeza
+    (`NIVELES_FIRMES`): lo que se enseña en su tarjeta de Siguiendo."""
+    mejor = _mejor_de(_todas(con, consulta_id))
+    if mejor is None or mejor["nivel"] not in NIVELES_FIRMES:
+        return None
+    ficha = _resumen(con, mejor["licitacion_id"])
+    return ficha and {**ficha, "licitacion_id": mejor["licitacion_id"], "nivel": mejor["nivel"]}
 
 
 def de_consulta(con: sqlite3.Connection, consulta_id: int) -> dict:
@@ -345,7 +412,7 @@ def de_consulta(con: sqlite3.Connection, consulta_id: int) -> dict:
 
 
 def de_licitacion(con: sqlite3.Connection, lic_id: int) -> list[dict]:
-    """Las consultas previas de las que sale esta licitación.
+    """Las consultas y los anuncios previos de los que sale esta licitación.
 
     Solo las que la tienen como enlace QUE VALE: una consulta con tres candidatas no se
     anuncia en las tres.
@@ -358,10 +425,11 @@ def de_licitacion(con: sqlite3.Connection, lic_id: int) -> list[dict]:
         if e["licitacion_id"] not in ids_grupo:
             continue
         c = con.execute(
-            "SELECT id, objeto, organo, fecha_publicacion, fecha_limite_presentacion"
+            "SELECT id, fuente, objeto, organo, fecha_publicacion, fecha_limite_presentacion"
             " FROM licitaciones WHERE id = ?", (cid,)).fetchone()
         if c:
-            salida.append({**dict(c), "licitacion_id": e["licitacion_id"],
+            salida.append({**dict(c), "tipo": _tipo(c["fuente"]),
+                           "licitacion_id": e["licitacion_id"],
                            "nivel": e["nivel"], "decision": e["decision"]})
     salida.sort(key=lambda d: d["fecha_publicacion"] or "")
     return salida
@@ -370,9 +438,9 @@ def de_licitacion(con: sqlite3.Connection, lic_id: int) -> list[dict]:
 def anotar(con: sqlite3.Connection, items: list[dict]) -> list[dict]:
     """Pone en cada tarjeta lo que hace falta para sus píldoras.
 
-    - En una consulta, `licitada`: el nivel de su enlace, si lo tiene.
-    - En una licitación, `consulta_previa`: el nivel del enlace con la consulta de la
-      que sale, si sale de alguna.
+    - En una consulta o un anuncio previo, `licitada`: el nivel de su enlace, si lo tiene.
+    - En una licitación, `consulta_previa`: el nivel del enlace con la consulta o el
+      anuncio previo del que sale, si sale de alguno, y `tipo_previa`, cuál de los dos.
     """
     if not items:
         return items
@@ -383,35 +451,35 @@ def anotar(con: sqlite3.Connection, items: list[dict]) -> list[dict]:
         return items
     if not validos:
         return items
-    grupos_enlazados: dict[str, str] = {}
+    grupos_enlazados: dict[str, dict] = {}
     ids = list({e["licitacion_id"] for e in validos.values()})
-    nivel_por_id = {}
+    por_id: dict[int, dict] = {}
     for e in validos.values():
-        previo = nivel_por_id.get(e["licitacion_id"])
-        if previo is None or NIVELES.index(e["nivel"]) < NIVELES.index(previo):
-            nivel_por_id[e["licitacion_id"]] = e["nivel"]
+        otro = por_id.get(e["licitacion_id"])
+        if otro is None or NIVELES.index(e["nivel"]) < NIVELES.index(otro["nivel"]):
+            por_id[e["licitacion_id"]] = e
     for tanda in db._por_tandas(ids):
         for f in con.execute(
                 "SELECT id, COALESCE(clave_grupo, CAST(id AS TEXT)) AS g FROM licitaciones"
                 f" WHERE id IN ({', '.join('?' * len(tanda))})", tanda):
-            grupos_enlazados[f["g"]] = nivel_por_id[f["id"]]
+            grupos_enlazados[f["g"]] = por_id[f["id"]]
     for it in items:
-        if it.get("fuente") == FUENTE_CONSULTAS:
-            e = validos.get(it["id"])
-            if e:
-                it["licitada"] = e["nivel"]
-        else:
-            nivel = grupos_enlazados.get(it.get("clave_grupo") or str(it["id"]))
-            if nivel:
-                it["consulta_previa"] = nivel
+        e = validos.get(it["id"])
+        if e:
+            it["licitada"] = e["nivel"]
+            continue
+        e = grupos_enlazados.get(it.get("clave_grupo") or str(it["id"]))
+        if e:
+            it["consulta_previa"] = e["nivel"]
+            it["tipo_previa"] = _tipo(e["fuente_consulta"])
     return items
 
 
 def licitadas_desde(con: sqlite3.Connection, marca: int | None,
                     estados: tuple[str, ...]) -> int:
-    """Consultas que sigues cuyo pliego ha aparecido después de `marca` (la última
-    visita). Es lo que suma al número del icono de la aplicación: el aviso que se
-    quiere de una consulta es «ya ha salido el pliego»."""
+    """Consultas y anuncios previos que sigues cuyo pliego ha aparecido después de `marca`
+    (la última visita). Es lo que suma al número del icono de la aplicación: el aviso que
+    se quiere de ellos es «ya ha salido el pliego»."""
     if marca is None:
         return 0
     try:
@@ -423,8 +491,8 @@ def licitadas_desde(con: sqlite3.Connection, marca: int | None,
     seguidas = {f[0] for f in con.execute(
         f"""SELECT r.licitacion_id FROM revisiones r
              JOIN licitaciones l ON l.id = r.licitacion_id
-            WHERE l.fuente = ? AND r.estado IN ({', '.join('?' * len(estados))})""",
-        (FUENTE_CONSULTAS, *estados))}
+            WHERE {_es_previa_sql('l')} AND r.estado IN ({', '.join('?' * len(estados))})""",
+        estados)}
     return sum(1 for cid, e in validos.items()
                if cid in seguidas and e["nivel"] in NIVELES_FIRMES
                and e["licitacion_id"] > marca)
@@ -433,10 +501,10 @@ def licitadas_desde(con: sqlite3.Connection, marca: int | None,
 def decidir(con: sqlite3.Connection, consulta_id: int, licitacion_id: int,
             decision: str | None) -> None:
     """«Es esta» (`si`), «no es esta» (`no`) o deshacer (`None`)."""
-    fila = con.execute("SELECT fuente FROM licitaciones WHERE id = ?",
+    fila = con.execute("SELECT fuente, estado FROM licitaciones WHERE id = ?",
                        (consulta_id,)).fetchone()
-    if fila is None or fila["fuente"] != FUENTE_CONSULTAS:
-        raise ValueError("eso no es una consulta preliminar de mercado")
+    if fila is None or not es_previa(fila):
+        raise ValueError("eso no es una consulta preliminar de mercado ni un anuncio previo")
     if con.execute("SELECT 1 FROM licitaciones WHERE id = ?",
                    (licitacion_id,)).fetchone() is None:
         raise ValueError("no existe esa licitación")

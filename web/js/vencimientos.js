@@ -4,6 +4,8 @@
 
 let mesesVencimiento = 6;
 let perfilVencimiento = '';
+// El orden elegido, entre una apertura y otra. De fábrica, lo que mejor encaja primero.
+const ORDEN_VENCIMIENTOS = 'orden-vencimientos';
 
 // --- Siguiendo -----------------------------------------------------------------
 //
@@ -49,6 +51,17 @@ function tipoProspecto(it) {
   return it.dias_para_vencer < 0 ? 'vencido' : 'vence';
 }
 
+// Qué ha sido del pliego que salió de una consulta o un anuncio previo que sigues.
+function textoPliego(p) {
+  if (p.adjudicatario) {
+    return `el pliego lo ganó ${p.adjudicatario.slice(0, 38)}`
+      + (p.importe_adjudicacion ? ` · ${fmtImporte(p.importe_adjudicacion)}` : '');
+  }
+  const limite = p.fecha_limite_presentacion;
+  if (limite && new Date(limite) >= new Date()) return `pliego abierto hasta el ${fmtFecha(limite)}`;
+  return `pliego publicado el ${fmtFecha(p.publicada)}`;
+}
+
 function pintarGrupoSiguiendo(idLista, idCifra, items, vacio, cerradas) {
   $(idCifra).textContent = items.length ? items.length.toLocaleString('es-ES') : '';
   const cont = $(idLista);
@@ -62,10 +75,19 @@ function pintarGrupoSiguiendo(idLista, idCifra, items, vacio, cerradas) {
     // ya lo pinta la tarjeta; aquí se le añade el importe, o se dice que todavía no se
     // sabe, en el mismo sitio: detrás del plazo.
     const ganador = el.querySelector('.pill.incumbente');
-    if (ganador && it.importe_adjudicacion) {
+    // Una consulta o un anuncio previo no se adjudican: de ellos se espera el pliego.
+    const previa = it.estado === 'previo' || it.fuente === 'placsp:consultas_previas';
+    if (it.pliego) {
+      const p = pildora(textoPliego(it.pliego), {
+        clase: it.pliego.adjudicatario ? 'incumbente' : 'licitada',
+        titulo: `${it.pliego.objeto || 'Sin objeto'}. Ábrelo desde la ficha, en «¿Se ha licitado ya?».` });
+      const enlace = el.querySelector('.pill.licitada');
+      if (enlace) enlace.after(p);
+      else el.querySelector('.meta').appendChild(p);
+    } else if (ganador && it.importe_adjudicacion) {
       ganador.lastChild.textContent += ` · ${fmtImporte(it.importe_adjudicacion)}`;
     } else if (cerradas && !it.adjudicatario) {
-      const pendiente = pildora('adjudicación pendiente');
+      const pendiente = pildora(previa ? 'sin pliego conocido' : 'adjudicación pendiente');
       const plazo = el.querySelector('.pill.plazo-vencido, .pill.plazo-pronto, .pill.plazo-ok');
       if (plazo) plazo.after(pendiente);
       else el.querySelector('.meta').appendChild(pendiente);
@@ -94,6 +116,7 @@ async function cargarVencimientos() {
   const marcas = () => ({
     descartados: $('vencimientos-descartados').checked ? '1' : '',
     partners: $('vencimientos-partners').checked ? '1' : '',
+    orden: $('vencimientos-orden').value,
   });
   $('vencimientos-exportar').href = '/api/vencimientos.xlsx?' + params(marcas());
 
@@ -138,10 +161,10 @@ async function cargarVencimientos() {
     calendario.appendChild(bloque);
   }
 
-  const plural = d.total === 1 ? 'contrato vence' : 'contratos vencen';
+  const vencen = d.total === 1 ? 'contrato vence' : 'contratos vencen';
   const soloPartners = $('vencimientos-partners').checked;
   $('total-ventana').innerHTML =
-    `<strong>${d.total.toLocaleString('es-ES')}</strong> ${plural} en los próximos ` +
+    `<strong>${d.total.toLocaleString('es-ES')}</strong> ${vencen} en los próximos ` +
     `${meses} meses, por <strong>${fmtImporte(d.importe_total)}</strong> en total` +
     (soloPartners ? ', solo de partners' : '') +
     (q ? ' con la búsqueda <strong></strong>.' : '.');
@@ -150,6 +173,11 @@ async function cargarVencimientos() {
   if (d.descartados_ocultos) {
     $('total-ventana').appendChild(document.createTextNode(
       ` ${d.descartados_ocultos.toLocaleString('es-ES')} descartados en la prospección no salen.`));
+  }
+  if (d.dudosos_total) {
+    $('total-ventana').appendChild(document.createTextNode(
+      ` ${plural(d.dudosos_total, 'contrato', 'contratos')} de encaje dudoso no cuentan aquí: ` +
+      'están aparte, al final.'));
   }
 
   if (!d.items.length && (q || soloPartners)) {
@@ -175,6 +203,11 @@ async function cargarVencimientos() {
     'estimar cuándo acaban, porque la fuente no publica la duración del contrato. No se ' +
     'inventa: van de la adjudicación más antigua a la más reciente.',
     'sin-fecha');
+  pintarApartadoProspeccion('prospeccion-dudosos', d.dudosos, d.dudosos_total,
+    'Encaje dudoso',
+    'Entraron solo por palabras que valen para muchas cosas («formación», «correo»…) y su ' +
+    'título no habla de seguridad. Si alguno te interesa, síguelo, ponle una nota o un día ' +
+    'para llamar, y pasará a la lista de arriba.', null);
 }
 
 // El desplegable de perfiles de Vencimientos. Los perfiles salen del último resumen,
@@ -200,7 +233,7 @@ function pintarApartadoProspeccion(idCaja, items, total, titulo, pista, tipo) {
     `${titulo} · ${total.toLocaleString('es-ES')}`;
   caja.querySelector('.apartado-pista').textContent =
     pista + (total > items.length ? ` Salen los ${items.length} primeros; el Excel los lleva todos.` : '');
-  for (const it of items) lista.appendChild(tarjetaProspecto(it, tipo));
+  for (const it of items) lista.appendChild(tarjetaProspecto(it, tipo || tipoProspecto(it)));
 }
 
 // «Seguir» lleva el contrato a Siguiendo, a su grupo «Vencimientos que sigues».
@@ -286,6 +319,8 @@ function tarjetaProspecto(it, tipo) {
     <div class="prospeccion-fila"></div>`;
   el.querySelector('h3').textContent = it.objeto || '(sin objeto)';
   if (it.organo) el.querySelector('.organo').appendChild(enlaceFicha(it.organo, 'organismo', it.organo));
+  const contacto = lineaContacto(it);
+  if (contacto) el.querySelector('.principal').appendChild(contacto);
 
   const derecha = el.querySelector('.derecha');
   const dias = crear('div', 'dias');
@@ -340,6 +375,13 @@ function tarjetaProspecto(it, tipo) {
   for (const perfil of (it.perfil || '').split(',').filter(Boolean)) {
     meta.appendChild(pildora(perfil, { clase: 'perfil' }));
   }
+  if (it.encaje === 'posible') {
+    const e = pildora('encaje posible', { clase: 'encaje' });
+    conExplicacion(e, 'Encaje posible',
+      'Tus términos salen en la descripción o en algún lote, pero el título habla de otra ' +
+      'cosa. Ábrelo antes de llamar.');
+    meta.appendChild(e);
+  }
   if (it.ccaa) meta.appendChild(pildora(it.ccaa));
   // Lo primero que el mismo órgano ha publicado después en tus perfiles: puede ser la
   // renovación —y entonces ya no hay que llamar, hay que presentarse— o algo distinto.
@@ -388,10 +430,11 @@ function tarjetaProspecto(it, tipo) {
     grupo.appendChild(b);
   }
   fila.appendChild(grupo);
+  fila.appendChild(controlLlamar(it.clave, p.llamar_el, (dia) => { p.llamar_el = dia; }));
   const nota = document.createElement('input');
   nota.type = 'text';
   nota.className = 'nota-prospeccion';
-  nota.placeholder = 'Nota: con quién has hablado, cuándo volver a llamar…';
+  nota.placeholder = 'Nota: con quién has hablado, qué te han dicho…';
   nota.value = p.nota || '';
   let guardada = nota.value;
   const guardarNota = async () => {

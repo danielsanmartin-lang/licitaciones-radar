@@ -301,6 +301,74 @@ def evaluar(perfil: Perfil, texto: str, cpvs: list[str], importe: float | None,
 # --- Carga de perfiles -----------------------------------------------------
 
 
+# --- Encaje -------------------------------------------------------------------------
+#
+# Cuánto se fía uno de una coincidencia. La puntuación no sirve para esto: suma por
+# importe, por CPV y por número de términos, y «Diseño y desarrollo de acciones de
+# formación en agroturismo» sacaba un 3,0, lo mismo que «Suscripción de un relay de
+# correo». Lo que las separa es DÓNDE está la señal: en el primero, «formación» y «ciber»
+# salen en algún módulo de la descripción; en el segundo, el título dice lo que es.
+#
+# - claro: el título nombra un término fuerte, o uno ambiguo con su contexto.
+# - posible: hay un término fuerte pero fuera del título, o el título habla de seguridad y
+#   lo ambiguo está en la descripción.
+# - dudoso: solo términos ambiguos, y el título no habla de seguridad. Y las compras de
+#   espacio en los medios: «inserción de publicidad en la radio para una campaña de
+#   concienciación en ciberseguridad» lo dice todo en el título, y lo que compra son cuñas.
+
+ENCAJE_CLARO, ENCAJE_POSIBLE, ENCAJE_DUDOSO = "claro", "posible", "dudoso"
+ORDEN_ENCAJE = {ENCAJE_CLARO: 0, ENCAJE_POSIBLE: 1, ENCAJE_DUDOSO: 2}
+# Las plataformas agregadas meten el objeto entero —párrafos— en el título. Solo cuenta el
+# principio, que es lo que enseña la tarjeta: con el texto completo, un servicio de
+# videoasistencia pasaba por claro.
+LARGO_TITULO_ENCAJE = 220
+
+_LISTA = r'((?:"[^"]*"(?:, )?)+)'
+# Sobre el título normalizado: castellano, catalán y gallego.
+_COMPRA_DE_MEDIOS = re.compile(
+    r"\binserci(?:on|o) (?:de|d) ?(?:la )?(?:publici\w+|anunci\w+|cunas)|"
+    r"\b(?:compra|contratacion) de espacios? (?:en|publicitari\w+)|\bcunas (?:de|en) radio")
+_MOTIVO_FUERTES = re.compile(r"término fuerte: " + _LISTA)
+_MOTIVO_AMBIGUOS = re.compile(r"término ambiguo con contexto: " + _LISTA)
+_MOTIVO_CONTEXTO = re.compile(r"(?<!con )contexto: " + _LISTA)
+_ENTRE_COMILLAS = re.compile(r'"([^"]*)"')
+_PATRONES_ENCAJE: dict[str, re.Pattern | None] = {}
+
+
+def encaje_de(objeto: str | None, motivo: str | None) -> str:
+    """El encaje de una coincidencia, por su título y el `motivo` que dejó `evaluar`.
+
+    Se lee el motivo y no se vuelven a evaluar los perfiles: es lo que decidió que entrara,
+    y así no hace falta tener `perfiles.json` delante. Un motivo que no es de `evaluar`
+    cuenta como claro: ante la duda, no se aparta nada.
+    """
+    def terminos(patron_motivo: re.Pattern) -> list[str]:
+        return [t for m in patron_motivo.finditer(motivo or "")
+                for t in _ENTRE_COMILLAS.findall(m.group(1))]
+
+    titulo = normalizar(objeto or "")[:LARGO_TITULO_ENCAJE]
+
+    def en_titulo(lista: list[str]) -> bool:
+        for t in lista:
+            if t not in _PATRONES_ENCAJE:
+                _PATRONES_ENCAJE[t] = patron(t)
+            if _PATRONES_ENCAJE[t] is not None and _PATRONES_ENCAJE[t].search(titulo):
+                return True
+        return False
+
+    fuertes, ambiguos = terminos(_MOTIVO_FUERTES), terminos(_MOTIVO_AMBIGUOS)
+    if not fuertes and not ambiguos:
+        return ENCAJE_CLARO
+    # Salvo que lo que se busque sea justo eso.
+    if (_COMPRA_DE_MEDIOS.search(titulo)
+            and not any(_COMPRA_DE_MEDIOS.search(t) for t in fuertes + ambiguos)):
+        return ENCAJE_DUDOSO
+    contexto = en_titulo(terminos(_MOTIVO_CONTEXTO))
+    if en_titulo(fuertes) or (contexto and en_titulo(ambiguos)):
+        return ENCAJE_CLARO
+    return ENCAJE_POSIBLE if fuertes or contexto else ENCAJE_DUDOSO
+
+
 def preparar_perfiles(ruta: Path | str | None = None) -> Path:
     """Se asegura de que exista el fichero de perfiles, creándolo del ejemplo.
 
