@@ -8,6 +8,14 @@ correo electrónico**, más la **ciberseguridad en sentido amplio** —oficinas 
 ciberseguridad, SOC, seguridad de la información, adecuación al ENS—, y los deja en
 una bandeja para trabajarlos.
 
+![La vista Analítica: importe mediano, baja mediana, licitaciones con una sola oferta, ritmo de publicación del año y contratos que vencen](docs/capturas/analitica.png)
+
+| Bandeja: lo que encaja con tus términos | Vencimientos: a quién llamar antes de que salga el pliego |
+| --- | --- |
+| ![La Bandeja, con sus contadores, los filtros y la lista de licitaciones](docs/capturas/bandeja.png) | ![Calendario de contratos que vencen y, debajo, la lista](docs/capturas/vencimientos.png) |
+
+<sub>Licitaciones reales ya publicadas. Los partners y las marcas de cada licitación son ejemplos, y los datos de contacto están difuminados.</sub>
+
 No se conecta a ningún CRM ni a las notas de nadie. Todo vive en esta carpeta, así
 que puedes copiarla, pasársela a un compañero por AirDrop o subirla a un repositorio
 y funciona igual en cualquier Mac.
