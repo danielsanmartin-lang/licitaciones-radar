@@ -5,10 +5,12 @@ contratos de una empresa y los motivos de descarte.
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 
 from .. import categorias, db
-from ._comun import (_GRUPO, _entrada_expedientes, _normalizar_busqueda, Ambito, empresas_en,
-                     nombre_de_empresa, normalizar_empresa)
+from ._comun import (_es_ute, _GRUPO, _entrada_expedientes, _normalizar_busqueda, Ambito,
+                     empresas_en, LARGO_NIF, nombre_de_empresa, nombre_para_marcar,
+                     normalizar_empresa)
 
 
 # --- Favoritos ----------------------------------------------------------------------
@@ -39,8 +41,55 @@ def claves_favoritas(con: sqlite3.Connection, tipo: str) -> set[str]:
     return {f[0] for f in con.execute("SELECT clave FROM favoritos WHERE tipo = ?", (tipo,))}
 
 
-def fijar_favorito(con: sqlite3.Connection, tipo: str, nombre: str, favorito: bool) -> dict:
-    """Añade o quita un favorito. Devuelve todos, para repintar los botones de una vez."""
+# Cuántos anuncios de una empresa marcada se miran para saber su NIF.
+ANUNCIOS_PARA_EL_NIF = 50
+
+
+def marcas_guardadas(con: sqlite3.Connection, tipo: str) -> list[tuple[str, str | None]]:
+    """Las empresas marcadas, como `(clave, NIF)`, para `marcas_de`. `tipo`: «partner» o
+    «favorito».
+
+    El NIF no se guarda al marcar: es el que más traen los anuncios con ese mismo nombre.
+    None si no hay ninguno, o si falta el índice que crea la primera búsqueda y sin el que
+    sería un recorrido de la base entera.
+    """
+    filas = con.execute("SELECT clave, nombre FROM partners" if tipo == "partner" else
+                        "SELECT clave, nombre FROM favoritos WHERE tipo = 'empresa'").fetchall()
+    if not filas or not db.hay_indice(con, db.INDICE_ADJUDICATARIO):
+        return [(f["clave"], None) for f in filas]
+    salida = []
+    for f in filas:
+        nifs = Counter(n for (n,) in con.execute(
+            "SELECT nif_adjudicatario FROM licitaciones WHERE adjudicatario = ?"
+            " AND nif_adjudicatario IS NOT NULL LIMIT ?", (f["nombre"], ANUNCIOS_PARA_EL_NIF))
+            if len(n) >= LARGO_NIF)
+        salida.append((f["clave"], nifs.most_common(1)[0][0] if nifs else None))
+    return salida
+
+
+def marcas_de(guardadas: list[tuple[str, str | None]], variantes, nifs) -> list[str]:
+    """Las claves con las que está marcada una empresa; vacía si no lo está.
+
+    Con todas sus razones sociales y no solo con la que se enseña, que cambia con el
+    ámbito: Inetum, marcada en tus perfiles, dejaba de ser partner en «Toda la IT», donde se
+    titula «INETUM ESPAÑA, S.A. (IECISA-…)». Y con su NIF, porque en un ámbito puede salir
+    solo con una razón social que no es la guardada. A una UTE el NIF no le vale: se publica
+    a veces con el de una de sus socias, y la UTE no es la socia.
+    """
+    claves = {normalizar_empresa(v) for v in variantes}
+    nifs = set() if all(_es_ute(v) for v in variantes) else set(nifs)
+    return [clave for clave, nif in guardadas if clave in claves or nif in nifs]
+
+
+def _claves_a_quitar(clave: str, claves: list[str] | None) -> list[tuple[str]]:
+    return [(c,) for c in {clave, *(claves or [])}]
+
+
+def fijar_favorito(con: sqlite3.Connection, tipo: str, nombre: str, favorito: bool,
+                   claves: list[str] | None = None) -> dict:
+    """Añade o quita un favorito. Devuelve todos, para repintar los botones de una vez.
+
+    `claves`: al quitar una empresa, las otras con las que está marcada (`marcas_de`)."""
     if tipo not in TIPOS_FAVORITO:
         raise ValueError(f"tipo no válido: {tipo}. Válidos: {', '.join(TIPOS_FAVORITO)}")
     clave = clave_favorito(tipo, nombre)
@@ -52,7 +101,8 @@ def fijar_favorito(con: sqlite3.Connection, tipo: str, nombre: str, favorito: bo
                ON CONFLICT(tipo, clave) DO UPDATE SET nombre = excluded.nombre""",
             (tipo, clave, nombre.strip(), db.ahora()))
     else:
-        con.execute("DELETE FROM favoritos WHERE tipo = ? AND clave = ?", (tipo, clave))
+        con.executemany("DELETE FROM favoritos WHERE tipo = ? AND clave = ?",
+                        [(tipo, *c) for c in _claves_a_quitar(clave, claves)])
     con.commit()
     return favoritos(con)
 
@@ -70,8 +120,11 @@ def partners(con: sqlite3.Connection) -> list[dict]:
         "SELECT clave, nombre FROM partners ORDER BY nombre COLLATE NOCASE")]
 
 
-def fijar_partner(con: sqlite3.Connection, nombre: str, partner: bool) -> list[dict]:
-    """Marca o desmarca una empresa como partner. Devuelve todos, para repintar."""
+def fijar_partner(con: sqlite3.Connection, nombre: str, partner: bool,
+                  claves: list[str] | None = None) -> list[dict]:
+    """Marca o desmarca una empresa como partner. Devuelve todos, para repintar.
+
+    `claves`: al desmarcar, las otras con las que está marcada (`marcas_de`)."""
     clave = normalizar_empresa(nombre)
     if not clave:
         raise ValueError("falta el nombre")
@@ -81,7 +134,8 @@ def fijar_partner(con: sqlite3.Connection, nombre: str, partner: bool) -> list[d
                ON CONFLICT(clave) DO UPDATE SET nombre = excluded.nombre""",
             (clave, nombre.strip(), db.ahora()))
     else:
-        con.execute("DELETE FROM partners WHERE clave = ?", (clave,))
+        con.executemany("DELETE FROM partners WHERE clave = ?",
+                        _claves_a_quitar(clave, claves))
     con.commit()
     return partners(con)
 
@@ -153,13 +207,15 @@ def _enlazar_por_nif(filas, claves: dict[str, str | None]):
     return canonica
 
 
-def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
+def _ranking_empresas(filas, limite: int, *,
+                      para_marcar: bool = False) -> tuple[list[dict], int]:
     """Agrupa por empresa —con sus variantes de razón social y NIF/CIF— y ordena.
 
     Lo comparten la pestaña Adjudicatarios y el bloque «Quién gana» de la Analítica: si
     cada uno agrupara a su manera, la misma empresa saldría con dos cifras distintas.
     Si dos variantes distintas comparten NIF/CIF (`nif_adjudicatario`), se fusionan en la
     misma empresa aunque hayan cambiado de denominación o usen abreviaturas.
+    Con `para_marcar`, cada una lleva sus `variantes` y su `nombre_marca`.
     """
     claves: dict[str, str | None] = {}
     filas_lista = list(filas)
@@ -185,7 +241,7 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
             clave = canonica(clave)
             entrada = agrupado.setdefault(
                 clave, {"empresa": nombre, "contratos": 0, "importe": 0.0,
-                        "organos": set(), "variantes": set(), "nifs": set(), "_importes": {},
+                        "organos": set(), "variantes": Counter(), "nifs": set(), "_importes": {},
                         "_organo_g": {}}
             )
             if g is None:
@@ -210,7 +266,7 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
                 previo_o = entrada["_organo_g"].get(g)
                 if previo_o is None or orden > previo_o[0]:
                     entrada["_organo_g"][g] = (orden, f["organo"])
-            entrada["variantes"].add(nombre)
+            entrada["variantes"][nombre] += 1
             if nif:
                 entrada["nifs"].add(nif)
 
@@ -224,10 +280,15 @@ def _ranking_empresas(filas, limite: int) -> tuple[list[dict], int]:
         importes = datos.pop("_importes")
         if importes:
             datos["importe"] = sum(importes.values())
-        datos.pop("variantes")
         salida.append(datos)
     salida.sort(key=lambda d: (-d["contratos"], -d["importe"]))
-    return salida[:limite], len(salida)
+    elegidas = salida[:limite]
+    for datos in elegidas:
+        variantes = datos.pop("variantes")
+        if para_marcar:
+            datos["variantes"] = sorted(variantes)
+            datos["nombre_marca"] = nombre_para_marcar(variantes)
+    return elegidas, len(salida)
 
 
 def competencia(con: sqlite3.Connection, *, ambito: Ambito | None = None,
@@ -285,7 +346,7 @@ def adjudicatarios(con: sqlite3.Connection, *, ambito: Ambito | None = None,
              {entrada} AND l.adjudicatario IS NOT NULL""",
         params,
     ).fetchall()
-    todas, distintas = _ranking_empresas(filas, len(filas))
+    todas, distintas = _ranking_empresas(filas, len(filas), para_marcar=True)
     buscado = _normalizar_busqueda(q)
     clave_buscada = normalizar_empresa(q) if buscado else None
     elegidas = [

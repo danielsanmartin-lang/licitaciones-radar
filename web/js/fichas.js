@@ -137,13 +137,13 @@ function filaEmpresa(e, ambito) {
       <span><b>${fmtImporte(e.importe)}</b></span>
     </div>`;
   el.querySelector('h3').textContent = e.empresa;
-  el.prepend(botonEstrella('empresa', e.empresa, e.favorito));
+  el.prepend(botonEstrella('empresa', e.nombre_marca, e.favorito, e.favorito_claves));
   // Una UTE con un partner dentro lleva la etiqueta; el botón es para marcar a la empresa.
   if (e.con_partner && !e.partner) {
     el.querySelector('.organo').append(' · ', pildoraPartner(e.con_partner));
   }
   const marca = crear('button', 'marca-partner');
-  alternarPartner(marca, e.empresa, e.partner, ['Partner', '✓ Partner']);
+  alternarPartner(marca, e.nombre_marca, e.partner, ['Partner', '✓ Partner'], e.partner_claves);
   el.querySelector('.cifras').prepend(marca);
   el.addEventListener('click', () => abrirFicha('competidor', e.empresa, ambito));
   return el;
@@ -188,6 +188,10 @@ function pintarOtroAmbito(cont, otro, hayAqui = false) {
 //
 // Empresas y organismos marcados con la estrella: una fila de botones encima de cada
 // listado, y cada uno abre su ficha con el ámbito del listado. Los guarda el servidor.
+//
+// Una empresa se marca con su `nombre_marca`, el que más se publica, y no con el que se
+// enseña, que cambia con el ámbito. `claves`: con cuáles está ya guardada, que pueden ser
+// otras razones sociales suyas; al quitarla se quitan todas.
 
 let favoritosActuales = { empresa: [], organismo: [] };
 const FAVORITOS = {
@@ -225,11 +229,11 @@ function pintarFavoritos(tipo) {
   }
 }
 
-async function cambiarFavorito(tipo, nombre, favorito) {
+async function cambiarFavorito(tipo, nombre, favorito, claves) {
   const r = await fetch('/api/favoritos', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tipo, nombre, favorito }),
+    body: JSON.stringify({ tipo, nombre, favorito, claves }),
   });
   const d = await r.json();
   if (!r.ok) throw new Error(d.error || 'No se ha podido guardar el favorito.');
@@ -238,7 +242,7 @@ async function cambiarFavorito(tipo, nombre, favorito) {
 }
 
 // La estrella de cada fila. No abre la ficha: la fila sí.
-function botonEstrella(tipo, nombre, activo) {
+function botonEstrella(tipo, nombre, activo, claves = []) {
   const b = crear('button', 'estrella');
   let marcado = Boolean(activo);
   const pintar = () => {
@@ -252,7 +256,7 @@ function botonEstrella(tipo, nombre, activo) {
   b.addEventListener('click', async (e) => {
     e.stopPropagation();
     try {
-      await cambiarFavorito(tipo, nombre, !marcado);
+      await cambiarFavorito(tipo, nombre, !marcado, claves);
       marcado = !marcado;
       pintar();
       avisarToast(marcado ? 'Añadido a favoritos' : 'Quitado de favoritos');
@@ -297,11 +301,11 @@ function pintarPartners() {
   }
 }
 
-async function cambiarPartner(nombre, partner) {
+async function cambiarPartner(nombre, partner, claves) {
   const r = await fetch('/api/partners', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nombre, partner }),
+    body: JSON.stringify({ nombre, partner, claves }),
   });
   const d = await r.json();
   if (!r.ok) throw new Error(d.error || 'No se ha podido guardar el partner.');
@@ -311,7 +315,7 @@ async function cambiarPartner(nombre, partner) {
 
 // Un botón que marca o desmarca a la empresa. `textos`: [sin marcar, marcado]. No abre
 // la ficha, aunque esté dentro de una fila que sí la abre.
-function alternarPartner(b, nombre, activo, textos) {
+function alternarPartner(b, nombre, activo, textos, claves = []) {
   let marcado = Boolean(activo);
   const pintar = () => {
     b.textContent = marcado ? textos[1] : textos[0];
@@ -324,7 +328,7 @@ function alternarPartner(b, nombre, activo, textos) {
   b.onclick = async (ev) => {
     ev.stopPropagation();
     try {
-      await cambiarPartner(nombre, !marcado);
+      await cambiarPartner(nombre, !marcado, claves);
       marcado = !marcado;
       pintar();
       avisarToast(marcado ? 'Marcada como partner' : 'Quitada de los partners');
@@ -333,8 +337,8 @@ function alternarPartner(b, nombre, activo, textos) {
 }
 
 // El botón de la cabecera de la ficha. `nombre` es el de la ficha y no el pulsado: en la
-// de una empresa, la razón social más larga de las que se juntan.
-function pintarFavoritoFicha(tipoFicha, nombre, activo) {
+// de una empresa, su `nombre_marca`.
+function pintarFavoritoFicha(tipoFicha, nombre, activo, claves = []) {
   const tipo = tipoFicha === 'organismo' ? 'organismo' : 'empresa';
   const b = $(`${tipoFicha}-favorito`);
   let marcado = Boolean(activo);
@@ -347,7 +351,7 @@ function pintarFavoritoFicha(tipoFicha, nombre, activo) {
   b.hidden = false;
   b.onclick = async () => {
     try {
-      await cambiarFavorito(tipo, nombre, !marcado);
+      await cambiarFavorito(tipo, nombre, !marcado, claves);
       marcado = !marcado;
       pintar();
       avisarToast(marcado ? 'Añadido a favoritos' : 'Quitado de favoritos');
@@ -509,10 +513,11 @@ async function cargarFicha() {
     cont.appendChild(crear('p', 'vacio', `${d.error} Prueba con otro ámbito en el desplegable.`));
     return;
   }
-  pintarFavoritoFicha(f.tipo, f.tipo === 'organismo' ? d.organo : d.empresa, d.favorito);
+  pintarFavoritoFicha(f.tipo, f.tipo === 'organismo' ? d.organo : d.nombre_marca, d.favorito,
+                      d.favorito_claves);
   if (f.tipo === 'competidor') {
-    alternarPartner($('competidor-partner'), d.empresa, d.partner,
-                    ['Marcar como partner', '✓ Partner']);
+    alternarPartner($('competidor-partner'), d.nombre_marca, d.partner,
+                    ['Marcar como partner', '✓ Partner'], d.partner_claves);
   }
   if (f.tipo === 'organismo') pintarFichaOrganismo(cont, d, f.ambito);
   else pintarFichaCompetidor(cont, d, f.ambito);

@@ -14,14 +14,12 @@ from datetime import date
 
 from .. import db
 from ..model import normalizar
-from ._comun import _GRUPO, _palabras_empresa, claves_partner, FIN_SQL, partners_de
+from ._comun import (_GRUPO, _palabras_empresa, claves_partner, FIN_SQL, LARGO_NIF,
+                     partners_de)
 
 # Lo de cada juego de partners, hasta que cambie la base: son medio segundo, y lo piden la
 # Bandeja, cada ficha y Vencimientos.
 _MEMO_PARTNERS: dict = {}
-# Un NIF de verdad tiene nueve caracteres. Los hay de relleno («0», «-»), que juntarían a
-# organismos que no tienen nada que ver.
-LARGO_NIF = 9
 
 
 def _firma_partners(con, partners: list) -> tuple:
