@@ -221,7 +221,7 @@ class TestVentanaDeVencimiento(unittest.TestCase):
     def _sqlite_fecha(self, *modificadores) -> str:
         """La frontera se pregunta al mismo motor que la calcula en la consulta;
         sumar meses a mano en Python daría un día distinto a fin de mes."""
-        args = ", ".join(f"'{m}'" for m in ("now",) + modificadores)
+        args = ", ".join(f"'{m}'" for m in ("now", "localtime") + modificadores)
         return self.con.execute(f"SELECT date({args})").fetchone()[0]
 
     def _añadir(self, nombre: str, fin: str | None, *, perfiles=("p",)):
@@ -397,7 +397,7 @@ class TestProspeccion(unittest.TestCase):
         self.dir.cleanup()
 
     def _fecha(self, mod: str) -> str:
-        return self.con.execute("SELECT date('now', ?)", (mod,)).fetchone()[0]
+        return self.con.execute("SELECT date('now', 'localtime', ?)", (mod,)).fetchone()[0]
 
     def _añadir(self, nombre, *, fin=None, perfil="p", expediente=None, adjudicada=None,
                 publicada="2024-01-10", organo="Órgano", nif="Q1"):

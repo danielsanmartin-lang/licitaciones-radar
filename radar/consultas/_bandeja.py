@@ -163,7 +163,7 @@ def _condiciones(
     if cierran_en_dias is not None:
         where.append(
             "substr(l.fecha_limite_presentacion, 1, 10) "
-            "BETWEEN date('now') AND date('now', ?)"
+            "BETWEEN date('now', 'localtime') AND date('now', 'localtime', ?)"
         )
         params.append(f"+{int(cierran_en_dias)} day")
     if con_plazo:
@@ -356,7 +356,7 @@ def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa,
     # filtrar por anuncio no parte ninguna tarjeta.
     if sda == SDA_VIGENTES:
         where.append("l.sda = 1 AND (l.fecha_limite_presentacion IS NULL"
-                     " OR substr(l.fecha_limite_presentacion, 1, 10) >= date('now'))")
+                     " OR substr(l.fecha_limite_presentacion, 1, 10) >= date('now', 'localtime'))")
     elif sda == SDA_SIN:
         where.append("COALESCE(l.sda, 0) = 0")
     elif sda:
@@ -590,10 +590,10 @@ def bandeja(
                           AND l.estado IN ({_CERRADOS_SQL})
                        THEN MIN(-1, COALESCE(
                               CAST(julianday(substr(l.fecha_publicacion, 1, 10))
-                                   - julianday('now') AS INTEGER), -99999))
+                                   - julianday('now', 'localtime') AS INTEGER), -99999))
                      WHEN l.fecha_limite_presentacion IS NULL THEN 9999
                      ELSE CAST(julianday(substr(l.fecha_limite_presentacion, 1, 10))
-                               - julianday('now') AS INTEGER)
+                               - julianday('now', 'localtime') AS INTEGER)
                    END AS orden_urgencia,
                    COUNT(*) OVER (PARTITION BY {_GRUPO}) AS anuncios,
                    MIN(l.fecha_publicacion) OVER (PARTITION BY {_GRUPO})
@@ -788,7 +788,7 @@ def _sin_revisar_por_expediente(con) -> list[dict]:
         f"""SELECT clave, id,
                    CASE WHEN limite IS NULL AND cerrada AND NOT viva THEN 'vencidas'
                         WHEN limite IS NULL THEN 'sin_fecha'
-                        WHEN limite < date('now') THEN 'vencidas'
+                        WHEN limite < date('now', 'localtime') THEN 'vencidas'
                         ELSE 'en_plazo' END AS plazo
               FROM (
                    SELECT e.clave, e.id,
