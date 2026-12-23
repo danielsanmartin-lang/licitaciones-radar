@@ -88,7 +88,8 @@ def _ventana(con, periodo: str) -> dict:
         if marca is None:
             return {"vacia": True}
         return {"desde_id": marca, "hasta_id": None, "cuando": cuando}
-    corte = con.execute("SELECT date('now', ?)", (f"-{DIAS_PERIODO[periodo]} day",)).fetchone()[0]
+    corte = con.execute("SELECT date('now', 'localtime', ?)",
+                        (f"-{DIAS_PERIODO[periodo]} day",)).fetchone()[0]
     return {"corte": corte}
 
 
@@ -126,7 +127,8 @@ def _total_un_anio_antes(con, periodo: str) -> dict:
     algo al lado: si hace un año fueron 4, es que algo pasa.
     """
     desde, hasta = con.execute(
-        "SELECT date('now', ?, '-1 year'), date('now', '-1 year', '+1 day')",
+        "SELECT date('now', 'localtime', ?, '-1 year'),"
+        "       date('now', 'localtime', '-1 year', '+1 day')",
         (f"-{DIAS_PERIODO[periodo]} day",)).fetchone()
     total = con.execute(
         f"""SELECT COUNT(DISTINCT {_GRUPO})

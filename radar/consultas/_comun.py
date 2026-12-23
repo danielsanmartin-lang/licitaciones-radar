@@ -140,17 +140,21 @@ _CERRADOS_SQL = ", ".join(f"'{e}'" for e in (*ESTADOS_CERRADOS, ESTADO_ANULADA))
 # expresión para la Bandeja, sus contadores y la Analítica, por lo mismo que
 # `_condiciones()`: cuando cada sitio escribía la suya, acababan contando cosas distintas.
 #
+# «Hoy», aquí y en todas las consultas, es `date('now', 'localtime')`: sin el segundo es el
+# día de UTC, y en España de madrugada todavía es ayer. Lo comprueba `test_dia_local`.
+#
 # Un anuncio previo, además, deja de estar abierto en cuanto su expediente tiene otro
 # anuncio —el de licitación—: desde entonces lo que dice si se puede ofertar es ese, con
 # su plazo, y el previo solo anunciaba que llegaría. Sin esto, el previo de junio de la
 # «Estrategia de Cultura en Alfabetización mediática y ciberseguridad» de Castilla-La
 # Mancha seguía en la Bandeja como abierto y «sin plazo» con el contrato ya adjudicado.
 _PLAZO_SIN_VENCER = (
-    "(substr(l.fecha_limite_presentacion, 1, 10) >= date('now')"
+    "(substr(l.fecha_limite_presentacion, 1, 10) >= date('now', 'localtime')"
     " OR (l.fecha_limite_presentacion IS NULL"
     f"     AND COALESCE(l.estado, '') NOT IN ({_CERRADOS_SQL})"
     "     AND (l.fecha_publicacion IS NULL"
-    f"         OR substr(l.fecha_publicacion, 1, 10) >= date('now', '-{DIAS_ABIERTA_SIN_PLAZO} day'))"
+    "         OR substr(l.fecha_publicacion, 1, 10) >="
+    f"            date('now', 'localtime', '-{DIAS_ABIERTA_SIN_PLAZO} day'))"
     f"     AND NOT (l.estado = '{ESTADO_PREVIO}' AND l.clave_grupo IS NOT NULL"
     "              AND EXISTS (SELECT 1 FROM licitaciones o"
     "                           WHERE o.clave_grupo = l.clave_grupo"
@@ -361,8 +365,8 @@ def anotar_partners(con, items: list[dict], campo: str = "adjudicatario") -> lis
 #
 # Sin `substr()`: el `+1 day` del extremo superior es lo que conserva su semántica,
 # porque las fechas pueden traer hora: '2027-02-11T10:00' vence el 11 de febrero y tiene
-# que entrar en la ventana que acaba ese día. El `>= date('now')` descarta además los
-# nulos por sí solo.
+# que entrar en la ventana que acaba ese día. El `>=` de hoy descarta además los nulos por
+# sí solo.
 #
 # Antes la columna se comparaba desnuda para que SQLite usara `idx_lic_fin`: cuando las
 # ventanas se contaban sobre la tabla entera, envolverla costaba 4,7 s la lista y 19,2 s

@@ -126,7 +126,7 @@ def otras(
                        CASE
                          WHEN f.fecha_limite_presentacion IS NULL THEN 9999
                          ELSE CAST(julianday(substr(f.fecha_limite_presentacion, 1, 10))
-                                   - julianday('now') AS INTEGER)
+                                   - julianday('now', 'localtime') AS INTEGER)
                        END AS orden_urgencia,
                        COUNT(*) OVER (PARTITION BY g) AS anuncios,
                        MIN(f.fecha_publicacion) OVER (PARTITION BY g) AS primera_publicacion,

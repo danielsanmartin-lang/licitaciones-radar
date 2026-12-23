@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
 
     def _sqlite_fecha(self, *modificadores) -> str:
         """La frontera se pregunta al mismo motor que la calcula en la consulta."""
-        args = ", ".join(f"'{m}'" for m in ("now",) + modificadores)
+        args = ", ".join(f"'{m}'" for m in ("now", "localtime") + modificadores)
         return self.con.execute(f"SELECT date({args})").fetchone()[0]
 
     def _añadir(self, nombre: str, *, perfiles=("p",), puntuacion=3.0, **campos) -> int:

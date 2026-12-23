@@ -17,8 +17,8 @@ from ._comun import (_entrada_expedientes, _GRUPO, _normalizar_busqueda, Ambito,
 
 
 EN_VENTANA = (
-    f"{FIN_SQL} >= date('now')"
-    f" AND {FIN_SQL} < date('now', ?, '+1 day')"
+    f"{FIN_SQL} >= date('now', 'localtime')"
+    f" AND {FIN_SQL} < date('now', 'localtime', ?, '+1 day')"
 )
 
 # Cuánto se fía uno de cada fecha de fin: dentro de un expediente manda la publicada
@@ -231,13 +231,13 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     # Las fronteras las calcula SQLite y no Python, para que sean las mismas fechas que
     # el calendario de renovaciones (`EN_VENTANA`): sumar meses no es trivial en el 31
     # de enero, y dos aritméticas distintas acaban discrepando en un día.
-    hoy = con.execute("SELECT date('now')").fetchone()[0]
+    hoy = con.execute("SELECT date('now', 'localtime')").fetchone()[0]
     ventanas = sorted({*VENTANAS_VENCIMIENTO, int(meses)})
-    limites = {m: con.execute("SELECT date('now', ?)", (f"+{m} months",)).fetchone()[0]
+    limites = {m: con.execute("SELECT date('now', 'localtime', ?)", (f"+{m} months",)).fetchone()[0]
                for m in ventanas}
-    desde_vencidos = con.execute("SELECT date('now', ?)",
+    desde_vencidos = con.execute("SELECT date('now', 'localtime', ?)",
                                  (f"-{MESES_VENCIDOS} months",)).fetchone()[0]
-    desde_sin_fecha = con.execute("SELECT date('now', ?)",
+    desde_sin_fecha = con.execute("SELECT date('now', 'localtime', ?)",
                                   (f"-{ANIOS_SIN_FECHA} years",)).fetchone()[0]
     hoy_d = date.fromisoformat(hoy)
 

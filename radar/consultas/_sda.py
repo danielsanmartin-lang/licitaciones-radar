@@ -107,7 +107,7 @@ def sda_vigentes(con: sqlite3.Connection) -> list[dict]:
     Primero los que son de ciberseguridad por su título; después, los que la tienen en
     algún lote. Dentro de cada grupo, el que antes deja de admitir empresas.
     """
-    hoy = con.execute("SELECT date('now')").fetchone()[0]
+    hoy = con.execute("SELECT date('now', 'localtime')").fetchone()[0]
     expedientes = []
     for anuncios in _anuncios_sda(con).values():
         if any(a["estado"] == ESTADO_ANULADA for a in anuncios):

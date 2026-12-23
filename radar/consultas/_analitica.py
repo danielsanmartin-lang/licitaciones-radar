@@ -216,7 +216,7 @@ def _corte_de_datos(con) -> str | None:
     """
     return con.execute(
         "SELECT MAX(fecha_publicacion) FROM licitaciones"
-        " WHERE fecha_publicacion <= date('now', '+1 day')").fetchone()[0]
+        " WHERE fecha_publicacion <= date('now', 'localtime', '+1 day')").fetchone()[0]
 
 
 def _filas_calendario(con, ambito, desde, hasta) -> list:
@@ -234,7 +234,7 @@ def _bloque_calendario(con, ambito, desde, hasta) -> dict:
     expedientes de media). Eso es lo que decide cuándo hay que estar preparado, y sale
     del mes de PRIMERA publicación del expediente, no del último anuncio.
 
-    El corte de cobertura sale de `_corte_de_datos` y NO de `date('now')`: si el usuario no
+    El corte de cobertura sale de `_corte_de_datos` y NO de la fecha de hoy: si el usuario no
     ingesta durante una semana, el número de días con datos baja solo y la pestaña lo
     confiesa sin que nadie tenga que programarlo.
     """

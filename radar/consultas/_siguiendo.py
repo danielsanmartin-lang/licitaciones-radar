@@ -35,7 +35,7 @@ def _vencimientos_seguidos_vigentes(con) -> int:
     número y el grupo no puedan discrepar; sin nada seguido no se calcula nada."""
     if not con.execute("SELECT 1 FROM prospeccion WHERE estado = 'siguiendo' LIMIT 1").fetchone():
         return 0
-    hoy = con.execute("SELECT date('now')").fetchone()[0]
+    hoy = con.execute("SELECT date('now', 'localtime')").fetchone()[0]
     return sum(1 for e in _expedientes_prospeccion(con, None)
                if e["prospeccion"]["estado"] == "siguiendo"
                and (not e["fecha_fin"] or e["fecha_fin"][:10] >= hoy))
@@ -49,7 +49,7 @@ def vencimientos_seguidos(con) -> list[dict]:
     """
     expedientes = _expedientes_prospeccion(con, None)
     _marcar_renovaciones(expedientes)
-    hoy = date.fromisoformat(con.execute("SELECT date('now')").fetchone()[0])
+    hoy = date.fromisoformat(con.execute("SELECT date('now', 'localtime')").fetchone()[0])
     seguidos = [e for e in expedientes if e["prospeccion"]["estado"] == "siguiendo"]
     for e in seguidos:
         e["dias_para_vencer"] = ((date.fromisoformat(e["fecha_fin"][:10]) - hoy).days
