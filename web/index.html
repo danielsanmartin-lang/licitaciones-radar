@@ -203,6 +203,18 @@
     </div>
   </div>
 
+  <!-- El resumen de la última búsqueda, el mismo que sale al abrir. Se abre al pulsar
+       «última búsqueda» en la barra lateral y lo rellena `pintarVentanaBusqueda()`. Va antes
+       que los avisos: si coinciden, los avisos quedan encima. -->
+  <div id="ventana-busqueda" class="adjudicadas" role="dialog" aria-modal="true"
+       aria-labelledby="ventana-busqueda-titulo" hidden>
+    <div class="adjudicadas-caja">
+      <h2 id="ventana-busqueda-titulo">Última búsqueda</h2>
+      <div id="ventana-busqueda-cuerpo"></div>
+      <button id="ventana-busqueda-cerrar" class="boton-pri">Cerrar</button>
+    </div>
+  </div>
+
   <!-- Los avisos al entrar: las llamadas que tocan hoy, lo que sigues y ha cambiado (plazo, documentos,
        rectificación, anulación) o se ha adjudicado, y las relicitaciones esperadas cuya
        ventana se abre. Solo se quita con «OK», que apunta lo enseñado para
@@ -287,11 +299,13 @@
         <button class="tab" role="tab" aria-selected="false" aria-controls="vista-versiones"
                 data-vista="versiones"><span class="tab-ico tono-gris"><svg class="ico" aria-hidden="true"><use href="#ico-reloj"/></svg></span><span class="tab-txt">Historial de versiones</span></button>
         <!-- El estado del radar, que antes ocupaba la cabecera y el pie de página: cuándo
-             fue la última búsqueda (o por dónde va la que está en marcha), cómo fue cada
+             fue la última búsqueda (o por dónde va la que está en marcha; al pulsarlo, qué
+             trajo), cómo fue cada
              fuente y en qué versión estás. -->
         <div class="lateral-estado-fila">
           <div class="estado">
-            <span id="ultima-busqueda"></span>
+            <button id="ultima-busqueda" class="ultima-busqueda" type="button"
+                    title="Ver qué trajo la última búsqueda" aria-haspopup="dialog"></button>
             <span id="salud"></span>
             <span id="version-app"></span>
           </div>

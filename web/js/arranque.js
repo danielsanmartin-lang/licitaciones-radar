@@ -442,21 +442,30 @@ function avisarIcono(n) {
 // temporizadores de una página que no se ve. Aquí solo se está atento a dos cosas:
 //   - si hay una búsqueda en marcha que nadie está vigilando —la ha lanzado el servidor,
 //     la tarea de las mañanas o `start.command`—, se vigila, para que la cabecera cuente
-//     cómo va y al terminar salga «Búsqueda terminada: N nuevas»;
+//     cómo va y al terminar salga «Búsqueda terminada: N nuevas». Si ha empezado y
+//     terminado entre dos miradas —sin novedades dura un segundo—, se cuenta igual;
 //   - cada pocos minutos se refrescan las cifras y el número del icono.
 // Nada de esto corre con la pantalla de arranque delante: ahí ya se está esperando.
 const SEGUNDOS_ENTRE_MIRADAS = 60;
 const MIRADAS_POR_REFRESCO = 5;
 let miradas = 0;
-setInterval(async () => {
+async function mirarSiHaBuscado() {
   if (enArranque || vigilancia) return;
   const d = await estadoBusqueda();
   if (d && d.en_marcha) {
     vigilarBusqueda();
     return;
   }
+  if (d && d.ultima_busqueda) {
+    if (busquedaAtendida === null) busquedaAtendida = d.ultima_busqueda;
+    if (d.ultima_busqueda !== busquedaAtendida) {
+      await trasLaBusqueda(d.ultima_busqueda);
+      return;
+    }
+  }
   if (++miradas % MIRADAS_POR_REFRESCO === 0) cargarResumen();
-}, SEGUNDOS_ENTRE_MIRADAS * 1000);
+}
+setInterval(mirarSiHaBuscado, SEGUNDOS_ENTRE_MIRADAS * 1000);
 
 // Lo llama la ventana de macOS al pulsar el aviso de «N licitaciones nuevas»: la
 // Bandeja con solo lo nuevo, que es lo que el aviso acaba de contar.

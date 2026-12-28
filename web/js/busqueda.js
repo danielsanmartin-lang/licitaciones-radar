@@ -227,6 +227,25 @@ function ocultarProgresoBusqueda() {
 // intervalos sobre el mismo estado se pisarían el botón.
 let vigilancia = null;
 
+// La última búsqueda de la que esta página ya ha dado cuenta. Con ella se descubren las que
+// lanza el servidor y duran menos de lo que se tarda en mirar (ver `mirarSiHaBuscado`).
+let busquedaAtendida = null;
+
+// Ha terminado una búsqueda: se recarga lo que se está viendo y se cuenta qué ha traído.
+async function trasLaBusqueda(cuando) {
+  busquedaAtendida = cuando;
+  // Lo primero: si está abierta, es lo que se está mirando.
+  if (!$('ventana-busqueda').hidden) pintarVentanaBusqueda();
+  await cargarResumen();
+  await cargarLista();
+  // Si la pantalla de arranque ya no está —se entró sin esperar, o es la búsqueda
+  // de «Buscar ahora»—, nadie más va a contar lo que ha traído.
+  if (!enArranque) avisarBusquedaTerminada();
+  if (vistaActual === 'resumen') cargarResumenVista();
+  if (vistaActual === 'hoy') cargarHoy();
+  if (vistaActual === 'sda') cargarSda();
+}
+
 function vigilarBusqueda() {
   if (vigilancia) return vigilancia;
   let cumplir;
@@ -234,6 +253,8 @@ function vigilarBusqueda() {
   const btn = $('buscar-ahora');
   seVioEnMarcha = false;
   ticsVigilando = 0;
+  // Al segundo, como las fechas del servidor, que es esta misma máquina.
+  const desde = Math.floor(Date.now() / 1000) * 1000;
   // El aviso de la búsqueda anterior ya no vale: va a haber otro.
   $('busqueda-terminada').hidden = true;
 
@@ -295,15 +316,10 @@ function vigilarBusqueda() {
     ocultarProgresoBusqueda();
     btn.disabled = false;
     etiquetaBoton('Buscar ahora');
-    if (seVioEnMarcha) {
-      await cargarResumen();
-      await cargarLista();
-      // Si la pantalla de arranque ya no está —se entró sin esperar, o es la búsqueda
-      // de «Buscar ahora»—, nadie más va a contar lo que ha traído.
-      if (!enArranque) avisarBusquedaTerminada();
-      if (vistaActual === 'resumen') cargarResumenVista();
-      if (vistaActual === 'hoy') cargarHoy();
-      if (vistaActual === 'sda') cargarSda();
+    // Sin novedades en las fuentes la búsqueda dura un segundo, menos que el primer tic: no
+    // se la llega a ver en marcha, y hay que recargar y avisar igual.
+    if (seVioEnMarcha || Date.parse(d.ultima_busqueda) >= desde) {
+      await trasLaBusqueda(d.ultima_busqueda);
     }
     // Lo último, y después de recargar: quien espera la promesa destapa la bandeja ya
     // con lo que se acaba de traer, no con lo de ayer rellenándose a la vista.

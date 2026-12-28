@@ -108,6 +108,113 @@ class TestUltimaBusqueda(Base):
         self.assertEqual([f["fuente"] for f in fallos], ["placsp:licitaciones"])
 
 
+class TestUltimaPublicacion(Base):
+    """Cuándo publicó por última vez cada fuente, y si ha publicado algo desde la anterior."""
+
+    def buscar(self, dia, **frescuras):
+        """Una búsqueda a las 10:00 de ese día de diciembre. `None` es que la fuente falló."""
+        inicio, fin = f"2026-12-{dia:02}T10:00:00+00:00", f"2026-12-{dia:02}T10:01:00+00:00"
+        b = db.abrir_busqueda(self.con)
+        for clave, frescura in frescuras.items():
+            log = db.abrir_ingest(self.con, clave.replace("__", ":"))
+            db.cerrar_ingest(self.con, log, frescura=frescura,
+                             error=None if frescura else "ErrorRed: sin conexión")
+            self.con.execute("UPDATE ingest_log SET iniciado_en = ?, terminado_en = ?"
+                             " WHERE id = ?", (inicio, fin, log))
+        db.cerrar_busqueda(self.con, b, "completa")
+        self.con.execute("UPDATE busquedas SET iniciada = ?, terminada = ?"
+                         " WHERE id = (SELECT MAX(id) FROM busquedas)", (inicio, fin))
+        self.con.commit()
+
+    def publicacion(self):
+        return {p["fuente"]: p for p in
+                self.resumen("busqueda")["busqueda"]["publicacion"]}
+
+    def test_dice_cuando_publico_cada_fuente_y_en_el_orden_de_siempre(self):
+        self.buscar(28, catalunya="2026-12-28T09:00:07.921Z",
+                    placsp__agregadas="2026-12-28T03:00:30.821+01:00",
+                    placsp__licitaciones="2026-12-27T20:02:12.829+01:00")
+        lista = self.resumen("busqueda")["busqueda"]["publicacion"]
+        self.assertEqual([(p["nombre"], p["publicado"]) for p in lista], [
+            ("PLACSP", "2026-12-27T20:02:12.829+01:00"),
+            ("PLACSP (comunidades autónomas)", "2026-12-28T03:00:30.821+01:00"),
+            ("Cataluña", "2026-12-28T09:00:07.921Z"),
+        ])
+
+    def test_la_primera_vez_todo_es_nuevo(self):
+        self.buscar(28, catalunya="2026-12-28T09:00:07.921Z")
+        self.assertTrue(self.publicacion()["catalunya"]["nueva"])
+
+    def test_distingue_la_que_ha_publicado_de_la_que_sigue_igual(self):
+        self.buscar(27, catalunya="2026-12-27T09:00:07.698Z",
+                    placsp__licitaciones="2026-12-27T20:02:12.829+01:00")
+        self.buscar(28, catalunya="2026-12-28T09:00:07.921Z",
+                    placsp__licitaciones="2026-12-27T20:02:12.829+01:00")
+        p = self.publicacion()
+        self.assertTrue(p["catalunya"]["nueva"])
+        self.assertFalse(p["placsp:licitaciones"]["nueva"])
+
+    def test_el_mismo_instante_escrito_de_otra_manera_no_es_nuevo(self):
+        self.buscar(27, catalunya="2026-12-27T10:00:00+01:00")
+        self.buscar(28, catalunya="2026-12-27T09:00:00Z")
+        self.assertFalse(self.publicacion()["catalunya"]["nueva"])
+
+    def test_no_se_compara_con_una_busqueda_que_fallo(self):
+        """La que falló pudo ver la fecha nueva sin llegar a traer nada."""
+        self.buscar(26, catalunya="2026-12-26T09:00:00Z")
+        self.buscar(27, catalunya="2026-12-27T09:00:00Z")
+        self.con.execute("UPDATE ingest_log SET ok = 0, error = 'atascada: sin avanzar'"
+                         " WHERE id = (SELECT MAX(id) FROM ingest_log)")
+        self.buscar(28, catalunya="2026-12-27T09:00:00Z")
+        self.assertTrue(self.publicacion()["catalunya"]["nueva"])
+
+    def test_la_que_falla_y_la_que_no_lo_dice_no_salen(self):
+        self.buscar(28, placsp__licitaciones=None, catalunya="2026-12-28T09:00:07.921Z")
+        self.con.execute("INSERT INTO ingest_log (fuente, iniciado_en, terminado_en, ok)"
+                         " VALUES ('ted', '2026-12-28T10:00:00+00:00',"
+                         "         '2026-12-28T10:00:01+00:00', 1)")
+        self.assertEqual(list(self.publicacion()), ["catalunya"])
+
+    def test_solo_en_la_ultima_busqueda(self):
+        """En los periodos de calendario no hay una búsqueda de la que hablar."""
+        self.buscar(28, catalunya="2026-12-28T09:00:07.921Z")
+        self.assertIsNone(self.resumen("semana")["busqueda"])
+
+
+class TestCuandoFueLaUltimaBusqueda(Base):
+    """La hora de la barra lateral, que al pulsarla abre el resumen: tienen que coincidir."""
+
+    def ingesta(self, terminado, ok=1):
+        self.con.execute("INSERT INTO ingest_log (fuente, iniciado_en, terminado_en, ok)"
+                         " VALUES ('ted', '2026-12-28T08:00:00+00:00', ?, ?)", (terminado, ok))
+
+    def busqueda(self, terminada, motivo):
+        self.con.execute("INSERT INTO busquedas (iniciada, terminada, id_desde, id_hasta,"
+                         " motivo) VALUES ('2026-12-28T08:00:00+00:00', ?, 0, 0, ?)",
+                         (terminada, motivo))
+
+    def test_sin_ninguna(self):
+        self.assertIsNone(consultas._ultima_busqueda(self.con))
+
+    def test_es_cuando_acaba_la_busqueda_y_no_la_ultima_descarga(self):
+        self.ingesta("2026-12-28T08:26:25+00:00")
+        self.busqueda("2026-12-28T08:28:19+00:00", "completa")
+        self.assertEqual(consultas._ultima_busqueda(self.con), "2026-12-28T08:28:19+00:00")
+        self.assertEqual(self.resumen("busqueda")["busqueda"]["terminada"],
+                         consultas._ultima_busqueda(self.con))
+
+    def test_una_busqueda_en_la_que_fallo_todo_no_cuenta(self):
+        self.ingesta("2026-12-28T08:26:25+00:00")
+        self.ingesta("2026-12-28T10:00:00+00:00", ok=0)
+        self.busqueda("2026-12-28T10:00:01+00:00", "con_errores")
+        self.assertEqual(consultas._ultima_busqueda(self.con), "2026-12-28T08:26:25+00:00")
+
+    def test_sin_la_tabla_de_busquedas_vale_la_descarga(self):
+        """Una base de antes de que se apuntaran las búsquedas."""
+        self.ingesta("2026-08-17T12:15:08+00:00")
+        self.assertEqual(consultas._ultima_busqueda(self.con), "2026-08-17T12:15:08+00:00")
+
+
 class TestDesdeLaUltimaVez(Base):
     def test_cuenta_desde_que_entraste_la_vez_anterior(self):
         self.alta("vieja", perfil=PERFILES[0])
