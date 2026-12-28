@@ -920,6 +920,7 @@ function bloqueDondeTeGano(d, ambito) {
       'de lo que presentaste y ya está adjudicado');
   }
   for (const [titulo, items] of [['Se las llevó ella', t.le_gano],
+    ['Las ganaste yendo con ella', t.juntos],
     ['Descartaste por «incumbente atado» donde ya tenía contrato', t.incumbente_atado]]) {
     if (!items.length) continue;
     el.appendChild(crear('h4', '', titulo));

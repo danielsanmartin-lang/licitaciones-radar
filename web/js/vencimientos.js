@@ -29,6 +29,7 @@ async function cargarSiguiendo() {
     return;
   }
   if (!carga.terminar()) return;
+  pintarPresentadas(d.presentadas);
   pintarGrupoSiguiendo('siguiendo-en-plazo', 'siguiendo-n-plazo', d.en_plazo,
     'Nada de lo que sigues está en plazo ahora mismo.', false);
   pintarGrupoSiguiendo('siguiendo-vencidas', 'siguiendo-n-vencidas', d.vencidas,
@@ -42,6 +43,43 @@ async function cargarSiguiendo() {
       'Ningún contrato. Pulsa «Seguir» en una tarjeta de Vencimientos para traerlo aquí.'));
   }
   for (const it of contratos) lista.appendChild(tarjetaProspecto(it, tipoProspecto(it)));
+}
+
+// Cómo te va con lo que presentas. Sin nada presentado no sale.
+function pintarPresentadas(p) {
+  const caja = $('siguiendo-presentadas');
+  caja.textContent = '';
+  caja.hidden = !p;
+  if (!p) return;
+  const resueltas = p.ganadas + p.perdidas;
+  const datos = [
+    ['Presentadas', fmtEntero(p.total), p.pendientes ? `${fmtEntero(p.pendientes)} sin resolver` : ''],
+    ['Ganadas', fmtEntero(p.ganadas), p.ganado ? fmtImporte(p.ganado) : ''],
+    ['Perdidas', fmtEntero(p.perdidas), p.rivales.length
+      ? 'contra ' + p.rivales.map((r) => nombreEmpresa(r.empresa)
+        + (r.veces > 1 ? ` (${r.veces})` : '')).join(', ') : ''],
+  ];
+  if (resueltas) {
+    datos.push(['Ganas', `${Math.round(p.ganadas / resueltas * 100)} %`,
+      `de ${plural(resueltas, 'resuelta', 'resueltas')}`]);
+  }
+  for (const [titulo, cifra, pie] of datos) {
+    const kpi = crear('div', 'panel-kpi');
+    kpi.append(crear('span', 'panel-kpi-t', titulo), crear('strong', 'panel-kpi-v', cifra));
+    if (pie) kpi.appendChild(crear('span', 'pista', pie));
+    caja.appendChild(kpi);
+  }
+}
+
+// En qué quedó lo presentado, en la tarjeta. Si ya se sabe quién ganó pero no si eras tú,
+// se pregunta: es lo único que falta para que cuente.
+function pildoraOferta(o) {
+  if (o.resultado === 'ganada') return pildora('Ganada', { clase: 'oferta-ganada', ico: 'ico-trofeo' });
+  if (o.resultado === 'perdida') return pildora('Perdida', { clase: 'oferta-perdida' });
+  if (o.resultado === 'desierta') return pildora('Desierta', { clase: 'cerrada' });
+  if (!o.ganadores.length) return null;
+  return pildora('¿La ganaste?', { clase: 'oferta-duda',
+    titulo: 'Ya está adjudicada. Ábrela y di con quién fuiste, o márcala como ganada o perdida.' });
 }
 
 // El apartado de una tarjeta de prospección suelta, por sus días: lo que hace falta en
@@ -92,6 +130,8 @@ function pintarGrupoSiguiendo(idLista, idCifra, items, vacio, cerradas) {
       if (plazo) plazo.after(pendiente);
       else el.querySelector('.meta').appendChild(pendiente);
     }
+    const oferta = it.oferta && pildoraOferta(it.oferta);
+    if (oferta) el.querySelector('.meta').prepend(oferta);
     cont.appendChild(el);
   }
 }

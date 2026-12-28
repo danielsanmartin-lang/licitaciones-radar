@@ -8,7 +8,10 @@ ver lo que ha publicado PLACSP.
 from __future__ import annotations
 
 import logging
+import queue
 import sqlite3
+import threading
+import time
 import zipfile
 
 from . import db, net, progreso, vigilante
@@ -170,95 +173,267 @@ def ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None =
 
 def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
              reiniciar_cursor: bool) -> dict:
-    resumen = {}
-
-    for fuente in fuentes:
-        progreso.fuente(fuente.nombre, TITULOS_FUENTE.get(fuente.nombre, fuente.nombre))
-        if reiniciar_cursor:
+    if reiniciar_cursor:
+        for fuente in fuentes:
             db.escribir_cursor(con, fuente.nombre, None)
-            con.commit()
-        log_id = db.abrir_ingest(con, fuente.nombre)
-        vistos = nuevos = actualizados = 0
-        error = None
-        frescura = None
-        try:
-            if anios:
-                for i, anio in enumerate(anios, 1):
-                    progreso.tarea(f"el histórico de {anio} (año {i} de {len(anios)})")
-                    # Cada año va en su propio try. PLACSP no publica el ZIP anual de
-                    # todos los años en todos los datasets, y con un try único para
-                    # todos, un 404 en uno se llevaba por delante los que sí existen.
-                    # Por el mismo motivo se recogen los fallos de fichero y no solo los
-                    # de red: un ZIP de la caché que no se puede leer —iCloud vacía los
-                    # ficheros grandes de las carpetas sincronizadas— dejaba los años
-                    # siguientes sin intentar siquiera.
-                    try:
-                        for lic in fuente.historico(anio):
-                            vistos += 1
-                            progreso.procesando()
-                            progreso.fichas(vistos)
-                            estado = db.guardar(con, lic)
-                            nuevos += estado == "nueva"
-                            actualizados += estado == "actualizada"
-                            if vistos % 2000 == 0:
-                                con.commit()
-                                log.info("  %s %s: %d procesadas...",
-                                         fuente.nombre, anio, vistos)
-                    except (net.ErrorRed, zipfile.BadZipFile, OSError) as exc:
-                        if isinstance(exc, net.ErrorRed) and exc.codigo == 404:
-                            # No es una avería: ese año no existe para este dataset.
-                            # Si se contara como error, una carga inicial que fue bien
-                            # acabaría diciendo «alguna fuente ha fallado».
-                            log.info("%s: no hay histórico publicado de %s",
-                                     fuente.nombre, anio)
-                            continue
-                        log.warning("%s %s falló: %s; se sigue con los demás años",
-                                    fuente.nombre, anio, exc)
-                        error = error or f"{type(exc).__name__}: {exc}"
-                    con.commit()
-            else:
-                progreso.tarea("las novedades desde la última descarga")
-                cursor_fila = db.leer_cursor(con, fuente.nombre)
-                cursor = cursor_fila["cursor"] if cursor_fila else None
-                for lic in fuente.incremental(cursor):
-                    vistos += 1
-                    progreso.procesando()
-                    progreso.fichas(vistos)
-                    estado = db.guardar(con, lic)
-                    nuevos += estado == "nueva"
-                    actualizados += estado == "actualizada"
-                    if vistos % 2000 == 0:
-                        con.commit()
-                nuevo_cursor = fuente.cursor_nuevo()
-                if nuevo_cursor:
-                    db.escribir_cursor(con, fuente.nombre, nuevo_cursor)
-                # Lo más reciente que tiene la fuente, sin filtrar por nuestros términos:
-                # con eso `consultas.salud` sabe si la fuente está parada. TED no lo da.
-                medir = getattr(fuente, "frescura", None)
-                frescura = medir() if medir else None
-        except Exception as exc:  # noqa: BLE001 - se aísla la fuente a propósito
-            error = f"{type(exc).__name__}: {exc}"
-            log.error("Fuente %s falló: %s", fuente.nombre, error)
-        except vigilante.Atascada as exc:
-            # El vigilante ha cortado esta fuente porque llevaba un cuarto de hora sin
-            # moverse. Se trata como cualquier otro fallo: se guarda lo que ya había
-            # llegado, el cursor no se toca —la próxima búsqueda la retoma— y se sigue
-            # con las demás. Un PLACSP clavado no tiene por qué dejarte sin TED.
-            error = f"atascada: {exc}"
-            log.error("Fuente %s cortada: %s", fuente.nombre, error)
-
         con.commit()
+    # El histórico va de una en una: son ZIP de cientos de megas que se procesan ficha a
+    # ficha, y ahí lo que manda es el proceso y no la espera.
+    if anios or len(fuentes) < 2:
+        resumen = {f.nombre: _una_fuente(con, f, anios) for f in fuentes}
+    else:
+        resumen = _a_la_vez(con, fuentes)
+    _reagrupar(con, resumen)
+    return resumen
+
+
+class _Marcha:
+    """Una fuente en curso: su fila de `ingest_log` y lo que va guardando."""
+
+    def __init__(self, con: sqlite3.Connection, fuente):
+        self.con, self.fuente = con, fuente
+        self.vistos = self.nuevos = self.actualizados = 0
+        self.frescura: str | None = None
+        self.log_id = db.abrir_ingest(con, fuente.nombre)
+
+    def guardar(self, lic) -> None:
+        self.vistos += 1
+        estado = db.guardar(self.con, lic)
+        self.nuevos += estado == "nueva"
+        self.actualizados += estado == "actualizada"
+
+    def preparar(self) -> str | None:
+        """Por dónde se quedó: devuelve el cursor y le da a la fuente su ETag."""
+        fila = db.leer_cursor(self.con, self.fuente.nombre)
+        cursor = fila["cursor"] if fila else None
+        usar_etag = getattr(self.fuente, "usar_etag", None)
+        if usar_etag:
+            usar_etag(fila["etag"] if cursor else None)
+        return cursor
+
+    def apuntar(self) -> None:
+        """Ha llegado hasta el final: se apunta por dónde va y lo al día que está."""
+        nuevo_cursor = self.fuente.cursor_nuevo()
+        if nuevo_cursor:
+            # El ETag, siempre junto a su cursor: con uno nuevo y el otro viejo, un 304
+            # daría por traído lo que nunca llegó.
+            etag = getattr(self.fuente, "etag_nuevo", None)
+            db.escribir_cursor(self.con, self.fuente.nombre, nuevo_cursor,
+                               etag() if etag else None)
+        # Lo más reciente que tiene la fuente, sin filtrar por nuestros términos: con eso
+        # `consultas.salud` sabe si la fuente está parada. TED no lo da.
+        medir = getattr(self.fuente, "frescura", None)
+        self.frescura = medir() if medir else None
+
+    def cerrar(self, error: str | None) -> dict:
+        nombre = self.fuente.nombre
+        self.con.commit()
         db.cerrar_ingest(
-            con, log_id, vistos=vistos, nuevos=nuevos, actualizados=actualizados, error=error,
-            frescura=frescura,
+            self.con, self.log_id, vistos=self.vistos, nuevos=self.nuevos,
+            actualizados=self.actualizados, error=error, frescura=self.frescura,
         )
-        con.commit()
-        resumen[fuente.nombre] = {
-            "vistos": vistos, "nuevos": nuevos, "actualizados": actualizados, "error": error
-        }
-        estado_txt = f"ERROR: {error}" if error else f"{nuevos} nuevas, {actualizados} actualizadas"
-        log.info("%-28s %6d vistas · %s", fuente.nombre, vistos, estado_txt)
+        self.con.commit()
+        estado_txt = (f"ERROR: {error}" if error
+                      else f"{self.nuevos} nuevas, {self.actualizados} actualizadas")
+        log.info("%-28s %6d vistas · %s", nombre, self.vistos, estado_txt)
+        return {"vistos": self.vistos, "nuevos": self.nuevos,
+                "actualizados": self.actualizados, "error": error}
 
+
+def _texto_error(nombre: str, exc: BaseException) -> str:
+    """Lo que se apunta de una fuente que no ha terminado. Las demás siguen."""
+    if isinstance(exc, vigilante.Atascada):
+        # El vigilante ha cortado esta fuente porque llevaba un cuarto de hora sin
+        # moverse. Se trata como cualquier otro fallo: se guarda lo que ya había
+        # llegado, el cursor no se toca —la próxima búsqueda la retoma— y se sigue
+        # con las demás. Un PLACSP clavado no tiene por qué dejarte sin TED.
+        error = f"atascada: {exc}"
+        log.error("Fuente %s cortada: %s", nombre, error)
+    else:
+        error = f"{type(exc).__name__}: {exc}"
+        log.error("Fuente %s falló: %s", nombre, error)
+    return error
+
+
+def _una_fuente(con: sqlite3.Connection, fuente, anios: list[int] | None) -> dict:
+    """Trae y guarda una fuente entera, en este mismo hilo."""
+    progreso.fuente(fuente.nombre, TITULOS_FUENTE.get(fuente.nombre, fuente.nombre))
+    marcha = _Marcha(con, fuente)
+    error = None
+    try:
+        if anios:
+            for i, anio in enumerate(anios, 1):
+                progreso.tarea(f"el histórico de {anio} (año {i} de {len(anios)})")
+                # Cada año va en su propio try. PLACSP no publica el ZIP anual de
+                # todos los años en todos los datasets, y con un try único para
+                # todos, un 404 en uno se llevaba por delante los que sí existen.
+                # Por el mismo motivo se recogen los fallos de fichero y no solo los
+                # de red: un ZIP de la caché que no se puede leer —iCloud vacía los
+                # ficheros grandes de las carpetas sincronizadas— dejaba los años
+                # siguientes sin intentar siquiera.
+                try:
+                    for lic in fuente.historico(anio):
+                        progreso.procesando()
+                        marcha.guardar(lic)
+                        progreso.fichas(marcha.vistos)
+                        if marcha.vistos % 2000 == 0:
+                            con.commit()
+                            log.info("  %s %s: %d procesadas...",
+                                     fuente.nombre, anio, marcha.vistos)
+                except (net.ErrorRed, zipfile.BadZipFile, OSError) as exc:
+                    if isinstance(exc, net.ErrorRed) and exc.codigo == 404:
+                        # No es una avería: ese año no existe para este dataset.
+                        # Si se contara como error, una carga inicial que fue bien
+                        # acabaría diciendo «alguna fuente ha fallado».
+                        log.info("%s: no hay histórico publicado de %s",
+                                 fuente.nombre, anio)
+                        continue
+                    log.warning("%s %s falló: %s; se sigue con los demás años",
+                                fuente.nombre, anio, exc)
+                    error = error or f"{type(exc).__name__}: {exc}"
+                con.commit()
+        else:
+            progreso.tarea(TAREA_NOVEDADES)
+            for lic in fuente.incremental(marcha.preparar()):
+                progreso.procesando()
+                marcha.guardar(lic)
+                progreso.fichas(marcha.vistos)
+                if marcha.vistos % 2000 == 0:
+                    con.commit()
+            marcha.apuntar()
+    except (Exception, vigilante.Atascada) as exc:  # noqa: BLE001 - se aísla la fuente
+        error = _texto_error(fuente.nombre, exc)
+    return marcha.cerrar(error)
+
+
+TAREA_NOVEDADES = "las novedades desde la última descarga"
+
+# Fichas descargadas que pueden estar esperando a guardarse. Con tope, para que una fuente
+# rápida no se meta entera en memoria si la base va por detrás.
+COLA_MAX = 500
+
+
+def _traer(fuente, cursor: str | None, indicador, cola: queue.Queue, marcha: _Marcha,
+           cortada: threading.Event) -> None:
+    """El hilo de una fuente: descarga e interpreta, y deja cada ficha en la cola.
+
+    No toca la base. Lo último que deja es el final: None si ha ido bien, o la excepción.
+    """
+    def dejar(ficha, final=None) -> bool:
+        while not cortada.is_set():
+            try:
+                cola.put((marcha, ficha, final), timeout=0.5)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    final = None
+    with progreso.contando_en(indicador):
+        try:
+            progreso.tarea(TAREA_NOVEDADES)
+            for lic in fuente.incremental(cursor):
+                progreso.procesando()
+                if not dejar(lic):
+                    return
+        except BaseException as exc:  # noqa: BLE001 - la cuenta el hilo principal
+            final = exc
+    dejar(None, final)
+
+
+def _a_la_vez(con: sqlite3.Connection, fuentes: list) -> dict:
+    """Trae las novedades de todas las fuentes a la vez, cada una en su hilo.
+
+    Casi todo el tiempo se va en esperar a que PLACSP mande a 30 kB/s, y ese ritmo es por
+    conexión: tres a la vez traen el triple. Además TED y Cataluña, que contestan en
+    segundos, ya no esperan un cuarto de hora a que les toque.
+
+    La base la escribe solo este hilo, con lo que los otros van dejando en la cola.
+    """
+    indicadores = progreso.a_la_vez(
+        [(f.nombre, TITULOS_FUENTE.get(f.nombre, f.nombre)) for f in fuentes])
+    cola: queue.Queue = queue.Queue(maxsize=COLA_MAX)
+    marchas = [_Marcha(con, f) for f in fuentes]
+    pendientes = {}
+    for marcha, indicador in zip(marchas, indicadores):
+        cortada = threading.Event()
+        pendientes[marcha] = (indicador, cortada)
+        # `daemon`: si el vigilante corta la búsqueda, un hilo que sigue esperando a la red
+        # no puede impedir que el proceso termine.
+        threading.Thread(target=_traer, name=f"fuente-{marcha.fuente.nombre}", daemon=True,
+                         args=(marcha.fuente, marcha.preparar(), indicador, cola, marcha,
+                               cortada)).start()
+    resultado = {}
+
+    def terminar(marcha: _Marcha, exc: BaseException | None) -> None:
+        indicador, cortada = pendientes[marcha]
+        error = None
+        try:
+            if exc is None:
+                marcha.apuntar()
+        except Exception as fallo:  # noqa: BLE001 - se aísla la fuente
+            exc = fallo
+        if exc is not None:
+            error = _texto_error(marcha.fuente.nombre, exc)
+        cortada.set()
+        resultado[marcha] = marcha.cerrar(error)
+        indicador.acabar(error=bool(error))
+        del pendientes[marcha]
+
+    guardadas = 0
+    try:
+        while pendientes:
+            try:
+                marcha, ficha, final = cola.get(timeout=0.2)
+            except queue.Empty:
+                # Toca esperar a la red: se guarda lo escrito, para no tener tomada la
+                # escritura mientras (lo mismo que hace `net.antes_de_cada_descarga`).
+                con.commit()
+                marcha, ficha, final = cola.get()
+            if marcha not in pendientes:
+                continue  # la que ya se dio por fallida, que había dejado más en la cola
+            if ficha is None:
+                terminar(marcha, final)
+                continue
+            try:
+                marcha.guardar(ficha)
+            except Exception as exc:  # noqa: BLE001 - se aísla la fuente
+                terminar(marcha, exc)
+                continue
+            pendientes[marcha][0].fichas(marcha.vistos)
+            guardadas += 1
+            if guardadas % 2000 == 0:
+                con.commit()
+    except vigilante.Atascada as exc:
+        # Solo salta cuando no se mueve NINGUNA, así que se cortan todas las que queden.
+        for marcha in list(pendientes):
+            terminar(marcha, exc)
+    finally:
+        for _, cortada in pendientes.values():
+            cortada.set()
+    return {m.fuente.nombre: resultado[m] for m in marchas}
+
+
+def _dejar_paso(con: sqlite3.Connection, desde: float) -> float:
+    """Guarda y suelta la escritura entre dos pasos largos. Devuelve la hora, para el
+    siguiente.
+
+    Con el `commit` a secas no bastaba: el paso siguiente la volvía a tomar al instante, y
+    quien esperaba para guardar una nota —SQLite lo reintenta cada 100 ms— no llegaba a
+    entrar y acababa en «database is locked».
+    """
+    con.commit()
+    if time.monotonic() - desde > 1:
+        time.sleep(0.25)
+    return time.monotonic()
+
+
+def _reagrupar(con: sqlite3.Connection, resumen: dict) -> None:
+    """Lo que solo se puede hacer con todo descargado: comparar unos anuncios con otros.
+
+    Cada paso dice qué hace (`progreso.PASOS_FINALES`) y deja paso al terminar: seguidos
+    son dos minutos, y mientras se puede estar trabajando en la bandeja.
+    """
     # Un anuncio de TED y el de PLACSP del mismo expediente solo se pueden reconocer
     # comparándolos entre sí, así que no puede hacerse al guardar cada fila. Va aquí,
     # una vez terminadas todas las fuentes: si se hiciera por fuente, el anuncio de
@@ -275,9 +450,12 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
         log.info("%-28s sin fichas nuevas ni cambiadas: no hay nada que reagrupar",
                  "post-proceso")
         con.commit()
-        return resumen
+        return
 
+    progreso.fuente("uniendo anuncios")
+    desde = time.monotonic()
     fusion = db.fusionar_grupos_ted(con)
+    desde = _dejar_paso(con, desde)
     if fusion["anuncios_fusionados"]:
         log.info(
             "%-28s %6d anuncios unidos a su expediente de PLACSP o Cataluña, %d de ellos "
@@ -291,8 +469,11 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
     # También después de la fusión: el anuncio de TED que acaba de entrar en el expediente
     # de un SDA de PLACSP pasa a serlo, y los anuncios de TED sin comunidad la heredan de
     # su expediente o de su órgano ya conocido en PLACSP/Cataluña.
+    progreso.fuente("completando fichas")
     db.propagar_sda(con)
+    desde = _dejar_paso(con, desde)
     heredadas_ccaa = db.heredar_ccaa_ted(con)
+    desde = _dejar_paso(con, desde)
     if heredadas_ccaa:
         log.info(
             "%-28s %6d anuncios de TED heredan comunidad autónoma",
@@ -301,19 +482,16 @@ def _ingerir(con: sqlite3.Connection, fuentes: list, *, anios: list[int] | None,
     # Y las adjudicaciones que acaban de entrar en el expediente de su licitación toman
     # de ella la duración para estimar cuándo acaban (sobre todo las de TED).
     db.estimar_fin_por_expediente(con)
+    _dejar_paso(con, desde)
 
     # Va después de la fusión, no antes: un anuncio que acaba de entrar en el grupo de
     # un expediente ya triado tiene que heredar ese triaje aquí. Si no, lo descartado
     # reaparecería en la bandeja al día siguiente por la puerta de atrás.
+    progreso.fuente("extendiendo el triaje")
     heredados = db.propagar_revisiones_en_grupos(con)
     if heredados:
         log.info(
             "%-28s %6d anuncios heredan el triaje de su expediente",
             "triaje por expediente", heredados,
         )
-
-    # Sin esto, lo que escriben `propagar_sda` y `estimar_fin_por_expediente` quedaba en
-    # una transacción abierta hasta el final de la evaluación de perfiles, con la
-    # escritura tomada todo ese rato.
     con.commit()
-    return resumen

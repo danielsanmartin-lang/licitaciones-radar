@@ -217,17 +217,6 @@ def _dias_desde(iso: str | None) -> int | None:
     return (datetime.now(timezone.utc) - cuando).days
 
 
-def _ritmo_legible(bytes_por_s: float) -> str:
-    """Como `progreso._ritmo`, pero sin el «0,0 MB/s» que no dice nada en una frase.
-
-    El corte es el mismo redondeo de `_ritmo`: así, cuando la línea de progreso dice
-    «0,1 MB/s», la explicación de debajo no dice «menos de 0,1».
-    """
-    if round(bytes_por_s / (1024 * 1024), 1) == 0:
-        return "menos de 0,1 MB/s"
-    return progreso._ritmo(bytes_por_s)
-
-
 def _minutos(segundos: float) -> str:
     n = max(1, round(segundos / 60))
     return "1 minuto" if n == 1 else f"{n} minutos"
@@ -255,9 +244,10 @@ def explicar_lentitud(det: dict | None, ultima_busqueda: str | None = None) -> s
         )
 
     fuente = det.get("fuente") or ""
-    if fuente in ("evaluando perfiles", "clasificando por temática"):
-        return ("Ya ha descargado todo: ahora está comparando lo nuevo con tus términos de "
-                "búsqueda, que es lo último que queda.")
+    if fuente in progreso.PASOS_FINALES:
+        return ("Ya ha descargado todo, así que no depende de la conexión: ahora cruza lo nuevo "
+                "con lo que había en la base, que es lo último que queda. Suele tardar un par "
+                "de minutos.")
 
     fase = det.get("fase") or ""
     velocidad = det.get("bytes_por_s") or 0
@@ -266,14 +256,17 @@ def explicar_lentitud(det: dict | None, ultima_busqueda: str | None = None) -> s
         frase = ("La Plataforma de Contratación del Estado publica las novedades en páginas "
                  "de varios megas")
         if velocidad:
-            frase += f", y ahora su servidor responde a {_ritmo_legible(velocidad)}"
-            if velocidad < 512 * 1024:
+            frase += f", y ahora su servidor responde a {progreso._ritmo(velocidad)}"
+            # Con el tamaño de la página se sabe lo que tarda: a 177 kB/s, una de 1 MB son
+            # segundos, y al lado la pantalla dice «queda menos de 1 min».
+            total = det.get("bytes_total") or 0
+            if total / velocidad >= 120 if total else velocidad < 512 * 1024:
                 frase += ", así que cada página tarda varios minutos"
         partes.append(frase + ".")
     elif velocidad:
         quien = det.get("titulo") or fuente or "La fuente"
         partes.append(f"{quien[:1].upper()}{quien[1:]} está respondiendo a "
-                      f"{_ritmo_legible(velocidad)}.")
+                      f"{progreso._ritmo(velocidad)}.")
 
     if fase.startswith(("falló el intento", "reconectando")):
         partes.append("Cuando el servidor no contesta se esperan hasta 2 minutos antes de "

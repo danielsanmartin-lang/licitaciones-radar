@@ -109,10 +109,11 @@ si algo va raro, porque va contando lo que hace por la terminal.
 La primera vez es distinta y merece su propio apartado, justo abajo.
 
 Mientras descarga, la terminal muestra una línea que se va actualizando con la
-fuente, la página, los megas que llevan llegados y el tiempo transcurrido:
+fuente, la página, los megas que llevan llegados, a qué ritmo, lo que falta y el tiempo
+transcurrido:
 
 ```
-⠹ etapa 3/4 · placsp:agregadas · el histórico de 2025 (año 2 de 3) · descargando 84,2 MB/133,0 MB (63%) a 1,4 MB/s · 2.950 fichas · 1m 12s
+⠹ etapa 3/4 · placsp:agregadas · el histórico de 2025 (año 2 de 3) · descargando 84,2 MB/133,0 MB (63%) a 1,4 MB/s, queda menos de 1 min · 2.950 fichas · 1m 12s
 ```
 
 Si esa línea se mueve, está trabajando. PLACSP contesta lento a ratos y cada
@@ -347,8 +348,15 @@ que se quita con **OK** (pulsar un aviso hace lo mismo y abre su ficha):
 - **Llamadas para hoy**: los contratos de Vencimientos a los que pusiste un día en «Volver a
   llamar» y ya ha llegado, con el teléfono, el correo y tu nota. Una vez por fecha.
 
+**Cómo busca.** Las cinco fuentes se descargan **a la vez**, y la pantalla lleva una línea
+por cada una con su porcentaje, la velocidad de los últimos segundos y lo que le falta a
+la página que está bajando. Lo que no ha cambiado desde la última búsqueda no se vuelve a
+bajar: PLACSP contesta que es lo mismo y se da por visto. Cuando ya está todo descargado,
+la pantalla dice en qué paso va —unir los anuncios europeos con su expediente, comparar lo
+nuevo con tus términos—, que con novedades son un par de minutos.
+
 **Si la búsqueda tarda.** A veces la Plataforma de Contratación del Estado responde muy
-despacio —se han visto 0,05 MB/s, con páginas de unos 13 MB—, y entonces una búsqueda
+despacio —se han visto 50 kB/s, con páginas de unos 13 MB—, y entonces una búsqueda
 normal puede pasar de una hora sin estar colgada. A partir de dos minutos la pantalla
 explica por qué está tardando (la velocidad, los reintentos, cuántos días hay que
 recuperar) y ofrece **«Entrar sin esperar»**. Es mejor esperar, porque el resumen sale
@@ -473,6 +481,15 @@ después. En las cerradas sale **quién ganó y por cuánto** —mirando todos l
 expediente, no solo el último— o «adjudicación pendiente» si todavía no se sabe. La cifra
 de la barra lateral es lo que sigue en plazo más los contratos seguidos que aún no han
 vencido.
+
+**Lo que has presentado.** Al marcar una licitación como «Presentada», su ficha abre un
+apartado **«Tu oferta»**: por cuánto y con quién fuiste. Cuando se publica la adjudicación
+dice quién ganó, a qué precio y cuánto más o menos habías ofertado, y la da por **ganada**
+si entre quienes se la llevaron está con quien ibas, o por **perdida** si no; si no
+acierta, se corrige con un clic. Arriba de Siguiendo sale el balance: cuántas has
+presentado, cuántas has ganado y por cuánto, y contra quién las pierdes. Es del expediente,
+no del anuncio, y la ficha de una empresa no cuenta como «te ganó» lo que ganaste yendo con
+ella.
 
 ### Consultas previas y su pliego
 
@@ -1612,7 +1629,7 @@ macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas
 herramientas/construir_app.py  monta «Radar de Licitaciones.app»
-tests/                442 pruebas, con datos reales de las fuentes como fixtures
+tests/                1.159 pruebas, con datos reales de las fuentes como fixtures
 data/radar.db         la base (se crea sola; aquí vive tu triaje)
 data/cache/           los ZIP del histórico, para no volver a bajarlos
 data/busqueda.log     lo que va contando la descarga lanzada desde la aplicación

@@ -11,7 +11,7 @@ Los submódulos van en capas y cada uno solo importa de las de debajo, para que 
 importaciones circulares:
 
     0  _comun                                         lo compartido por todas
-    1  _bandeja, _empresas, _vencimientos, _quien_repite, _partners
+    1  _bandeja, _empresas, _vencimientos, _quien_repite, _partners, _ofertas
     2  _otras, _siguiendo, _analitica, _sda
     3  _cabecera, _fichas
     4  _lo_nuevo, _exportar, _hoy
@@ -28,11 +28,12 @@ sobre el submódulo.
 from __future__ import annotations
 
 from . import (_analitica, _bandeja, _cabecera, _comun, _empresas, _exportar, _fichas,
-               _hoy, _lo_nuevo, _otras, _partners, _quien_repite, _sda, _siguiendo,
-               _vencimientos)
+               _hoy, _lo_nuevo, _ofertas, _otras, _partners, _quien_repite, _sda,
+               _siguiendo, _vencimientos)
 
-SUBMODULOS = (_comun, _bandeja, _empresas, _vencimientos, _quien_repite, _partners, _otras,
-              _siguiendo, _analitica, _sda, _cabecera, _fichas, _lo_nuevo, _exportar, _hoy)
+SUBMODULOS = (_comun, _bandeja, _empresas, _vencimientos, _quien_repite, _partners, _ofertas,
+              _otras, _siguiendo, _analitica, _sda, _cabecera, _fichas, _lo_nuevo, _exportar,
+              _hoy)
 
 
 def _reexportar() -> dict:

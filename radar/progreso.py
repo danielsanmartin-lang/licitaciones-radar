@@ -34,6 +34,8 @@ import shutil
 import sys
 import threading
 import time
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import rutas
@@ -45,6 +47,26 @@ INTERVALO_PINTADO = 0.1   # s entre repintados cuando hay terminal
 INTERVALO_LOG = 30.0      # s entre líneas sueltas cuando la salida es un fichero
 INTERVALO_ESTADO = 1.0    # s entre instantáneas escritas a disco
 BORRAR_LINEA = "\r\x1b[K"
+
+# La velocidad es la de los últimos segundos y no la media desde que empezó la página:
+# con la media, una descarga que se para sigue diciendo «900 kB/s» durante minutos.
+VENTANA_VELOCIDAD = 15.0  # s que se miran hacia atrás
+ENTRE_MUESTRAS = 0.5      # s entre apuntes de cuánto se lleva
+# A partir de cuánto sin recibir un solo byte se dice, en vez de dar una velocidad.
+SILENCIO = 10.0
+
+# Lo que se hace con todo ya descargado, y cómo se cuenta. Antes estos pasos no decían
+# nada, y la pantalla se quedaba dos minutos en la última fuente («Cataluña — 39 fichas»)
+# como si fuera ella la que tardaba.
+PASOS_FINALES = {
+    "uniendo anuncios": "Uniendo los anuncios europeos con su expediente español",
+    "completando fichas": "Completando la comunidad y la fecha de fin de cada contrato",
+    "extendiendo el triaje": "Pasando a los anuncios nuevos lo que ya habías decidido "
+                             "sobre su expediente",
+    "evaluando perfiles": "Comparando lo nuevo con tus términos de búsqueda",
+    "clasificando por temática": "Clasificando las licitaciones por temática",
+    "enlazando consultas": "Buscando qué licitación ha salido de cada consulta previa",
+}
 
 # La ingesta y el servidor son procesos distintos, así que los contadores en memoria
 # no le sirven a la aplicación: se publica una instantánea aquí y el servidor la lee.
@@ -75,12 +97,29 @@ def _dur(segundos: float) -> str:
 
 
 def _ritmo(bytes_por_s: float) -> str:
-    """En MB por segundo, que es como se mide una conexión en todas partes.
+    """En MB por segundo, y por debajo de 1 MB/s en kB por segundo.
 
-    Con un decimal porque estas descargas se mueven por debajo de 2 MB/s y sin él se
-    quedarían todas en «1 MB/s», que no dice si va bien o si se está atascando.
+    Con un decimal en los megas porque sin él todas las descargas de menos de 2 MB/s se
+    quedarían en «1 MB/s». Y en kB cuando va despacio porque PLACSP a veces manda a 5 kB/s,
+    y eso en megas es «0,0 MB/s»: parece parada cuando sigue bajando. Lo mismo hace
+    `fmtVelocidad()` en busqueda.js.
     """
-    return f"{bytes_por_s / (1024 * 1024):.1f} MB/s".replace(".", ",")
+    kb = round(bytes_por_s / 1024)
+    if kb >= 1024:
+        return f"{bytes_por_s / (1024 * 1024):.1f} MB/s".replace(".", ",")
+    return f"{kb} kB/s" if kb else "menos de 1 kB/s"
+
+
+def _quedan(segundos: float) -> str:
+    """Lo que falta, redondeado: la velocidad cambia y unos segundos exactos bailarían."""
+    minutos = round(segundos / 60)
+    if segundos < 60:
+        return "queda menos de 1 min"
+    if minutos == 1:
+        return "queda 1 min"
+    if minutos < 90:
+        return f"quedan unos {minutos} min"
+    return f"quedan unas {round(segundos / 3600)} h"
 
 
 def _de(texto: str) -> str:
@@ -138,9 +177,19 @@ class _Indicador:
         # ritmo llega.
         self._bytes_medidos = 0
         self._bytes_total = 0
+        # Cuánto se llevaba en cada momento reciente, de donde sale la velocidad, y cuándo
+        # llegó el último trozo. El doble de lo que cabe en la ventana, para que siempre
+        # haya un apunte anterior a ella.
+        self._muestras: deque = deque(
+            maxlen=int(2 * VENTANA_VELOCIDAD / ENTRE_MUESTRAS))
+        self._ultimo_byte = 0.0
         self._fichas = 0
         self._subtarea = 0
         self._subtareas = 0
+        # Un indicador por fuente cuando se descargan a la vez (ver `a_la_vez`). En cada
+        # uno, `_acabada` dice cómo ha terminado: None mientras sigue, «bien» o «error».
+        self._hijas: list[_Indicador] = []
+        self._acabada: str | None = None
         # Cuándo cambió por última vez algo de lo que cuenta: bytes, fichas, fase... Es lo
         # que distingue «va lento» de «se ha quedado clavado», y lo que mira el vigilante
         # (`vigilante.py`). El reloj de `segundos` no entra: avanza aunque nada se mueva.
@@ -237,6 +286,28 @@ class _Indicador:
             self._fichas = 0
             self._subtarea = 0
             self._subtareas = 0
+            self._hijas = []
+
+    def a_la_vez(self, fuentes: list[tuple[str, str]]) -> list[_Indicador]:
+        """Empiezan varias fuentes a la vez: un indicador para cada una, en ese orden.
+
+        Cada uno lo mueve el hilo de su fuente (ver `contando_en`), y este los junta: en la
+        terminal, en la frase y en la instantánea. Dura hasta la siguiente `fuente()`.
+        """
+        hijas = []
+        for nombre, titulo in fuentes:
+            hija = _Indicador()
+            hija.fuente(nombre, titulo)
+            hija._inicio = self._inicio
+            hijas.append(hija)
+        with self._cerrojo:
+            self.fuente("varias fuentes")
+            self._hijas = hijas
+        return hijas
+
+    def acabar(self, *, error: bool = False) -> None:
+        """Esta fuente, de las que van a la vez, ha terminado."""
+        self._acabada = "error" if error else "bien"
 
     def tarea(self, texto: str) -> None:
         """Qué trozo de la fuente se está haciendo: «histórico de 2025 (año 2 de 3)».
@@ -271,6 +342,10 @@ class _Indicador:
     def sumar_bytes(self, n: int) -> None:
         self._bytes += n
         self._bytes_medidos += n
+        ahora = time.monotonic()
+        self._ultimo_byte = ahora
+        if not self._muestras or ahora - self._muestras[-1][0] >= ENTRE_MUESTRAS:
+            self._muestras.append((ahora, self._bytes_medidos))
 
     def reiniciar_bytes(self, heredados: int = 0) -> None:
         """Nueva petición: el contador vuelve a `heredados`, las páginas no.
@@ -283,10 +358,12 @@ class _Indicador:
         self._bytes = heredados
         self._bytes_medidos = 0
         self._bytes_total = 0
-        self._t_bytes = time.monotonic()
+        self._muestras.clear()
+        self._t_bytes = self._ultimo_byte = time.monotonic()
 
     def _velocidad(self) -> float:
-        """Bytes por segundo de la descarga en curso. 0 si aún no hay qué medir.
+        """Bytes por segundo en los últimos `VENTANA_VELOCIDAD` segundos. 0 si aún no hay
+        qué medir o si ha dejado de llegar.
 
         El medio segundo de guarda evita la cifra absurda del primer tic, cuando el
         primer trozo de un mega se ha leído en milésimas.
@@ -296,8 +373,35 @@ class _Indicador:
         """
         if not self._bytes_medidos or not self._t_bytes:
             return 0.0
-        transcurrido = time.monotonic() - self._t_bytes
-        return self._bytes_medidos / transcurrido if transcurrido > 0.5 else 0.0
+        ahora = time.monotonic()
+        if ahora - self._t_bytes <= 0.5 or self._callada():
+            return 0.0
+        # Desde el último apunte anterior a la ventana; si no lo hay, desde el principio.
+        # `tuple` copia de una vez: el hilo que descarga sigue apuntando mientras tanto.
+        desde, habia = self._t_bytes, 0
+        for cuando, llevaba in tuple(self._muestras):
+            if cuando > ahora - VENTANA_VELOCIDAD:
+                break
+            desde, habia = cuando, llevaba
+        return max(0.0, (self._bytes_medidos - habia) / (ahora - desde))
+
+    def _callada(self) -> float:
+        """Segundos que lleva la descarga sin recibir nada, si ya son como para decirlo."""
+        if not self._ultimo_byte or not self._fase.startswith("descargando"):
+            return 0.0
+        callada = time.monotonic() - self._ultimo_byte
+        return callada if callada >= SILENCIO else 0.0
+
+    def _falta(self) -> float | None:
+        """Segundos que le quedan a esta página o fichero al ritmo de ahora."""
+        vel = self._velocidad()
+        if not vel or self._bytes_total <= self._bytes:
+            return None
+        return (self._bytes_total - self._bytes) / vel
+
+    def _huella_fuente(self) -> tuple:
+        return (self._fuente, self._tarea, self._fase, self._paginas, self._bytes,
+                self._fichas, self._subtarea, self._acabada)
 
     def _anotar_avance(self, ahora: float) -> None:
         """Si algo de lo que cuenta ha cambiado desde el último tic, eso es avanzar.
@@ -305,8 +409,8 @@ class _Indicador:
         Se compara en el tic y no en cada `sumar_bytes()` porque esos son el camino
         caliente: una tupla cada décima de segundo no se nota; una por trozo de 64 kB, sí.
         """
-        huella = (self._etapa, self._fuente, self._tarea, self._fase, self._paginas,
-                  self._bytes, self._fichas, self._subtarea)
+        huella = (self._etapa, *self._huella_fuente(),
+                  *(h._huella_fuente() for h in self._hijas))
         if huella != self._huella:
             self._huella = huella
             self._ultimo_avance = ahora
@@ -340,7 +444,19 @@ class _Indicador:
         partes = []
         if self._etapas:
             partes.append(f"etapa {self._etapa}/{self._etapas}")
-        partes.append(self._fuente or "preparando")
+        if self._hijas:
+            listas = [h for h in self._hijas if h._acabada]
+            if listas:
+                partes.append(f"{len(listas)} de {len(self._hijas)} fuentes listas")
+            partes += [f"{h._fuente.split(':')[-1]}: {h._detalle()}"
+                       for h in self._hijas if not h._acabada]
+        else:
+            partes += self._partes_fuente()
+        partes.append(_dur(time.monotonic() - self._inicio))
+        return " · ".join(partes)
+
+    def _partes_fuente(self) -> list[str]:
+        partes = [self._fuente or "preparando"]
         if self._tarea:
             partes.append(self._tarea)
         if self._paginas:
@@ -353,16 +469,69 @@ class _Indicador:
                     fase += f" {_tam(self._bytes)}/{_tam(self._bytes_total)} ({pct:.0f}%)"
                 else:
                     fase += f" {_tam(self._bytes)}"
-                vel = self._velocidad()
+                vel, falta = self._velocidad(), self._falta()
                 if vel:
                     fase += f" a {_ritmo(vel)}"
+                if falta:
+                    fase += f", {_quedan(falta)}"
+                if self._callada():
+                    fase += f", sin recibir nada desde hace {_dur(self._callada())}"
             partes.append(fase)
         if self._subtareas:
             partes.append(f"fichero {self._subtarea}/{self._subtareas}")
         if self._fichas:
             partes.append(f"{_miles(self._fichas)} fichas")
-        partes.append(_dur(time.monotonic() - self._inicio))
+        return partes
+
+    def _descargado(self) -> str:
+        """«3,1 MB de 13,0 MB (24%) · 32 kB/s · quedan unos 5 min»."""
+        partes = [_tam(self._bytes)]
+        if self._bytes_total:
+            pct = 100 * self._bytes / self._bytes_total
+            partes[0] += f" de {_tam(self._bytes_total)} ({pct:.0f}%)"
+        vel, falta, callada = self._velocidad(), self._falta(), self._callada()
+        if vel:
+            partes.append(_ritmo(vel))
+        if falta:
+            partes.append(_quedan(falta))
+        if callada:
+            partes.append(f"no llega nada desde hace {_dur(callada)}")
         return " · ".join(partes)
+
+    def _pagina_actual(self) -> str:
+        """«página 2: ». Lo que falta es de esta página: no se sabe cuántas hay detrás."""
+        return f"página {self._paginas}: " if self._paginas else ""
+
+    def _detalle(self) -> str:
+        """Lo de una fuente en pocas palabras, para su línea cuando van varias a la vez."""
+        fichas = "1 ficha" if self._fichas == 1 else f"{_miles(self._fichas)} fichas"
+        if self._acabada == "error":
+            return "ha fallado; se reintenta en la próxima búsqueda"
+        if self._acabada:
+            return f"lista, {fichas}" if self._fichas else "sin novedades"
+        if self._fase.startswith("descargando"):
+            return self._pagina_actual() + self._descargado()
+        if self._fase.startswith("falló el intento"):
+            return f"se ha cortado: {self._fase}"
+        if self._fichas and not self._fase.startswith(("conectando", "reconectando")):
+            return f"leyendo, {fichas}"
+        return "esperando a que conteste"
+
+    def _frase_a_la_vez(self) -> str:
+        """La frase cuando van varias. Lo de cada una va aparte, en su línea."""
+        faltan = [h for h in self._hijas if not h._acabada]
+        listas = len(self._hijas) - len(faltan)
+        cuenta = ""
+        if listas:
+            cuenta = f" {listas} de {len(self._hijas)} ya {'está' if listas == 1 else 'están'}."
+        if not faltan:
+            return "Guardando lo que ha llegado."
+        if len(faltan) == 1:
+            return faltan[0]._frase() + (f" Las otras {listas} fuentes ya están."
+                                         if listas > 1 else "")
+        vel = sum(h._velocidad() for h in faltan if h._fase.startswith("descargando"))
+        ritmo = f", a {_ritmo(vel)} en total" if vel else ""
+        return f"Trayendo las novedades de {len(faltan)} fuentes a la vez{ritmo}.{cuenta}"
 
     def _frase(self) -> str:
         """Lo mismo que `_resumen()`, en castellano llano y para la interfaz.
@@ -373,6 +542,14 @@ class _Indicador:
         a la única pregunta que se hace quien mira la pantalla diez minutos: ¿esto
         sigue vivo y qué está haciendo?
         """
+        if self._hijas:
+            return self._frase_a_la_vez()
+        if self._fuente in PASOS_FINALES:
+            # En la carga inicial detrás de esta etapa vienen otras, con más que bajar.
+            hecho = ("Lo de esta etapa ya está descargado" if self._etapas
+                     else "Ya está todo descargado")
+            leidas = f" — {_miles(self._fichas)} fichas" if self._fichas else ""
+            return f"{hecho}. {PASOS_FINALES[self._fuente]}{leidas}."
         quien = self._titulo or self._fuente or "las fuentes"
         qué = f"{self._tarea} {_de(quien)}" if self._tarea else quien
 
@@ -384,12 +561,7 @@ class _Indicador:
         # fichas y decía «Leyendo las fichas del histórico de 2026 — 118.133 leídas»
         # mientras en realidad estaba bajando el ZIP.
         if self._fase.startswith("descargando"):
-            detalle = _tam(self._bytes)
-            if self._bytes_total:
-                detalle += f" de {_tam(self._bytes_total)}"
-            vel = self._velocidad()
-            if vel:
-                detalle += f" · {_ritmo(vel)}"
+            detalle = self._pagina_actual() + self._descargado()
             if "reanudando" in self._fase:
                 # Decirlo importa: quien vio cortarse la descarga no entiende por qué
                 # la barra sale ya casi llena si nadie le cuenta que se reanuda.
@@ -419,7 +591,32 @@ class _Indicador:
     # -- instantánea para la aplicación -----------------------------------
 
     def instantanea(self) -> dict:
-        """Lo que se publica a disco. Se llama con el cerrojo tomado."""
+        """Lo que se publica a disco. Se llama con el cerrojo tomado.
+
+        Cuando van varias fuentes a la vez, los campos de siempre son los de la primera
+        que no ha terminado, y lo de cada una va en `fuentes`.
+        """
+        if self._hijas:
+            una = next((h for h in self._hijas if not h._acabada), self._hijas[-1])
+            return {
+                **una.instantanea(),
+                "etapa": self._etapa, "etapas": self._etapas, "etiqueta": self._etiqueta,
+                "coste": self._coste, "detalle_etapa": self._detalle_etapa,
+                "segundos": round(time.monotonic() - self._inicio, 1),
+                "sin_avance": round(self.sin_avance(), 1),
+                "resumen": self._resumen(),
+                "frase": self._frase(),
+                "fuentes": [{
+                    "nombre": h._fuente,
+                    "titulo": h._titulo or h._fuente,
+                    "estado": h._acabada or "en_marcha",
+                    "fase": h._fase,
+                    "bytes": h._bytes,
+                    "bytes_total": h._bytes_total,
+                    "fichas": h._fichas,
+                    "detalle": h._detalle(),
+                } for h in self._hijas],
+            }
         return {
             "etapa": self._etapa,
             "etapas": self._etapas,
@@ -434,6 +631,7 @@ class _Indicador:
             "bytes": self._bytes,
             "bytes_total": self._bytes_total,
             "bytes_por_s": round(self._velocidad()),
+            "quedan_s": round(self._falta() or 0) or None,
             "subtarea": self._subtarea,
             "subtareas": self._subtareas,
             "fichas": self._fichas,
@@ -532,21 +730,48 @@ class ManejadorLog(logging.StreamHandler):
             super().emit(record)
 
 
+# El indicador de cada hilo. La capa de red y los conectores cuentan lo que hacen sin
+# saber en qué hilo están: con varias fuentes a la vez, lo suyo va al indicador de su
+# fuente, y en el hilo principal, al de siempre.
+_HILO = threading.local()
+
+
+@contextmanager
+def contando_en(indicador: _Indicador):
+    """Lo que cuente este hilo aquí dentro va a `indicador` (ver `a_la_vez`)."""
+    _HILO.indicador = indicador
+    try:
+        yield
+    finally:
+        _HILO.indicador = None
+
+
+def _en_su_hilo(metodo: str):
+    def llamar(*args, **kwargs):
+        indicador = getattr(_HILO, "indicador", None) or _IND
+        return getattr(indicador, metodo)(*args, **kwargs)
+    llamar.__name__ = metodo
+    llamar.__doc__ = getattr(_Indicador, metodo).__doc__
+    return llamar
+
+
 # Fachada del módulo: el resto del código llama a estas y no al objeto.
 iniciar = _IND.iniciar
 parar = _IND.parar
 etapa = _IND.etapa
-fuente = _IND.fuente
-tarea = _IND.tarea
-fase = _IND.fase
-subtarea = _IND.subtarea
+a_la_vez = _IND.a_la_vez
 instantanea = _IND.instantanea
 sin_avance = _IND.sin_avance
-procesando = _IND.procesando
-pagina = _IND.pagina
-fichas = _IND.fichas
-bytes_totales = _IND.bytes_totales
-sumar_bytes = _IND.sumar_bytes
-reiniciar_bytes = _IND.reiniciar_bytes
 limpiar = _IND.limpiar
 imprimir = _IND.imprimir
+# Las que llama quien descarga, que puede ser el hilo de una fuente.
+fuente = _en_su_hilo("fuente")
+tarea = _en_su_hilo("tarea")
+fase = _en_su_hilo("fase")
+subtarea = _en_su_hilo("subtarea")
+procesando = _en_su_hilo("procesando")
+pagina = _en_su_hilo("pagina")
+fichas = _en_su_hilo("fichas")
+bytes_totales = _en_su_hilo("bytes_totales")
+sumar_bytes = _en_su_hilo("sumar_bytes")
+reiniciar_bytes = _en_su_hilo("reiniciar_bytes")

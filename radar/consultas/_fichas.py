@@ -14,6 +14,7 @@ from ._comun import (_a_fecha, _anuncios_del_ambito, _GRUPO, _importe, _mediana_
                      nombre_para_marcar, normalizar_empresa)
 from ._bandeja import _tarjetas
 from ._empresas import _emparejar_nifs, _enlazar_por_nif, _ranking_empresas
+from ._ofertas import oferta_de
 from ._vencimientos import _clave_mejor_fin
 from ._quien_repite import (_cambios_de_proveedor, _ganadores, _retencion_de, _sucesiones,
                             TOP_SUCESIONES)
@@ -616,8 +617,8 @@ def _donde_te_gano(con, clave: str | set, expedientes_suyos: list[dict]) -> dict
             suyos_por_organo[organo] = fecha
 
     presentadas = ganadas = 0
-    le_gano, atado = [], []
-    for anuncios in grupos.values():
+    le_gano, juntos, atado = [], [], []
+    for clave_exp, anuncios in grupos.items():
         primero = min(anuncios, key=lambda f: (f["fecha_publicacion"] or "9999", f["id"]))
         ultimo = max(anuncios, key=lambda f: (f["fecha_publicacion"] or "", f["id"]))
         item = {"id": ultimo["id"], "objeto": ultimo["objeto"], "organo": ultimo["organo"],
@@ -629,8 +630,12 @@ def _donde_te_gano(con, clave: str | set, expedientes_suyos: list[dict]) -> dict
             if claves:
                 presentadas += 1
                 if suyas & claves:
-                    ganadas += 1
-                    le_gano.append(item)
+                    # Si se ganó yendo con ella, no te la quitó: es la misma oferta.
+                    if oferta_de(con, clave_exp)["resultado"] == "ganada":
+                        juntos.append(item)
+                    else:
+                        ganadas += 1
+                        le_gano.append(item)
         else:
             organo = (primero["organo"] or "").strip()
             desde = suyos_por_organo.get(organo)
@@ -641,6 +646,7 @@ def _donde_te_gano(con, clave: str | set, expedientes_suyos: list[dict]) -> dict
         "presentadas_adjudicadas": presentadas,
         "ganadas_por_ella": ganadas,
         "le_gano": sorted(le_gano, key=orden, reverse=True),
+        "juntos": sorted(juntos, key=orden, reverse=True),
         "incumbente_atado": sorted(atado, key=orden, reverse=True),
     }
 

@@ -18,6 +18,7 @@ el servidor, y un ZIP corrupto no se descubre hasta cuarenta minutos después.
 # que es el mínimo que declara el proyecto y el que prueba el CI.
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import ssl
@@ -350,6 +351,60 @@ class TestDescargarAFicheroReanudable(unittest.TestCase):
         for f in reanudando:
             self.assertTrue(f.startswith("descargando"), f)
 
+
+
+class TestTamanoDelEtag(unittest.TestCase):
+    """PLACSP no manda `Content-Length`, pero su ETag lleva lo que pesa el fichero."""
+
+    # Las cabeceras de verdad del feed de plataformas agregadas, el 28-dic-2026.
+    CABECERAS = {"ETag": '"27f7b-663a809d5fe5f"',
+                 "Last-Modified": "Mon, 28 Dec 2026 02:00:30 GMT"}
+
+    def _tamano(self, **cambios):
+        cabeceras = {k: v for k, v in {**self.CABECERAS, **cambios}.items() if v}
+        resp = RespuestaFalsa(CUERPO, cabeceras=cabeceras)
+        return net._tamano_del_etag(resp)
+
+    def test_lo_que_pesa(self):
+        self.assertEqual(self._tamano(), 163707)
+
+    def test_solo_si_es_de_verdad_ese_formato(self):
+        casos = {
+            "la fecha no es la suya": {"Last-Modified": "Sun, 27 Dec 2026 02:00:30 GMT"},
+            "sin fecha con que comprobarlo": {"Last-Modified": None},
+            "débil": {"ETag": 'W/"27f7b-663a809d5fe5f"'},
+            "otro formato": {"ETag": '"a1-b2-c3"'},
+            "sin etag": {"ETag": None},
+            "comprimido, que pesa menos": {"Content-Encoding": "gzip"},
+        }
+        for etiqueta, cambios in casos.items():
+            with self.subTest(caso=etiqueta):
+                self.assertIsNone(self._tamano(**cambios))
+
+    def _descargar(self, cuerpo, tamano):
+        resp = RespuestaFalsa(cuerpo, cabeceras={
+            **self.CABECERAS, "ETag": f'"{tamano:x}-663a809d5fe5f"'})
+        del resp.headers["Content-Length"]
+        with mock.patch.object(net, "_abrir", return_value=resp), \
+             mock.patch.object(net.progreso, "bytes_totales") as totales:
+            self.assertEqual(net.descargar(URL)[0], cuerpo)
+        return [c.args[0] for c in totales.call_args_list]
+
+    def test_la_descarga_dice_su_total(self):
+        self.assertEqual(self._descargar(CUERPO, len(CUERPO))[-1], len(CUERPO))
+
+    def test_si_llega_mas_de_lo_que_decia_se_queda_sin_porcentaje(self):
+        self.assertEqual(self._descargar(CUERPO, 100)[-2:], [100, None])
+
+
+class TestPaginaCortada(unittest.TestCase):
+    def test_una_pagina_troceada_que_se_corta_se_vuelve_a_pedir(self):
+        """`IncompleteRead` no es un `OSError`: subía sin reintentar y la fuente fallaba."""
+        cortada = RespuestaFalsa(CUERPO)
+        cortada.read = mock.Mock(side_effect=http.client.IncompleteRead(b"a medias"))
+        with mock.patch.object(net, "_abrir", side_effect=[cortada, RespuestaFalsa(CUERPO)]), \
+             mock.patch.object(net, "_esperar"), self.assertLogs(net.log, "WARNING"):
+            self.assertEqual(net.descargar(URL)[0], CUERPO)
 
 if __name__ == "__main__":
     unittest.main()
