@@ -172,6 +172,9 @@
       </div>
       <p id="arranque-frase" class="arranque-frase"></p>
       <progress id="arranque-barra" max="100"></progress>
+      <!-- Una línea por fuente mientras se descargan a la vez: `pintarFuentes()`. Sin
+           anunciar: la frase de arriba ya lo resume, y leer cinco cada segundo cansa. -->
+      <ul id="arranque-fuentes" class="fuentes" aria-live="off" hidden></ul>
       <p id="arranque-tiempo" class="pista"></p>
       <!-- Cuando la búsqueda se alarga. No es una avería —la que lo motivó tardó 1h45
            bajando de PLACSP a 0,05 MB/s y avanzaba todo el rato—, así que no se dice
@@ -346,6 +349,7 @@
                 <span id="carga-tarea-txt"></span>
                 <progress id="carga-tarea" max="100"></progress>
               </label>
+              <ul id="carga-fuentes" class="fuentes" aria-live="off" hidden></ul>
             </div>
           </div>
 
@@ -558,6 +562,9 @@
                 pulsa «Seguir»; para un contrato que vence, pulsa «Seguir» en su tarjeta de
                 Vencimientos.
               </p>
+              <!-- Lo presentado: cuántas se ganan y contra quién se pierden. Lo rellena
+                   `pintarPresentadas()`, y sin nada presentado no sale. -->
+              <div id="siguiendo-presentadas" class="panel-resumen" hidden></div>
               <h3 class="grupo-titulo">En plazo <span id="siguiendo-n-plazo" class="grupo-n"></span></h3>
               <div id="siguiendo-en-plazo" class="lista"></div>
               <h3 class="grupo-titulo">Plazo vencido o cerradas <span id="siguiendo-n-vencidas" class="grupo-n"></span></h3>
@@ -775,6 +782,7 @@
                      aria-live="polite" hidden>
                   <p id="busqueda-frase"></p>
                   <progress id="busqueda-barra" max="100"></progress>
+                  <ul id="busqueda-fuentes" class="fuentes" aria-live="off" hidden></ul>
                 </div>
               </div>
 

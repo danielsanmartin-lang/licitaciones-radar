@@ -7,6 +7,7 @@ from datetime import date
 from .. import enlaces
 from ._comun import _marca_visita, _preferencia, ESTADOS_PROTEGIDOS
 from ._bandeja import bandeja, contar
+from ._ofertas import anotar_ofertas, resumen_presentadas
 from ._vencimientos import _expedientes_prospeccion, _marcar_renovaciones
 
 
@@ -112,7 +113,13 @@ def siguiendo(con) -> dict:
     for it in (*en_plazo, *vencidas):
         if it.get("licitada") in enlaces.NIVELES_FIRMES:
             it["pliego"] = enlaces.pliego_de(con, it["id"])
+    # De lo presentado, en qué quedó: también de lo que se sigue desde Vencimientos, que
+    # aquí no sale como pliego.
+    presentadas = {_clave_expediente(it): it for it in (*todas, *en_plazo)
+                   if it.get("estado_revision") == "presentada"}
+    anotar_ofertas(con, list(presentadas.values()))
     return {"en_plazo": en_plazo, "vencidas": vencidas, "vencimientos": contratos,
+            "presentadas": resumen_presentadas(list(presentadas.values())),
             "total": len(en_plazo) + len(vencidas) + len(contratos)}
 
 

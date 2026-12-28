@@ -10,9 +10,11 @@ import io
 import json
 import logging
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from radar import progreso
 
@@ -36,6 +38,15 @@ class TestFormatos(unittest.TestCase):
         self.assertEqual(progreso._tam(900), "900 B")
         self.assertEqual(progreso._tam(64 << 10), "64 kB")
         self.assertEqual(progreso._tam(12 << 20), "12,0 MB")
+
+    def test_una_descarga_lenta_no_dice_cero(self):
+        """4,4 MB en 14 minutos salía como «0,0 MB/s», que parece una descarga parada."""
+        self.assertEqual(progreso._ritmo(4.4 * (1 << 20) / (14 * 60)), "5 kB/s")
+        self.assertEqual(progreso._ritmo(200), "menos de 1 kB/s")
+        self.assertEqual(progreso._ritmo(800 << 10), "800 kB/s")
+        # Justo debajo del mega no puede salir «1024 kB/s».
+        self.assertEqual(progreso._ritmo((1 << 20) - 1), "1,0 MB/s")
+        self.assertEqual(progreso._ritmo(1.4 * (1 << 20)), "1,4 MB/s")
 
     def test_las_duraciones_se_leen_de_un_vistazo(self):
         self.assertEqual(progreso._dur(45), "45s")
@@ -334,6 +345,123 @@ class TestManejadorLog(unittest.TestCase):
         # El mensaje va precedido del borrado, no del final de la línea de estado.
         self.assertIn(progreso.BORRAR_LINEA + "59 avisos", texto)
 
+
+
+class TestVelocidadDelMomento(unittest.TestCase):
+    """La media desde que empezó la página esconde que se ha parado, y que ha vuelto."""
+
+    def setUp(self):
+        self.ind = progreso._Indicador()
+        self.ind._fuente = "placsp:licitaciones"
+        self.ind._fase = "descargando"
+        self.ahora = 1000.0
+        reloj = mock.patch.object(progreso.time, "monotonic", lambda: self.ahora)
+        reloj.start()
+        self.addCleanup(reloj.stop)
+        self.ind.reiniciar_bytes()
+
+    def _bajar(self, segundos, por_s):
+        for _ in range(segundos):
+            self.ahora += 1
+            if por_s:
+                self.ind.sumar_bytes(por_s)
+
+    def test_es_la_de_los_ultimos_segundos_y_no_la_media(self):
+        self._bajar(60, 1000 << 10)
+        self._bajar(30, 20 << 10)
+        # La media de los 90 s sería de 673 kB/s.
+        self.assertAlmostEqual(self.ind._velocidad() / 1024, 20, delta=1)
+
+    def test_si_no_llega_nada_se_dice_en_vez_de_dar_una_velocidad(self):
+        self._bajar(60, 100 << 10)
+        self._bajar(12, 0)
+        self.assertEqual(self.ind._velocidad(), 0)
+        self.assertIn("no llega nada desde hace 12s", self.ind._frase())
+        self.assertNotIn("kB/s", self.ind._frase())
+        self.assertIn("sin recibir nada desde hace 12s", self.ind._resumen())
+        self._bajar(3, 100 << 10)
+        self.assertNotIn("no llega nada", self.ind._frase())
+
+    def test_dice_cuanto_falta_si_sabe_lo_que_pesa(self):
+        self.ind.pagina()
+        self._bajar(10, 32 << 10)
+        self.assertNotIn("queda", self.ind._frase(), "sin el total no se puede saber")
+        self.ind.bytes_totales(320 * 32 << 10)
+        frase = self.ind._frase()
+        self.assertIn("página 1: 320 kB de 10,0 MB (3%) · 32 kB/s · quedan unos 5 min", frase)
+
+    def test_lo_que_falta_va_redondeado(self):
+        for segundos, texto in ((20, "queda menos de 1 min"), (75, "queda 1 min"),
+                                (290, "quedan unos 5 min"), (3 * 3600, "quedan unas 3 h")):
+            self.assertEqual(progreso._quedan(segundos), texto)
+
+
+class TestVariasALaVez(unittest.TestCase):
+    def setUp(self):
+        self.ind = progreso._Indicador()
+        self.licitaciones, self.ted, self.catalunya = self.ind.a_la_vez([
+            ("placsp:licitaciones", "la Plataforma de Contratación del Estado"),
+            ("ted", "el diario oficial de la Unión Europea"),
+            ("catalunya", "la contratación pública de Cataluña")])
+
+    def test_cada_fuente_tiene_su_linea(self):
+        self.licitaciones.pagina()
+        self.licitaciones.fase("descargando")
+        self.licitaciones.bytes_totales(4 << 20)
+        self.licitaciones.sumar_bytes(1 << 20)
+        self.ted.fichas(39)
+        self.ted.acabar()
+        self.catalunya.acabar(error=True)
+        d = self.ind.instantanea()
+        self.assertEqual([(f["nombre"], f["estado"]) for f in d["fuentes"]],
+                         [("placsp:licitaciones", "en_marcha"), ("ted", "bien"),
+                          ("catalunya", "error")])
+        self.assertIn("página 1: 1,0 MB de 4,0 MB (25%)", d["fuentes"][0]["detalle"])
+        self.assertEqual(d["fuentes"][1]["detalle"], "lista, 39 fichas")
+        self.assertIn("ha fallado", d["fuentes"][2]["detalle"])
+        # Los campos de siempre, los de la que sigue: los usa `explicar_lentitud`.
+        self.assertEqual((d["fuente"], d["bytes_total"]), ("placsp:licitaciones", 4 << 20))
+        self.assertIn("2 de 3 fuentes listas", d["resumen"])
+
+    def test_la_frase_dice_cuantas_faltan(self):
+        self.assertIn("3 fuentes a la vez", self.ind._frase())
+        self.ted.acabar()
+        self.assertIn("2 fuentes a la vez", self.ind._frase())
+        self.assertIn("1 de 3 ya está.", self.ind._frase())
+        self.catalunya.acabar()
+        self.assertIn("la Plataforma de Contratación del Estado", self.ind._frase())
+        self.assertIn("Las otras 2 fuentes ya están.", self.ind._frase())
+        self.licitaciones.acabar()
+        self.assertEqual(self.ind._frase(), "Guardando lo que ha llegado.")
+
+    def test_que_avance_cualquiera_es_avanzar(self):
+        """El vigilante corta lo que no se mueve: con una parada y otra bajando, no."""
+        self.ind._anotar_avance(1.0)
+        self.ted.sumar_bytes(10)
+        self.ind._anotar_avance(2.0)
+        self.assertEqual(self.ind._ultimo_avance, 2.0)
+
+    def test_la_siguiente_fuente_ya_no_es_de_varias(self):
+        self.ind.fuente("uniendo anuncios")
+        self.assertNotIn("fuentes", self.ind.instantanea())
+        self.assertTrue(self.ind._frase().startswith("Ya está todo descargado. Uniendo"))
+
+    def test_en_la_carga_inicial_no_dice_que_esta_todo(self):
+        self.ind.etapa(1, 4)
+        self.ind.fuente("evaluando perfiles")
+        self.assertIn("Lo de esta etapa ya está descargado", self.ind._frase())
+
+    def test_cada_hilo_cuenta_lo_suyo(self):
+        def hilo():
+            with progreso.contando_en(self.ted):
+                progreso.fase("descargando")
+                progreso.sumar_bytes(50)
+        antes = progreso._IND._bytes
+        h = threading.Thread(target=hilo)
+        h.start()
+        h.join()
+        self.assertEqual((self.ted._fase, self.ted._bytes), ("descargando", 50))
+        self.assertEqual((self.licitaciones._bytes, progreso._IND._bytes), (0, antes))
 
 if __name__ == "__main__":
     unittest.main()

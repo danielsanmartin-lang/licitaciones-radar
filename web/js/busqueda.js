@@ -18,6 +18,8 @@ const TICS_POR_REFRESCO = 8;
 
 function fmtBytes(n) {
   const mb = (n || 0) / (1024 * 1024);
+  // Por debajo de un mega, en kB: una descarga lenta se pasaba minutos en «0 MB».
+  if (mb < 1) return Math.round((n || 0) / 1024) + ' kB';
   return mb >= 1024
     ? (mb / 1024).toFixed(1).replace('.', ',') + ' GB'
     : Math.round(mb) + ' MB';
@@ -25,9 +27,12 @@ function fmtBytes(n) {
 
 // La misma cadena que `_ritmo()` en progreso.py, para que la terminal y la pantalla no
 // digan cifras distintas. `fmtBytes` no sirve aquí: redondea a MB enteros y estas
-// descargas van por debajo de 2 MB/s, así que saldrían todas como «1 MB».
+// descargas van por debajo de 2 MB/s, así que saldrían todas como «1 MB». Y por debajo de
+// 1 MB/s, en kB/s: «0,0 MB/s» parece una descarga parada, y no lo está.
 function fmtVelocidad(bytesPorS) {
-  return ((bytesPorS || 0) / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB/s';
+  const kb = Math.round((bytesPorS || 0) / 1024);
+  if (kb >= 1024) return (bytesPorS / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB/s';
+  return kb ? `${kb} kB/s` : 'menos de 1 kB/s';
 }
 
 // Mismo formato que la línea de la terminal: 45s, 12m, 1h 39m.
@@ -51,6 +56,32 @@ function barraProgreso(barra, det) {
   } else {
     barra.removeAttribute('value');
   }
+}
+
+// Una línea por fuente cuando se descargan a la vez, cada una con su barra, en vez de la
+// barra única. El texto lo compone `progreso._detalle()`. Las líneas se reaprovechan de un
+// tic al siguiente: rehacerlas reiniciaría la animación de las barras sin porcentaje.
+function pintarFuentes(caja, barra, det) {
+  const fuentes = (det && det.fuentes) || [];
+  caja.hidden = !fuentes.length;
+  barra.hidden = Boolean(fuentes.length);
+  while (caja.children.length > fuentes.length) caja.lastElementChild.remove();
+  fuentes.forEach((f, i) => {
+    let fila = caja.children[i];
+    if (!fila) {
+      fila = crear('li', 'fuente-fila');
+      fila.append(crear('span', 'fuente-nombre'), crear('span', 'fuente-detalle'),
+                  document.createElement('progress'));
+      caja.appendChild(fila);
+    }
+    const [nombre, detalle, suya] = fila.children;
+    fila.dataset.estado = f.estado;
+    nombre.textContent = f.titulo.charAt(0).toUpperCase() + f.titulo.slice(1);
+    detalle.textContent = f.detalle;
+    suya.hidden = f.estado !== 'en_marcha';
+    suya.setAttribute('aria-label', nombre.textContent);
+    barraProgreso(suya, f);
+  });
 }
 
 function fmtDuracion(segundos) {
@@ -110,6 +141,7 @@ function pintarCarga(det, explicacion) {
 function pintarBarraTarea(det) {
   const barra = $('carga-tarea');
   const txt = $('carga-tarea-txt');
+  pintarFuentes($('carga-fuentes'), barra.closest('label'), det);
   const quien = det.titulo || det.fuente || 'preparando';
   const descargando = (det.fase || '').startsWith('descargando');
   if (descargando && det.bytes_total > 0) {
@@ -182,6 +214,7 @@ function pintarProgresoBusqueda(det) {
   $('busqueda-frase').textContent =
     fraseProgreso(det) + (det && det.segundos ? ` Lleva ${fmtDuracion(det.segundos)}.` : '');
   barraProgreso($('busqueda-barra'), det);
+  pintarFuentes($('busqueda-fuentes'), $('busqueda-barra'), det);
 }
 
 function ocultarProgresoBusqueda() {

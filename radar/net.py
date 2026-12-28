@@ -22,13 +22,17 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import json
 import logging
+import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -132,25 +136,30 @@ def contexto_ssl() -> ssl.SSLContext:
 # la página siguiente. Con PLACSP a 0,1 MB/s eran unos 2,5 minutos por página, y el
 # guardado cada 2.000 fichas lo alargaba a diez: diez minutos en los que nadie podía
 # marcar, descartar ni anotar nada en la bandeja.
+#
+# Con varias fuentes a la vez descargan otros hilos, que no escriben en la base —ni
+# pueden: la conexión es del hilo principal—. Por eso solo se ejecuta en el que lo puso.
 _antes_de_la_red: Callable[[], None] | None = None
+_hilo_del_gancho: int | None = None
 
 
 @contextmanager
 def antes_de_cada_descarga(funcion: Callable[[], None]) -> Iterator[None]:
-    """Ejecuta `funcion` antes de cada petición de red mientras dure el bloque."""
-    global _antes_de_la_red
-    previa = _antes_de_la_red
-    _antes_de_la_red = funcion
+    """Ejecuta `funcion` antes de cada petición de red de este hilo mientras dure el
+    bloque."""
+    global _antes_de_la_red, _hilo_del_gancho
+    previa = (_antes_de_la_red, _hilo_del_gancho)
+    _antes_de_la_red, _hilo_del_gancho = funcion, threading.get_ident()
     try:
         yield
     finally:
-        _antes_de_la_red = previa
+        _antes_de_la_red, _hilo_del_gancho = previa
 
 
 def _abrir(req: urllib.request.Request, timeout: int):
     # Es lo único que llama a `urlopen`, así que vale para todas las fuentes, las
     # descargas a fichero y cada reintento.
-    if _antes_de_la_red is not None:
+    if _antes_de_la_red is not None and threading.get_ident() == _hilo_del_gancho:
         _antes_de_la_red()
     return urllib.request.urlopen(req, timeout=timeout, context=contexto_ssl())
 
@@ -160,6 +169,31 @@ def _longitud(resp) -> int | None:
         return int(resp.headers.get("Content-Length") or 0) or None
     except (TypeError, ValueError):
         return None
+
+
+# El ETag de Apache: el tamaño del fichero y su fecha en microsegundos, en hexadecimal.
+_ETAG_APACHE = re.compile(r'"([0-9a-f]+)-([0-9a-f]+)"')
+
+
+def _tamano_del_etag(resp) -> int | None:
+    """Lo que pesa el fichero, sacado del ETag. None si no se puede saber con seguridad.
+
+    PLACSP manda troceado y sin `Content-Length`, así que sus descargas —páginas de 13 MB a
+    30 kB/s y ZIP de 2 GB— no tenían porcentaje. Pero su ETag es el de Apache, que lleva el
+    tamaño: `"27f7b-663a809d5fe5f"` son 163.707 bytes. Solo se da por bueno si la otra
+    mitad es la fecha de `Last-Modified`, que es lo que distingue ese formato de un ETag
+    cualquiera con un guion en medio.
+    """
+    m = _ETAG_APACHE.fullmatch((resp.headers.get("ETag") or "").strip())
+    if not m or resp.headers.get("Content-Encoding"):
+        return None
+    try:
+        fecha = parsedate_to_datetime(resp.headers.get("Last-Modified") or "").timestamp()
+    except (TypeError, ValueError, IndexError):
+        return None
+    if abs(int(m[2], 16) / 1e6 - fecha) > 2:
+        return None
+    return int(m[1], 16) or None
 
 
 def _validador(resp) -> str | None:
@@ -190,7 +224,7 @@ def _tamano_total(resp, desde: int) -> int | None:
         if total.isdigit():
             return int(total)
     quedan = _longitud(resp)
-    return desde + quedan if quedan else None
+    return desde + quedan if quedan else _tamano_del_etag(resp)
 
 
 def _reanudacion(parcial: Path, meta: Path, url: str) -> tuple[int, str | None]:
@@ -251,14 +285,22 @@ def _leer_contando(resp) -> bytes:
 
     `resp.read()` de una sentada daría el mismo resultado, pero deja el contador
     a cero hasta que termina: justo lo que hace que una descarga lenta parezca
-    un cuelgue. Los trozos de 64 kB no cambian el rendimiento de forma medible
-    en feeds de decenas de MB y sí permiten pintar el avance.
+    un cuelgue. Son de 8 kB y no más: `read` no vuelve hasta llenar el trozo, y a 5 kB/s
+    uno de 64 kB tardaba trece segundos, en los que parecía que no llegaba nada. En
+    feeds de decenas de MB el rendimiento no cambia de forma medible.
     """
-    progreso.bytes_totales(_longitud(resp))
+    total = _longitud(resp) or _tamano_del_etag(resp)
+    progreso.bytes_totales(total)
     trozos = []
-    while trozo := resp.read(64 << 10):
+    leidos = 0
+    while trozo := resp.read(8 << 10):
         trozos.append(trozo)
+        leidos += len(trozo)
         progreso.sumar_bytes(len(trozo))
+        if total and leidos > total:
+            # No pesaba lo que decía: mejor sin porcentaje que con uno del 120 %.
+            total = None
+            progreso.bytes_totales(None)
     return b"".join(trozos)
 
 
@@ -324,7 +366,10 @@ def descargar(
                     codigo=exc.code,
                 ) from exc
             ultimo_error = exc
-        except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError,
+                http.client.HTTPException) as exc:
+            # `HTTPException` por `IncompleteRead`, que no es un `OSError`: es lo que da una
+            # página troceada que se corta a mitad, y sin ella no se reintentaba.
             ultimo_error = exc
 
         if intento < intentos:
@@ -428,7 +473,8 @@ def descargar_a_fichero(url: str, destino: Path, *, timeout: int = 600,
                             "o el fichero ha cambiado. Se empieza de cero.",
                             destino.name, resp.status,
                         )
-                    desde, modo, total = 0, "wb", _longitud(resp)
+                    desde, modo = 0, "wb"
+                    total = _longitud(resp) or _tamano_del_etag(resp)
                     progreso.reiniciar_bytes()
                     progreso.fase("descargando")
                 nuevo = _validador(resp)
@@ -440,7 +486,9 @@ def descargar_a_fichero(url: str, destino: Path, *, timeout: int = 600,
                     meta.unlink(missing_ok=True)
                 progreso.bytes_totales(total)
                 with parcial.open(modo) as fh:
-                    while trozo := resp.read(1 << 20):
+                    # De 64 kB y no de un mega: a 30 kB/s un mega son 35 segundos sin que
+                    # se mueva nada en pantalla.
+                    while trozo := resp.read(64 << 10):
                         fh.write(trozo)
                         progreso.sumar_bytes(len(trozo))
             parcial.replace(destino)  # atómico: mismo directorio
@@ -467,7 +515,8 @@ def descargar_a_fichero(url: str, destino: Path, *, timeout: int = 600,
                     f"{url} -> HTTP {exc.code} {exc.reason}", codigo=exc.code
                 ) from exc
             ultimo_error = exc
-        except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError,
+                http.client.HTTPException) as exc:
             # A propósito NO se borra el `.parcial`: borrarlo es lo que convertía un
             # corte al 95% de 2 GB en una descarga entera desde el principio.
             ultimo_error = exc

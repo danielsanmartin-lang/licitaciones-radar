@@ -235,8 +235,11 @@ function senalDeVida(quien, huella) {
 // una descarga clavada parecería viva para siempre.
 function huellaDetalle(det) {
   if (!det) return '';
+  // Con varias a la vez, los campos de arriba son los de una sola: si esa se para y las
+  // demás siguen, no está colgada.
+  const fuentes = (det.fuentes || []).map((f) => [f.estado, f.fase, f.bytes, f.fichas]);
   return [det.etapa, det.fuente, det.tarea, det.fase, det.bytes, det.paginas,
-          det.fichas, det.subtarea].join('·');
+          det.fichas, det.subtarea, ...fuentes].join('·');
 }
 
 // Por reloj y no por los tics de ningún vigilante: si lo que falla es el propio
@@ -274,6 +277,7 @@ function pintarArranque(det) {
   }
   $('arranque-frase').textContent = fraseProgreso(det);
   barraProgreso($('arranque-barra'), det);
+  pintarFuentes($('arranque-fuentes'), $('arranque-barra'), det);
   $('arranque-tiempo').textContent =
     det && det.segundos ? `Lleva ${fmtDuracion(det.segundos)}.` : '';
 }
@@ -697,7 +701,8 @@ async function mostrarResumenArranque(n, conLicitaciones) {
   if (n && n.actualizada) $('novedades-sub').textContent = subtituloNovedades(n, false);
   $('arranque-titulo').textContent = primeraVez ? 'Tu radar ya tiene su primera carga' : 'Todo listo';
   // Fuera lo que era del progreso: dejarlo vacío seguiría ocupando su hueco.
-  for (const id of ['arranque-frase', 'arranque-barra', 'arranque-tiempo', 'arranque-explica']) {
+  for (const id of ['arranque-frase', 'arranque-barra', 'arranque-fuentes', 'arranque-tiempo',
+                    'arranque-explica']) {
     $(id).hidden = true;
   }
   $('arranque-colgado').hidden = true;

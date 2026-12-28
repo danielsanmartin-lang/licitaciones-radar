@@ -25,6 +25,7 @@ STDLIB_PERMITIDA = {
     "unittest", "urllib", "webbrowser", "xml", "zipfile", "collections", "concurrent",
     "functools", "itertools", "shutil", "textwrap", "plistlib", "subprocess",
     "getpass", "signal", "importlib", "math", "contextlib", "errno", "builtins", "types",
+    "email", "queue",
     # Solo en las pruebas: la base variada de `test_desglose`, con semilla fija.
     "random",
 }

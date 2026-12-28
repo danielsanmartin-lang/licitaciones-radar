@@ -11,6 +11,7 @@ de búsqueda que cada uno ha ido afinando).
 """
 
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -161,6 +162,42 @@ class TestAplicar(Base):
         self.assertEqual((self.respaldo / "web" / "app.js").read_text(), "// viejo\n")
         self.assertEqual([p.name for p in self.raiz.iterdir() if p.name.endswith(".anterior")],
                          [])
+
+    def test_lo_ejecutable_sigue_siendolo(self):
+        """`start.command` se abre con doble clic: sin el permiso, macOS dice que «no tiene
+        los permisos adecuados», y cada actualización se lo quitaba."""
+        (self.raiz / "start.command").write_text("#!/bin/bash\n# viejo\n")
+        guion = "danielsanmartin-lang-licitaciones-radar-abc1234/start.command"
+
+        def zip_con_permisos(destino, version):
+            zip_de_release(destino, version)
+            info = zipfile.ZipInfo(guion)
+            info.create_system = 3
+            info.external_attr = 0o100755 << 16  # como lo pone `git archive`
+            with zipfile.ZipFile(destino, "a") as zf:
+                zf.writestr(info, "#!/bin/bash\n# nuevo\n")
+
+        zip_con_permisos(self.zip, "1.1.0")
+
+        def descarga(url, destino, **_):
+            destino.write_bytes(self.zip.read_bytes())
+            return destino
+
+        with mock.patch.object(net, "descargar_json", return_value=self._release("1.1.0")), \
+             mock.patch.object(net, "descargar_a_fichero", side_effect=descarga):
+            r = actualizacion.aplicar()
+        self.assertTrue(r["ok"], r["mensaje"])
+        self.assertIn("nuevo", (self.raiz / "start.command").read_text())
+        self.assertTrue(os.access(self.raiz / "start.command", os.X_OK))
+        self.assertFalse(os.access(self.raiz / "radar.py", os.X_OK))
+
+    def test_al_arrancar_se_repara_lo_que_perdio_el_permiso(self):
+        guion = self.raiz / "start.command"
+        guion.write_text("#!/bin/bash\n")
+        guion.chmod(0o644)
+        self.assertEqual(actualizacion.reparar_permisos(), ["start.command"])
+        self.assertTrue(os.access(guion, os.X_OK))
+        self.assertEqual(actualizacion.reparar_permisos(), [], "ya está, y no se toca")
 
     def test_el_respaldo_se_borra_cuando_la_version_nueva_arranca(self):
         self.assertTrue(self._aplicar(self._release("1.1.0"))["ok"])

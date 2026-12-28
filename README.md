@@ -121,10 +121,10 @@ terminal.
 The first run is different and gets its own section, just below.
 
 While it downloads, the terminal shows a line that keeps updating with the source, the
-page, the megabytes received so far and the elapsed time:
+page, the megabytes received so far, how fast, what is left and the elapsed time:
 
 ```
-⠹ etapa 3/4 · placsp:agregadas · el histórico de 2025 (año 2 de 3) · descargando 84,2 MB/133,0 MB (63%) a 1,4 MB/s · 2.950 fichas · 1m 12s
+⠹ etapa 3/4 · placsp:agregadas · el histórico de 2025 (año 2 de 3) · descargando 84,2 MB/133,0 MB (63%) a 1,4 MB/s, queda menos de 1 min · 2.950 fichas · 1m 12s
 ```
 
 If that line is moving, it is working. PLACSP is slow to respond at times and each
@@ -367,8 +367,16 @@ up that you dismiss with **OK** (clicking an alert does the same and opens its r
 - **Calls for today**: the Vencimientos contracts you gave a «Volver a llamar» (Call back)
   day that has now arrived, with the phone, the email and your note. Once per date.
 
+**How it searches.** The five sources are downloaded **at the same time**, and the screen
+has one line for each with its percentage, the speed over the last few seconds and what is
+left of the page it is on. Anything that has not changed since the last search is not
+downloaded again: PLACSP answers that it is the same and it counts as seen. Once everything
+is in, the screen says which step it is on —joining the European notices with their
+procurement file, comparing what is new with your terms—, which takes a couple of minutes
+when there is something new.
+
 **If the search is slow.** The State Procurement Platform sometimes answers very slowly
-—0.05 MB/s has been seen, with pages of about 13 MB—, and then an ordinary search can run
+—50 kB/s has been seen, with pages of about 13 MB—, and then an ordinary search can run
 for over an hour without being stuck. After two minutes the screen explains why it is
 taking so long (speed, retries, how many days have to be caught up) and offers **«Entrar
 sin esperar»** (Go in without waiting). Waiting is better, because the summary comes at
@@ -498,6 +506,15 @@ one that ends first. Closed ones show **who won and for how much** — looking a
 notice of the procurement file, not just the last one — or «adjudicación pendiente»
 (award pending) if it is not known yet. The figure in the sidebar is what is still open
 plus the followed contracts that have not ended yet.
+
+**What you have submitted.** When you mark a tender as «Presentada» (submitted), its panel
+opens a **«Tu oferta»** (your bid) section: how much you bid and who you went with. Once the
+award is published it says who won, at what price and how much more or less you had bid, and
+takes it as **won** if the company you went with is among the winners, or **lost** if it is
+not; if that is wrong, one click corrects it. The top of Siguiendo shows the tally: how many
+you have submitted, how many you have won and for how much, and who you lose to. It belongs
+to the procurement file, not to a single notice, and a company's page does not count as
+«beat you» what you won by going with it.
 
 ### Market consultations and their tender
 
@@ -1679,7 +1696,7 @@ macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas
 herramientas/construir_app.py  monta «Radar de Licitaciones.app»
-tests/                442 pruebas, con datos reales de las fuentes como fixtures
+tests/                1.159 pruebas, con datos reales de las fuentes como fixtures
 data/radar.db         la base (se crea sola; aquí vive tu triaje)
 data/cache/           los ZIP del histórico, para no volver a bajarlos
 data/busqueda.log     lo que va contando la descarga lanzada desde la aplicación

@@ -813,7 +813,13 @@ class Manejador(BaseHTTPRequestHandler):
             d["partners_organo"] = consultas.partners_del_organo(
                 self.con, d.get("organo"), d.get("nif_organo"),
                 excluir=d.get("clave_grupo") or str(lic_id))
-            d["hay_partners"] = bool(consultas.claves_partner(self.con))
+            partners = consultas.claves_partner(self.con)
+            d["hay_partners"] = bool(partners)
+            # De lo presentado, qué se ofertó y en qué quedó. Los partners, para proponerlos
+            # al escribir con quién se fue.
+            if d["estado_revision"] == "presentada":
+                d["oferta"] = consultas.oferta_de(self.con, d.get("clave_grupo") or str(lic_id))
+                d["partners"] = sorted(nombre for _, nombre in partners)
             # De una consulta o un anuncio previo, qué pliego ha salido; de un pliego, de
             # cuál viene. Ver `enlaces.py`.
             if enlaces.busca_pliego(self.con, d):
@@ -1010,6 +1016,22 @@ class Manejador(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._error(str(exc))
             self._json({"ok": True})
+
+        elif partes.path == "/api/oferta":
+            # Lo que se ofertó en una licitación presentada, y en qué quedó.
+            try:
+                lic_id = int(cuerpo["licitacion_id"])
+            except (KeyError, ValueError, TypeError):
+                return self._error("falta licitacion_id")
+            cambios = {k: cuerpo[k] for k in ("importe", "con_quien", "resultado")
+                       if k in cuerpo}
+            if not all(isinstance(v, (str, int, float, type(None))) for v in cambios.values()):
+                return self._error("importe, con_quien y resultado deben ser textos")
+            try:
+                oferta = consultas.fijar_oferta(self.con, lic_id, **cambios)
+            except ValueError as exc:
+                return self._error(str(exc))
+            self._json({"ok": True, "oferta": oferta})
 
         elif partes.path == "/api/prospeccion":
             # En qué punto está la prospección de un contrato que vence (Vencimientos).
@@ -1223,6 +1245,10 @@ def arrancar(puerto: int = 8811, ruta_bd: Path | None = None) -> ThreadingHTTPSe
                 actualizacion.limpiar_respaldo(con)
             except (OSError, sqlite3.Error) as exc:
                 log.warning("No se ha podido limpiar el respaldo de la actualización: %s", exc)
+            try:
+                actualizacion.reparar_permisos()
+            except OSError as exc:
+                log.warning("No se ha podido reparar el permiso de ejecución: %s", exc)
     finally:
         con.close()
     servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)

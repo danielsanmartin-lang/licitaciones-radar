@@ -1128,6 +1128,35 @@ progress {
    preferible a inventarse un porcentaje. */
 progress:not([value]) { opacity: .7; }
 
+/* Las fuentes que se descargan a la vez: nombre, cómo va y su barra. La que ha terminado
+   se queda, apagada: así se ve lo que falta sin que la lista cambie de altura. */
+.fuentes {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--e-2);
+  font-size: var(--txt-sm);
+  text-align: left;
+  list-style: none;
+}
+.fuente-fila {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px var(--e-3);
+}
+.fuente-nombre { color: var(--texto); }
+.fuente-detalle {
+  color: var(--texto-sec);
+  font-variant-numeric: tabular-nums;
+}
+.fuente-fila progress { flex-basis: 100%; }
+.fuente-fila[data-estado="bien"] .fuente-nombre { color: var(--texto-sec); }
+.fuente-fila[data-estado="bien"] .fuente-detalle { color: var(--verde); }
+.fuente-fila[data-estado="error"] .fuente-detalle { color: var(--rojo); }
+
 /* --- La tarjeta ------------------------------------------------------------
  *
  * Una fila de lista como las de Zepo Desk: sin caja, con el fondo que aparece al pasar
@@ -1352,6 +1381,10 @@ summary.apartado-titulo { cursor: pointer; }
 .pill.licitada { background: var(--verde-tenue); color: var(--verde); font-weight: 600; }
 .pill.licitada.posible { background: var(--relleno); color: var(--texto-sec); font-weight: 500; }
 .pill.consulta-previa { background: var(--violeta-tenue); color: var(--violeta); }
+/* En qué quedó lo que presentaste (ver `pildoraOferta` en js/vencimientos.js). */
+.pill.oferta-ganada { background: var(--verde-tenue); color: var(--verde); font-weight: 600; }
+.pill.oferta-perdida { background: var(--rojo-tenue); color: var(--rojo); font-weight: 600; }
+.pill.oferta-duda { background: var(--acento-tenue); color: var(--acento-texto); font-weight: 600; }
 
 /* --- La cifra de la derecha ------------------------------------------------ */
 
@@ -1790,6 +1823,18 @@ summary.apartado-titulo { cursor: pointer; }
 .enlaces a { word-break: break-all; }
 .hist { padding-left: 1.2em; font-size: var(--txt-sm); color: var(--texto-sec); }
 .hist li { margin-bottom: 3px; }
+/* «Tu oferta», en la ficha de lo presentado. */
+.oferta-campos { display: flex; flex-wrap: wrap; gap: var(--e-3); margin-bottom: var(--e-2); }
+.oferta-campos label {
+  flex: 1 1 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--txt-sm);
+  color: var(--texto-sec);
+}
+.oferta .pista { margin-bottom: var(--e-2); line-height: 1.5; }
+
 .guardado { margin-left: var(--e-2); color: var(--verde); font-size: var(--txt-sm); }
 
 /* «Copiar ficha», bajo el título. */

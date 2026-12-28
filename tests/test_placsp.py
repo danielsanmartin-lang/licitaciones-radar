@@ -215,6 +215,43 @@ class TestPrimeraPasada(unittest.TestCase):
         self.assertEqual(self.paginas, 3)
 
 
+class TestSinCambios(unittest.TestCase):
+    """Si el feed es el mismo de la última vez, no se vuelve a bajar."""
+
+    CURSOR = "2026-12-24T02:10:18+01:00"
+
+    def _traer(self, etag, cursor, respuesta):
+        fuente = FuentePLACSP("consultas_previas")
+        fuente.usar_etag(etag)
+        with mock.patch("radar.sources.placsp.net.descargar",
+                        side_effect=respuesta) as bajar:
+            fichas = list(fuente.incremental(cursor))
+        return fuente, fichas, bajar
+
+    def test_un_304_no_trae_nada_y_la_fuente_sigue_al_dia(self):
+        fuente, fichas, bajar = self._traer('"a-1"', self.CURSOR, [(b"", {}, 304)])
+        self.assertEqual(bajar.call_args.kwargs["etag"], '"a-1"')
+        self.assertEqual(fichas, [])
+        # Sin cursor nuevo no se toca el guardado, y con la frescura de entonces
+        # `consultas.salud` sigue sabiendo desde cuándo no publica.
+        self.assertIsNone(fuente.cursor_nuevo())
+        self.assertEqual(fuente.frescura(), self.CURSOR)
+
+    def test_solo_se_pregunta_por_la_primera_pagina(self):
+        paginas = [(atom_vacio(i, f"2026-12-{28 - i}T00:00:00+01:00"), {"Etag": f'"{i}-1"'}, 200)
+                   for i in range(1, 5)]
+        fuente, _, bajar = self._traer('"a-1"', self.CURSOR, paginas)
+        self.assertEqual([c.kwargs["etag"] for c in bajar.call_args_list],
+                         ['"a-1"', None, None, None])
+        self.assertEqual(fuente.etag_nuevo(), '"1-1"', "el de la primera, que es la de hoy")
+
+    def test_sin_cursor_se_baja_siempre(self):
+        """Sin cursor no se ha traído nada: un 304 dejaría la base vacía."""
+        _, _, bajar = self._traer(
+            '"a-1"', None, [(atom_vacio(1, "2026-12-27T00:00:00+01:00"), {}, 200)])
+        self.assertIsNone(bajar.call_args.kwargs["etag"])
+
+
 class TestHistoricoZip(unittest.TestCase):
     """Ojo al año de los fixtures: tiene que seguir siendo un año CERRADO.
 

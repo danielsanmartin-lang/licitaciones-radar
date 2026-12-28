@@ -6,12 +6,17 @@ anual de todos los años en todos los datasets: con un solo `try` para todos, un
 en uno dejaba sin histórico a los que sí existían.
 """
 
+import signal
+import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
-from radar import db, net, pipeline
+from radar import db, net, pipeline, vigilante
 from radar.matching import Perfil
 from radar.model import Licitacion
 from radar.sources.placsp import FuentePLACSP
@@ -173,6 +178,161 @@ class TestConstruirFuentes(unittest.TestCase):
             pipeline.construir_fuentes(["euskadi"], self.PERFILES)
         self.assertIn("placsp:agregadas", str(caja.exception))
 
+
+
+class FuenteConGuion:
+    """Trae `n` fichas; antes espera a `espera` y al final avisa en `hecha`."""
+
+    def __init__(self, nombre, n=2, espera=None, falla=None, etag=None):
+        self.nombre, self.n, self.espera, self.falla = nombre, n, espera, falla
+        self.hecha = threading.Event()
+        self.etag, self.etag_recibido = etag, "sin preguntar"
+        self.hilo = None
+
+    def usar_etag(self, etag):
+        self.etag_recibido = etag
+
+    def etag_nuevo(self):
+        return self.etag
+
+    def incremental(self, cursor):
+        self.hilo = threading.get_ident()
+        if self.espera is not None and not self.espera.wait(5):
+            raise AssertionError("las fuentes van de una en una")
+        for i in range(self.n):
+            yield Licitacion(fuente=self.nombre, id_externo=str(i),
+                             objeto=f"Concienciación {i}", organo="Órgano")
+        if self.falla:
+            raise self.falla
+        self.hecha.set()
+
+    def cursor_nuevo(self):
+        return f"cursor-{self.nombre}"
+
+
+class TestVariasFuentesALaVez(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.bd = Path(self.dir.name) / "t.db"
+        self.con = db.conectar(self.bd)
+        self.addCleanup(self.con.close)
+
+    def _guardadas(self, fuente):
+        return self.con.execute("SELECT COUNT(*) FROM licitaciones WHERE fuente = ?",
+                                (fuente,)).fetchone()[0]
+
+    def test_una_lenta_no_hace_esperar_a_las_demas(self):
+        """TED y Cataluña contestan en segundos y esperaban un cuarto de hora a PLACSP."""
+        rapida = FuenteConGuion("rapida")
+        lenta = FuenteConGuion("lenta", espera=rapida.hecha)
+        resumen = pipeline.ingerir(self.con, [lenta, rapida])
+        self.assertEqual(list(resumen), ["lenta", "rapida"], "en el orden en que se piden")
+        self.assertEqual([r["nuevos"] for r in resumen.values()], [2, 2])
+        self.assertNotEqual(lenta.hilo, rapida.hilo)
+
+    def test_la_que_falla_no_se_lleva_a_las_demas(self):
+        rota = FuenteConGuion("rota", falla=net.ErrorRed("caída"))
+        buena = FuenteConGuion("buena", n=3)
+        with self.assertLogs(pipeline.log, "ERROR"):
+            resumen = pipeline.ingerir(self.con, [rota, buena])
+        self.assertEqual(resumen["rota"]["error"], "ErrorRed: caída")
+        self.assertIsNone(resumen["buena"]["error"])
+        self.assertEqual((self._guardadas("rota"), self._guardadas("buena")), (2, 3))
+        # Sin llegar al final no se apunta por dónde va: la próxima vuelve a pedirlo.
+        self.assertIsNone(db.leer_cursor(self.con, "rota"))
+        self.assertEqual(db.leer_cursor(self.con, "buena")["cursor"], "cursor-buena")
+        ok = dict(self.con.execute("SELECT fuente, ok FROM ingest_log").fetchall())
+        self.assertEqual(ok, {"rota": 0, "buena": 1})
+
+    def test_una_ficha_que_no_se_puede_guardar_solo_corta_su_fuente(self):
+        guardar = db.guardar
+
+        def falla_una(con, lic):
+            if lic.fuente == "mala" and lic.id_externo == "1":
+                raise ValueError("ficha imposible")
+            return guardar(con, lic)
+
+        with mock.patch.object(db, "guardar", falla_una), \
+             self.assertLogs(pipeline.log, "ERROR"):
+            resumen = pipeline.ingerir(
+                self.con, [FuenteConGuion("mala", n=900), FuenteConGuion("buena", n=900)])
+        self.assertIn("ficha imposible", resumen["mala"]["error"])
+        self.assertEqual(self._guardadas("mala"), 1)
+        self.assertEqual(self._guardadas("buena"), 900)
+
+    def test_mientras_se_espera_a_la_red_la_base_esta_libre(self):
+        """Lo mismo que `test_cerrojo` comprueba con una sola fuente."""
+        seguir = threading.Event()
+        rapida = FuenteConGuion("rapida")
+        lenta = FuenteConGuion("lenta", espera=seguir)
+        libre = []
+
+        def mirar():
+            rapida.hecha.wait(5)
+            limite = time.monotonic() + 4
+            while time.monotonic() < limite and not libre:
+                otra = sqlite3.connect(str(self.bd), timeout=0, isolation_level=None)
+                try:
+                    otra.execute("BEGIN IMMEDIATE")
+                    if otra.execute("SELECT COUNT(*) FROM licitaciones").fetchone()[0] == 2:
+                        libre.append(True)
+                    otra.execute("ROLLBACK")
+                except sqlite3.OperationalError:
+                    pass
+                finally:
+                    otra.close()
+                time.sleep(0.05)
+            seguir.set()
+
+        h = threading.Thread(target=mirar)
+        h.start()
+        pipeline.ingerir(self.con, [lenta, rapida])
+        h.join()
+        self.assertTrue(libre, "lo de la rápida no se guardó mientras se esperaba a la lenta")
+
+    def test_el_atasco_corta_las_que_quedan_y_guarda_lo_demas(self):
+        nunca = threading.Event()
+        self.addCleanup(nunca.set)
+        clavada = FuenteConGuion("clavada", espera=nunca)
+        buena = FuenteConGuion("buena")
+        principal = threading.get_ident()
+
+        def avisar():
+            buena.hecha.wait(5)
+            time.sleep(0.6)
+            signal.pthread_kill(principal, signal.SIGUSR1)
+
+        def manejador(*_):
+            raise vigilante.Atascada("sin avanzar desde hace 15m 00s")
+
+        previo = signal.signal(signal.SIGUSR1, manejador)
+        self.addCleanup(signal.signal, signal.SIGUSR1, previo)
+        threading.Thread(target=avisar, daemon=True).start()
+        with self.assertLogs(pipeline.log, "ERROR"):
+            resumen = pipeline.ingerir(self.con, [clavada, buena])
+        self.assertTrue(resumen["clavada"]["error"].startswith("atascada"))
+        self.assertIsNone(resumen["buena"]["error"])
+        self.assertEqual(self._guardadas("buena"), 2)
+
+    def test_el_etag_se_guarda_con_su_cursor_y_se_usa_la_vez_siguiente(self):
+        for fuentes in (["una"], ["una", "otra"]):
+            with self.subTest(fuentes=len(fuentes)):
+                primera = [FuenteConGuion(n, etag='"ff-1"') for n in fuentes]
+                pipeline.ingerir(self.con, primera, reiniciar_cursor=True)
+                self.assertIsNone(primera[0].etag_recibido, "sin cursor no hay con qué comparar")
+                segunda = [FuenteConGuion(n, etag='"ff-2"') for n in fuentes]
+                pipeline.ingerir(self.con, segunda)
+                self.assertEqual(segunda[0].etag_recibido, '"ff-1"')
+
+    def test_si_falla_no_se_guarda_el_etag(self):
+        """Con el ETag nuevo y sin las fichas, el 304 siguiente las daría por traídas."""
+        pipeline.ingerir(self.con, [FuenteConGuion("a", etag='"1-1"'), FuenteConGuion("b")])
+        with self.assertLogs(pipeline.log, "ERROR"):
+            pipeline.ingerir(self.con, [
+                FuenteConGuion("a", etag='"2-2"', falla=net.ErrorRed("caída")),
+                FuenteConGuion("b")])
+        self.assertEqual(db.leer_cursor(self.con, "a")["etag"], '"1-1"')
 
 if __name__ == "__main__":
     unittest.main()

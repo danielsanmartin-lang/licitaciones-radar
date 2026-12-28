@@ -308,6 +308,37 @@ def version_del_respaldo() -> str | None:
             or _version_de_init(RAIZ / "radar.anterior" / "__init__.py"))
 
 
+# Lo que se abre con doble clic o se ejecuta tal cual, y sin permiso de ejecución no
+# arranca («no se ha podido ejecutar porque no tiene los permisos adecuados»).
+EJECUTABLES = ("start.command", "macos/prefabricado/radar")
+
+
+def reparar_permisos() -> list[str]:
+    """Devuelve el permiso de ejecución a lo que lo haya perdido. Dice a qué.
+
+    `ZipFile.extractall` no conserva los permisos, así que cada actualización dejaba
+    `start.command` sin poder abrirse. Ya no pasa (ver `_extraer`), pero la versión que
+    trae ese arreglo la instala todavía el código de antes: se repara al arrancar.
+    """
+    if rutas.empaquetada():
+        return []
+    reparados = []
+    for rel in EJECUTABLES:
+        ruta = RAIZ / rel
+        if ruta.is_file() and not ruta.stat().st_mode & 0o100:
+            ruta.chmod(ruta.stat().st_mode | 0o111)
+            reparados.append(rel)
+    return reparados
+
+
+def _extraer(zf: zipfile.ZipFile, destino: Path) -> None:
+    """`extractall`, pero lo que en el ZIP es ejecutable sale ejecutable."""
+    for info in zf.infolist():
+        ruta = Path(zf.extract(info, destino))
+        if not info.is_dir() and (info.external_attr >> 16) & 0o111:
+            ruta.chmod(ruta.stat().st_mode | 0o111)
+
+
 def limpiar_respaldo(con) -> bool:
     """La versión nueva ha arrancado: lo apartado al instalarla ya no hace falta.
 
@@ -530,7 +561,7 @@ def aplicar(timeout: int = 600) -> dict:
             return {"ok": False, "mensaje": "Lo descargado no es un ZIP. No se toca nada."}
         destino = temporal / "nuevo"
         with zipfile.ZipFile(zip_nuevo) as zf:
-            zf.extractall(destino)
+            _extraer(zf, destino)
         arbol = _raiz_del_zip(destino)
 
         faltan = [n for n in IMPRESCINDIBLES if not (arbol / n).exists()]

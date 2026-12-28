@@ -278,6 +278,17 @@ CREATE TABLE IF NOT EXISTS prospeccion (
     llamar_avisado TEXT
 );
 
+-- Lo que ofertaste en cada licitación presentada y, si lo has marcado, en qué quedó. Por
+-- expediente, como `prospeccion`. Sin marcar, el resultado sale de la adjudicación (ver
+-- `consultas.oferta_de`).
+CREATE TABLE IF NOT EXISTS ofertas (
+    clave          TEXT PRIMARY KEY,
+    importe        REAL,   -- sin IVA
+    con_quien      TEXT,   -- el partner con el que se fue, o vacío
+    resultado      TEXT,   -- ganada | perdida | desierta
+    actualizado_en TEXT NOT NULL
+);
+
 -- Los cambios de lo que sigues que ya se enseñaron en el aviso al abrir. El aviso
 -- compara con la última foto y, al pulsar «OK», la pisa: sin esto, lo que cambió ayer no
 -- se podía volver a ver. Lo lee la vista «Hoy» (ver `consultas._hoy`). `datos` es lo que
@@ -869,7 +880,7 @@ def fusionar_grupos_ted(con: sqlite3.Connection) -> dict:
 # lo que sigues desde Vencimientos y los avisos ya vistos. `avisos_cambios` no: es la foto
 # del expediente, y con el que acaba de unirse todo parecería un cambio (los documentos, el
 # plazo). Sin foto se hace una nueva sin avisar.
-TABLAS_POR_CLAVE = ("prospeccion", "avisos_relicitacion", "avisos_adjudicacion")
+TABLAS_POR_CLAVE = ("prospeccion", "ofertas", "avisos_relicitacion", "avisos_adjudicacion")
 
 
 def _anuncios_de_lo_apuntado(con: sqlite3.Connection) -> dict[str, list[int]]:

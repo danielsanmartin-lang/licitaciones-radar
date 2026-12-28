@@ -192,10 +192,18 @@ class TestExplicarLentitud(unittest.TestCase):
              "bytes_por_s": 30_000, "paginas": 7},
             (datetime.now(timezone.utc) - timedelta(days=2)).isoformat())
         self.assertIn("Plataforma de Contratación del Estado", texto)
-        self.assertIn("menos de 0,1 MB/s", texto)
+        self.assertIn("responde a 29 kB/s", texto)
         self.assertIn("varios minutos", texto)
         self.assertIn("2 días", texto)
         self.assertIn("van 7", texto)
+
+    def test_los_minutos_salen_de_lo_que_pesa_la_pagina(self):
+        """Visto en pantalla: «cada página tarda varios minutos» junto a «queda menos de 1 min»."""
+        def texto(total):
+            return busqueda.explicar_lentitud({"fuente": "placsp:licitaciones",
+                "fase": "descargando", "bytes_por_s": 177_000, "bytes_total": total})
+        self.assertNotIn("varios minutos", texto(1_100_000))
+        self.assertIn("varios minutos", texto(40_000_000))
 
     def test_los_reintentos_se_cuentan(self):
         texto = busqueda.explicar_lentitud(

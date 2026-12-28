@@ -173,6 +173,7 @@ def _enlazar_consultas(con) -> None:
     if enlaces.necesita_pasada_completa(con):
         progreso.imprimir("\nEnlazando consultas y anuncios previos con sus licitaciones "
                           "(solo esta vez, unos segundos)...")
+    progreso.fuente("enlazando consultas")
     r = enlaces.actualizar(con)
     if r.get("completo"):
         progreso.imprimir(f"  {r['enlazadas']} de {r['consultas']} consultas y anuncios "

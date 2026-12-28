@@ -1017,6 +1017,18 @@ class FuentePLACSP:
         self.dir_cache = dir_cache or rutas.CACHE
         self._cursor_nuevo: str | None = None
         self._frescura: str | None = None
+        self._etag_previo: str | None = None
+        self._etag_nuevo: str | None = None
+
+    def usar_etag(self, etag: str | None) -> None:
+        """El ETag de la primera página en la última búsqueda que terminó bien. Con él, si
+        el feed no ha cambiado, PLACSP contesta 304 sin mandar nada: el de consultas
+        previas se estuvo bajando entero, 5 MB y dos minutos, en cada búsqueda durante
+        cuatro días en los que no cambió."""
+        self._etag_previo = etag
+
+    def etag_nuevo(self) -> str | None:
+        return self._etag_nuevo
 
     @property
     def _url_feed(self) -> str:
@@ -1047,9 +1059,19 @@ class FuentePLACSP:
             vistas.add(url)
 
             progreso.pagina()
-            datos, _, codigo = net.descargar(url)
+            # Solo la primera: es la que se reescribe con lo nuevo. Y solo con cursor, que
+            # sin él no se ha traído todavía nada de lo que hay detrás.
+            etag = self._etag_previo if cursor and not paginas else None
+            datos, cabeceras, codigo = net.descargar(url, etag=etag)
             if codigo == 304:
-                break
+                # Lo último que publicó es lo que ya se tenía: el cursor y el ETag guardados
+                # siguen valiendo, y la fuente está tan al día como entonces.
+                log.info("%s: sin cambios desde la última búsqueda", self.nombre)
+                self._frescura = cursor
+                return
+            if not paginas:
+                self._etag_nuevo = next(
+                    (v for k, v in cabeceras.items() if k.lower() == "etag"), None)
 
             progreso.fase("interpretando el atom")
             licitaciones, siguiente, feed_updated = parsear_atom(datos, self.dataset)

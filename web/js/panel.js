@@ -515,6 +515,7 @@ async function abrirPanel(id) {
       <h4 class="con-ayuda" title="${AYUDA_BAJA}">Bajas de este organismo</h4>
       <ul class="bajas-lineas"></ul>
     </div>
+    <div id="p-oferta" class="oferta" hidden></div>
     <h4>Notas</h4>
     <textarea id="p-notas" placeholder="Notas: con quién hablar, qué preguntar, decisión tomada…"></textarea>
     <div><button class="boton-sec" id="p-guardar">Guardar notas</button><span id="p-ok" class="guardado"></span></div>
@@ -609,6 +610,7 @@ async function abrirPanel(id) {
   const loteEncaja = textoLotesEncajan(d);
   if (loteEncaja) $('p-motivo').before(crear('p', 'lote-encaja', loteEncaja));
   pintarEnlacesConsulta(d);
+  pintarOferta(d);
 
   // Acciones de triaje
   const actual = d.estado_revision || 'nuevo';
@@ -718,6 +720,128 @@ async function abrirPanel(id) {
   ).join('') || '<li>Solo se ha visto una versión.</li>';
 
   abrirCajon();
+}
+
+// --- Tu oferta ----------------------------------------------------------------
+//
+// En lo que has presentado: por cuánto, con quién y en qué quedó. Quién ganó y a qué precio
+// sale de la adjudicación, y si dices con quién fuiste, el resultado también; se puede
+// corregir a mano. Lo guarda `consultas.fijar_oferta`, por expediente.
+
+const RESULTADOS_OFERTA = [
+  ['ganada', 'Ganada', 'ico-trofeo'],
+  ['perdida', 'Perdida', 'ico-cruz'],
+  ['desierta', 'Desierta o anulada', 'ico-punto'],
+];
+
+function textoOferta(o) {
+  const g = o.ganadores;
+  const frases = [];
+  if (!g.length) {
+    frases.push(o.resultado === 'desierta'
+      ? 'No se la llevó nadie: quedó desierta o la anularon.'
+      : 'Todavía no se ha publicado quién la gana. Al abrir la aplicación te avisará cuando salga.');
+  } else if (g.length > 1) {
+    frases.push('Se repartió entre varias: ' + g.map((x) =>
+      nombreEmpresa(x.adjudicatario) + (x.importe ? ` (${fmtImporte(x.importe)})` : '')).join(', ') + '.');
+  } else {
+    frases.push(`Ganó ${nombreEmpresa(g[0].adjudicatario)}`
+      + (g[0].importe ? ` por ${fmtImporte(g[0].importe)}` : '')
+      + (g[0].fecha ? `, el ${fmtFecha(g[0].fecha)}` : '') + '.');
+    if (o.importe && g[0].importe && o.resultado !== 'ganada') {
+      const dif = o.importe - g[0].importe;
+      const pct = (Math.abs(dif) / g[0].importe * 100).toLocaleString('es-ES',
+        { maximumFractionDigits: 1 });
+      frases.push(Math.abs(dif) < 1 ? 'Ofertaste lo mismo.'
+        : `Ofertaste ${fmtImporte(Math.abs(dif))} ${dif > 0 ? 'más' : 'menos'} (un ${pct} %).`);
+    }
+  }
+  if (g.length && !o.resultado) {
+    frases.push('¿La ganaste? Márcalo abajo, o di con quién fuiste y saldrá solo.');
+  } else if (g.length && !o.decidido) {
+    frases.push(`Se da por ${o.resultado} porque ${o.con_quien} ${o.resultado === 'ganada'
+      ? 'está' : 'no está'} entre quienes la ganaron; si no es así, cámbialo.`);
+  }
+  return frases.join(' ');
+}
+
+function pintarOferta(d) {
+  const caja = $('p-oferta');
+  if (!d.oferta) return;
+  caja.hidden = false;
+  caja.appendChild(crear('h4', '', 'Tu oferta'));
+
+  const campos = crear('div', 'oferta-campos');
+  const campo = (texto, atributos) => {
+    const etiqueta = crear('label', '', texto);
+    const entrada = document.createElement('input');
+    Object.assign(entrada, { type: 'text', autocomplete: 'off', ...atributos });
+    etiqueta.appendChild(entrada);
+    campos.appendChild(etiqueta);
+    return entrada;
+  };
+  const importe = campo('Importe, sin IVA', { inputMode: 'decimal', placeholder: '135.000 €' });
+  const quien = campo('Con quién fuiste', { placeholder: 'Partner, o vacío si ibas solo' });
+  const lista = document.createElement('datalist');
+  lista.id = 'oferta-partners';
+  for (const nombre of d.partners || []) lista.appendChild(new Option(nombre, nombre));
+  quien.setAttribute('list', lista.id);
+  campos.appendChild(lista);
+
+  const botones = crear('div', 'acciones');
+  const texto = crear('p', 'pista');
+  texto.setAttribute('role', 'status');
+  caja.append(campos, texto, botones);
+
+  let oferta = d.oferta;
+  const pintar = () => {
+    importe.value = oferta.importe ? oferta.importe.toLocaleString('es-ES',
+      { minimumFractionDigits: Number.isInteger(oferta.importe) ? 0 : 2,
+        maximumFractionDigits: 2 }) + ' €' : '';
+    quien.value = oferta.con_quien || '';
+    texto.textContent = textoOferta(oferta);
+    for (const b of botones.children) {
+      const suyo = b.dataset.r === oferta.resultado;
+      b.classList.toggle('activo', suyo);
+      b.setAttribute('aria-pressed', suyo);
+    }
+  };
+  const mandar = async (cambios) => {
+    let r, resp;
+    try {
+      r = await fetch('/api/oferta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licitacion_id: d.id, ...cambios }),
+      });
+      resp = await r.json();
+    } catch {
+      resp = { error: 'No hay conexión con el radar.' };
+    }
+    if (r && r.ok && resp.ok) {
+      oferta = resp.oferta;
+      if (vistaActual === 'siguiendo') cargarSiguiendo();
+    } else {
+      avisarLote(`No se ha guardado: ${resp.error || 'el radar no ha respondido'}`, false);
+    }
+    pintar();
+  };
+  for (const [valor, nombre, ico] of RESULTADOS_OFERTA) {
+    const b = crear('button', 'boton-sec');
+    b.dataset.r = valor;
+    b.append(icono(ico), nombre);
+    // Volver a pulsar el que se marcó a mano lo quita, y vuelve a salir de la adjudicación.
+    b.addEventListener('click', () => mandar({
+      resultado: oferta.decidido && oferta.resultado === valor ? '' : valor }));
+    botones.appendChild(b);
+  }
+  importe.addEventListener('change', () => mandar({ importe: importe.value }));
+  quien.addEventListener('change', () => mandar({ con_quien: quien.value }));
+  for (const entrada of [importe, quien]) {
+    // Escape cierra la ficha: soltar antes el campo es lo que guarda lo escrito.
+    entrada.addEventListener('keydown', (e) => { if (e.key === 'Escape') entrada.blur(); });
+  }
+  pintar();
 }
 
 // --- Documentos sin repetir ---------------------------------------------------
