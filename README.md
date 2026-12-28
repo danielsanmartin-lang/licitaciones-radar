@@ -336,7 +336,14 @@ shows a summary and waits for you to press **Continuar** (Continue).
 - **How many new tenders** the search brought in, per profile, and below that the IT
   themes of «Otras licitaciones» (Cybersecurity, Cloud…). It counts case files, not
   notices: a TED notice that joins a case file you already had is not a new tender.
+- **When each source last published** («PLACSP, ayer a las 20:02»), and whether there has
+  been nothing since the previous search. What has not changed is not downloaded again, so
+  a search with nothing new takes a second: this says why. TED is not listed, because when
+  it publishes is not measured.
 - **The version**, and whether it is the latest one published on GitHub.
+- To see it again later, click **«última búsqueda»** (last search) at the bottom left: it
+  opens the same summary in a window, always for the most recent search, including the ones
+  the app has run on its own while open.
 - If a source failed or was cut off, it says so too, with the reason in plain words
   ("the platform is not answering", "no connection"…). A weekend or bank holiday with
   nothing published is not a failure and is not reported.
@@ -1696,7 +1703,7 @@ macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas
 herramientas/construir_app.py  monta «Radar de Licitaciones.app»
-tests/                1.159 pruebas, con datos reales de las fuentes como fixtures
+tests/                1.170 pruebas, con datos reales de las fuentes como fixtures
 data/radar.db         la base (se crea sola; aquí vive tu triaje)
 data/cache/           los ZIP del histórico, para no volver a bajarlos
 data/busqueda.log     lo que va contando la descarga lanzada desde la aplicación

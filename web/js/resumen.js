@@ -79,6 +79,29 @@ function textoFallos(r) {
     ' Lo que falte se pedirá en la próxima búsqueda.';
 }
 
+// Lo último que había publicado cada fuente. Una búsqueda en la que no ha cambiado nada
+// dura un segundo: sin esto parece que no se ha buscado.
+function publicacionDe(r) {
+  return (r.busqueda && r.busqueda.publicacion) || [];
+}
+
+function bloquePublicacion(r) {
+  const fuentes = publicacionDe(r);
+  if (!fuentes.length) return null;
+  const caja = crear('div', 'resumen-publicacion');
+  caja.appendChild(crear('p', 'pista', fuentes.some((f) => f.nueva)
+    ? 'Última publicación de cada fuente:'
+    : 'Nada publicado desde la búsqueda anterior. Lo último de cada fuente:'));
+  const ul = crear('ul', 'resumen-fuentes');
+  for (const f of fuentes) {
+    const li = crear('li');
+    li.append(crear('span', '', f.nombre), crear('span', '', fmtCuando(f.publicado)));
+    ul.appendChild(li);
+  }
+  caja.appendChild(ul);
+  return caja;
+}
+
 // El bloque con las cifras. `compacto` es para la pantalla de arranque, donde no cabe
 // más que lo esencial; la pestaña añade debajo la lista de expedientes.
 function bloqueResumen(r, { compacto = false } = {}) {
@@ -143,6 +166,9 @@ function bloqueResumen(r, { compacto = false } = {}) {
     : 'Nada nuevo en las temáticas IT de «Otras licitaciones».';
   caja.appendChild(pt);
 
+  const publicacion = bloquePublicacion(r);
+  if (publicacion) caja.appendChild(publicacion);
+
   const fallos = textoFallos(r);
   if (fallos) {
     const pf = document.createElement('p');
@@ -174,9 +200,45 @@ async function avisarBusquedaTerminada() {
       ' en «Otras licitaciones»';
   }
   if (detalle) detalle += '.';
+  // Sin nada nuevo, por qué: la fuente principal sigue como estaba.
+  const placsp = publicacionDe(r).find((f) => f.fuente === 'placsp:licitaciones');
+  if (!detalle && placsp && !placsp.nueva) {
+    detalle = `${placsp.nombre} no ha publicado nada desde ${fmtCuando(placsp.publicado)}.`;
+  }
   $('terminada-detalle').textContent = [detalle, textoFallos(r)].filter(Boolean).join(' ');
   $('busqueda-terminada').hidden = false;
   avisarAdjudicaciones();
+}
+
+// La ventana de «última búsqueda», en la barra lateral: el resumen que salió al abrir, que
+// después de «Continuar» no se podía volver a ver. Se pide cada vez, y si está abierta
+// cuando termina otra búsqueda se repinta (ver `trasLaBusqueda`): nunca enseña una vieja.
+async function pintarVentanaBusqueda() {
+  const partes = [];
+  try {
+    const r = await pedirJSON('/api/resumen-novedades?periodo=busqueda');
+    if (r.error) throw new Error(r.error);
+    partes.push(bloqueResumen(r, { compacto: true }));
+    if (vigilando) {
+      partes.push(crear('p', 'pista',
+        'Hay otra búsqueda en marcha. Cuando termine, aquí saldrá lo que haya traído.'));
+    }
+  } catch {
+    partes.push(crear('p', 'vacio', 'No se ha podido cargar el resumen.'));
+  }
+  $('ventana-busqueda-cuerpo').replaceChildren(...partes);
+}
+
+async function abrirVentanaBusqueda() {
+  if (enArranque) return;
+  await pintarVentanaBusqueda();
+  $('ventana-busqueda').hidden = false;
+  $('ventana-busqueda-cerrar').focus();
+}
+
+function cerrarVentanaBusqueda() {
+  $('ventana-busqueda').hidden = true;
+  $('ultima-busqueda').focus();
 }
 
 function pintarPeriodos() {

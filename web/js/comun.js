@@ -158,6 +158,22 @@ function fmtFechaHora(iso) {
   });
 }
 
+// «hoy a las 03:00», «ayer a las 20:02», «el 24 dic a las 02:10»: para lo que acaba de
+// pasar, que con la fecha entera obliga a pensar qué día es hoy.
+function fmtCuando(iso, ahora = new Date()) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return '';
+  const medianoche = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  // Redondeado: el día del cambio de hora tiene 23 o 25 horas.
+  const dias = Math.round((medianoche(ahora) - medianoche(d)) / 864e5);
+  const fecha = { day: 'numeric', month: 'short' };
+  if (d.getFullYear() !== ahora.getFullYear()) fecha.year = 'numeric';
+  const dia = dias === 0 ? 'hoy' : dias === 1 ? 'ayer'
+    : 'el ' + d.toLocaleDateString('es-ES', fecha);
+  const hora = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  return `${dia} a la${d.getHours() === 1 ? '' : 's'} ${hora}`;
+}
+
 // "57 de 668 coincidencias" en lugar de "57 licitaciones": responde solo a la pregunta
 // de por qué no salen todas. Aparte de `cargarLista` porque el triaje en su sitio
 // (`aplicarTriajeEnListas`) lo rehace sin volver a pedir la lista.

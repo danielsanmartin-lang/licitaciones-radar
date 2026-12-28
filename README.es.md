@@ -318,7 +318,14 @@ a que pulses **Continuar**.
   phishing 2 · Protección del correo 1»), y debajo las temáticas IT de «Otras
   licitaciones» (Ciberseguridad, Cloud…). Cuenta expedientes, no anuncios: el anuncio de
   TED que se suma a un expediente que ya tenías no es una licitación nueva.
+- **Cuándo publicó por última vez cada fuente** («PLACSP, ayer a las 20:02»), y si no hay
+  nada desde la búsqueda anterior. Lo que no ha cambiado no se vuelve a descargar, así que
+  una búsqueda sin novedades dura un segundo: esto dice por qué. TED no sale en la lista,
+  porque no se mide cuándo publica.
 - **La versión**, y si es la última publicada en GitHub.
+- Para volver a verlo más tarde, pulsa **«última búsqueda»** abajo a la izquierda: abre el
+  mismo resumen en una ventana, siempre el de la búsqueda más reciente, también si la
+  aplicación ha buscado sola mientras estaba abierta.
 - Si alguna fuente ha fallado o se ha cortado, también lo dice, con el motivo en
   palabras («la plataforma no responde», «sin conexión»…). Un fin de semana o un festivo
   sin nada publicado no es un fallo y no se avisa.
@@ -1629,7 +1636,7 @@ macos/Radar.swift     la ventana nativa: arranca el servidor y lo enseña
 macos/icono.svg       el icono, en texto; se rasteriza al montar la app
 macos/prefabricado/   el binario ya compilado, para quien no tenga las herramientas
 herramientas/construir_app.py  monta «Radar de Licitaciones.app»
-tests/                1.159 pruebas, con datos reales de las fuentes como fixtures
+tests/                1.170 pruebas, con datos reales de las fuentes como fixtures
 data/radar.db         la base (se crea sola; aquí vive tu triaje)
 data/cache/           los ZIP del histórico, para no volver a bajarlos
 data/busqueda.log     lo que va contando la descarga lanzada desde la aplicación

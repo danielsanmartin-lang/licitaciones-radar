@@ -9,7 +9,7 @@ from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marca_visita, _prefe
                      DIAS_NUEVA)
 from ._bandeja import anotar_llego_cerrada
 from ._siguiendo import _ultima_visita
-from ._cabecera import nombre_fuente
+from ._cabecera import _instante, NOMBRE_FUENTE, nombre_fuente
 
 
 # --- Resumen de lo nuevo --------------------------------------------------------
@@ -63,6 +63,45 @@ def _fallos_de_busqueda(con, busqueda: dict) -> list[dict]:
     ).fetchall()
     return [{"fuente": f["fuente"], "nombre": nombre_fuente(f["fuente"]),
              "error": (f["error"] or "")[:300]} for f in filas]
+
+
+def _publicacion_de_fuentes(con, busqueda: dict) -> list[dict]:
+    """Cuándo había publicado por última vez cada fuente, según esa búsqueda.
+
+    Desde que lo que no cambia no se vuelve a bajar, una búsqueda sin novedades dura un
+    segundo y parece que no se ha hecho. Con «PLACSP, ayer a las 20:02» se entiende.
+
+    `nueva` dice si la fuente había publicado algo desde la búsqueda ANTERIOR que terminó
+    bien. Una que falló no vale para comparar: pudo ver la fecha nueva y no traer nada.
+
+    TED no sale, porque no se mide cuándo publicó por última vez (ver `pipeline`: solo lo
+    dicen las fuentes con `frescura()`). Tampoco la que ha fallado, que ya va en `fallos`.
+    """
+    filas = con.execute(
+        """SELECT l.fuente, l.frescura,
+                  (SELECT a.frescura FROM ingest_log a
+                    WHERE a.fuente = l.fuente AND a.id < l.id AND a.iniciado_en < ?
+                      AND a.ok = 1 AND a.frescura IS NOT NULL
+                    ORDER BY a.id DESC LIMIT 1) AS anterior
+             FROM ingest_log l
+             JOIN (SELECT MAX(id) AS ult FROM ingest_log
+                    WHERE iniciado_en >= ? AND iniciado_en <= ?
+                      AND ok = 1 AND frescura IS NOT NULL
+                    GROUP BY fuente) u ON u.ult = l.id""",
+        (busqueda["iniciada"], busqueda["iniciada"], busqueda["terminada"]),
+    ).fetchall()
+    salida = []
+    for f in filas:
+        cuando, antes = _instante(f["frescura"]), _instante(f["anterior"])
+        if cuando is None:
+            continue
+        salida.append({"fuente": f["fuente"], "nombre": nombre_fuente(f["fuente"]),
+                       "publicado": f["frescura"],
+                       "nueva": antes is None or cuando > antes})
+    # Siempre en el mismo orden, el de la pantalla de búsqueda.
+    orden = list(NOMBRE_FUENTE)
+    return sorted(salida, key=lambda s: (orden.index(s["fuente"]) if s["fuente"] in orden
+                                         else len(orden), s["fuente"]))
 
 
 def _ventana(con, periodo: str) -> dict:
@@ -198,6 +237,7 @@ def _resumen_de_ventana(con: sqlite3.Connection, v: dict, periodo: str | None, *
             "iniciada": b["iniciada"], "terminada": b["terminada"],
             "motivo": b["motivo"], "primera_carga": bool(b["primera_carga"]),
             "fallos": _fallos_de_busqueda(con, b),
+            "publicacion": _publicacion_de_fuentes(con, b),
         }
         salida["desde"] = b["terminada"]
 
