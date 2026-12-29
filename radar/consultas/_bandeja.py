@@ -650,6 +650,7 @@ def _preparar_item(d: dict) -> dict:
     d.pop("raw", None)
     d.pop("texto_busqueda", None)
     d["lotes_encajan"] = _lotes_encajan(d.get("lotes_encajan"))
+    d["procedimiento"] = _nombre_procedimiento(d.get("procedimiento"))
     d["dias_restantes"] = _dias_restantes(d.get("fecha_limite_presentacion"))
     # «Nueva» se decide aquí y no en la interfaz: la regla vive en un sitio, y así
     # el CSV y la pantalla no pueden discrepar sobre qué es reciente.
@@ -683,10 +684,11 @@ PROCEDIMIENTO_NEGOCIADO_SIN_PUBLICIDAD = "Negociado sin publicidad"
 
 
 def _motivo_llego_cerrada(f, vista_viva: bool) -> str:
-    if (f["procedimiento"] in PROCEDIMIENTOS_ACUERDO_MARCO
+    procedimiento = _nombre_procedimiento(f["procedimiento"])
+    if (procedimiento in PROCEDIMIENTOS_ACUERDO_MARCO
             or f["nif_organo"] in NIFS_CENTRALIZACION):
         return "acuerdo_marco"
-    if f["procedimiento"] == PROCEDIMIENTO_NEGOCIADO_SIN_PUBLICIDAD:
+    if procedimiento == PROCEDIMIENTO_NEGOCIADO_SIN_PUBLICIDAD:
         return "negociado"
     if (f["fuente"] or "").startswith("ted"):
         return "ted"

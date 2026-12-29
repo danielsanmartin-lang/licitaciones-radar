@@ -400,21 +400,60 @@ class TestProspeccion(unittest.TestCase):
         return self.con.execute("SELECT date('now', 'localtime', ?)", (mod,)).fetchone()[0]
 
     def _añadir(self, nombre, *, fin=None, perfil="p", expediente=None, adjudicada=None,
-                publicada="2024-01-10", organo="Órgano", nif="Q1"):
+                publicada="2024-01-10", organo="Órgano", nif="Q1", estado="adjudicada",
+                adjudicatario="Incumbente SL", casa=True):
         db.guardar(self.con, Licitacion(
             fuente="prueba", id_externo=nombre, objeto=f"Concienciación {nombre}",
             expediente=expediente or nombre, organo=organo, nif_organo=nif,
-            estado="adjudicada", adjudicatario="Incumbente SL", importe_adjudicacion=1000,
+            estado=estado, adjudicatario=adjudicatario, importe_adjudicacion=1000,
             fecha_fin_prevista=fin, fecha_adjudicacion=adjudicada,
             fecha_publicacion=publicada + "T00:00:00",
         ))
         lic_id = self.con.execute("SELECT id FROM licitaciones WHERE id_externo = ?",
                                   (nombre,)).fetchone()[0]
-        self.con.execute(
-            """INSERT INTO matches (licitacion_id, perfil, puntuacion, motivo, creado_en)
-               VALUES (?, ?, 3.0, 'm', ?)""", (lic_id, perfil, db.ahora()))
+        if casa:
+            self.con.execute(
+                """INSERT INTO matches (licitacion_id, perfil, puntuacion, motivo, creado_en)
+                   VALUES (?, ?, 3.0, 'm', ?)""", (lic_id, perfil, db.ahora()))
         self.con.commit()
         return lic_id
+
+    def test_lo_que_no_se_adjudico_va_aparte_y_no_cuenta(self):
+        en_dos = self._fecha("+2 months")
+        bueno = self._añadir("bueno", fin=en_dos)
+        # Adjudicada sin decir a quién: hay contrato, falta el nombre.
+        sin_nombre = self._añadir("sin-nombre", fin=en_dos, adjudicatario=None)
+        fuera = {self._añadir(e, fin=en_dos, estado=e, adjudicatario=None): e
+                 for e in ("resuelta", "anulada", "evaluacion", "publicada")}
+        fuera[self._añadir("vencida", fin=self._fecha("-1 months"), estado="resuelta",
+                           adjudicatario=None)] = "resuelta"
+        v = consultas.vencimientos(self.con)
+        self.assertEqual({e["id"] for e in v["items"]}, {bueno, sin_nombre})
+        self.assertEqual((v["total"], v["importe_total"], v["vencidos_total"]), (2, 2000, 0))
+        self.assertEqual([w["total"] for w in v["por_ventana"]], [2, 2, 2, 2])
+        self.assertEqual(sum(m["contratos"] for m in v["por_mes"]), 2)
+        self.assertEqual({e["id"]: e["sin_adjudicar"] for e in v["sin_adjudicar"]}, fuera)
+        self.assertEqual(v["sin_adjudicar_total"], 5)
+        # Sin contrato no hay fin del que deducir cuándo saldrá el siguiente.
+        self.assertEqual({e["relicitacion"] for e in v["sin_adjudicar"]}, {None})
+        renovaciones = consultas.analitica(self.con)["renovaciones"]
+        self.assertEqual((renovaciones["expedientes"], renovaciones["con_incumbente"]), (2, 1))
+
+    def test_basta_con_que_un_anuncio_del_expediente_diga_quien_gano(self):
+        en_dos = self._fecha("+2 months")
+        # El de la adjudicación no casa con ningún perfil: su título no dice nada.
+        self._añadir("pliego", expediente="E-1", fin=en_dos, estado="resuelta",
+                     adjudicatario=None)
+        self._añadir("adjudicacion", expediente="E-1", casa=False)
+        # Y el que manda es el último: se adjudicó sin nombre y luego se anuló.
+        self._añadir("primero", expediente="E-2", fin=en_dos, adjudicatario=None)
+        self._añadir("despues", expediente="E-2", publicada="2024-06-10", estado="anulada",
+                     adjudicatario=None, casa=False)
+        v = consultas.vencimientos(self.con)
+        self.assertEqual([e["expediente"] for e in v["items"]], ["E-1"])
+        self.assertEqual([(e["expediente"], e["sin_adjudicar"]) for e in v["sin_adjudicar"]],
+                         [("E-2", "anulada")])
+        self.assertEqual(sum(m["contratos"] for m in v["por_mes"]), 1)
 
     def test_un_expediente_con_prorroga_sale_una_vez_con_el_fin_mas_tardio(self):
         self._añadir("original", fin=self._fecha("+2 months"), expediente="E-1")
@@ -539,9 +578,11 @@ class TestProspeccion(unittest.TestCase):
         self._añadir("en-5-meses", fin=self._fecha("+5 months"))
         self._añadir("vencido", fin=self._fecha("-1 months"))
         self._añadir("sin-fin", adjudicada=self._fecha("-1 years"))
+        self._añadir("desierto", fin=self._fecha("+2 months"), estado="resuelta",
+                     adjudicatario=None)
         self.assertEqual(self._hojas_excel(meses=3),
                          {"Vencen en 3 meses": 1, "Vencidos (6 meses)": 1, "Sin fecha": 1,
-                          "Encaje dudoso": 0})
+                          "Encaje dudoso": 0, "Sin adjudicar": 1})
         self.assertEqual(self._hojas_excel(meses=6)["Vencen en 6 meses"], 2)
 
     def test_el_excel_no_recorta_a_cien_ni_lleva_lo_descartado_salvo_que_se_pida(self):

@@ -36,6 +36,7 @@ function irAAncla(ancla, { esBloque = true } = {}) {
   if (!destino) return;
   const capitulo = destino.closest('.capitulo');
   if (capitulo && capitulo.hidden) abrirCapitulo(capitulo.id);
+  if (destino.tagName === 'DETAILS') destino.open = true;  // un apartado vacío de «Hoy»
   const cuerpo = $('cuerpo');
   const barra = $('analitica-barra');
   const margen = barra ? barra.offsetHeight + 12 : 16;
@@ -123,7 +124,7 @@ function pintarImportes(d) {
     const mayores = crear('div', 'bloque-lista');
     mayores.appendChild(crear('h4', '', 'Los cinco mayores'));
     tablaEscueta(mayores, d.mayores.map((m) => [
-      `${m.organo || '(sin órgano)'} — ${(m.objeto || '').slice(0, 70)}`,
+      `${m.organo || '(sin órgano)'} — ${recortar(m.objeto, 70)}`,
       fmtImporteCorto(m.imp), true, () => abrirPanel(m.id),
     ]));
     el.appendChild(mayores);
@@ -431,7 +432,7 @@ function pintarTerritorio(d, { titulo, pregunta, ancla, bloque, claveEstado, alc
                    `${fmtImporteCorto(d.importe_con_excluidos)}, y el ${pct} % del dinero ` +
                    `está ${uno ? 'en ese contrato' : `en esos ${n}`}.`);
       tablaEscueta(m, d.excluidos.map((e) => [
-        `${e.ccaa} · ${(e.objeto || '(sin objeto)').slice(0, 55)} — su comunidad suma en ` +
+        `${e.ccaa} · ${recortar(e.objeto || '(sin objeto)', 55)} — su comunidad suma en ` +
         `realidad ${fmtImporteCorto(e.total_de_su_comunidad)}`,
         fmtImporteCorto(e.importe), true, e.id ? () => abrirPanel(e.id) : null,
       ]));

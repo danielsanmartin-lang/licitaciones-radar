@@ -480,7 +480,8 @@ question is not «what is there» but «what is there from…»:
   every signatory, and a company brings all its legal names and also the lots it won
   together with others.
 - **CPV** (a division, such as «72 · servicios de TI», or one of your product codes),
-  **procedure** (in Spanish: «Abierto» includes the Catalan «Obert»), **maximum amount**
+  **procedure** (in Spanish, as on the cards and in the Excel files: «Abierto» includes the
+  Catalan «Obert»), **maximum amount**
   and **source**. Each option shows how many Inbox procurement files it has, which is
   exactly what you get when you pick it.
 - **Published from / to**: the date of the procurement file's *first* publication, the
@@ -694,7 +695,8 @@ appears so you can see just those.
 ### Hoy (Today)
 
 The screen the app opens with: what there is to do, taken from the other views. The figures
-at the top lead to their section; below:
+at the top lead to their section; below, the sections with something in them and, at the end
+and on one line each, the empty ones:
 
 - **Llamadas apuntadas** (Scheduled calls): overdue ones, today's and those of the next
   seven days, with the phone, the email and your note. «Ya he llamado» (I have called)
@@ -706,7 +708,8 @@ at the top lead to their section; below:
   expected now or within two months, with high or medium confidence.
 - **Pliegos con retraso** (Overdue tenders): they should already be out. Of the
   low-confidence ones, only those whose contract is still in force; with all of them, on the
-  real database, there would be 70 instead of 18.
+  real database, there would be 58 instead of 8. If the body has published something later,
+  the row links to it: it may be the renewal.
 
 Anything with a day to call back moves to the calls and does not appear twice, and
 «Descartar» is the same as in Vencimientos. The figure in the sidebar is the calls due now.
@@ -807,7 +810,7 @@ and, within that, by date («Ordenar: vencen antes» leaves only the date):
   not count in the totals. If you follow one, or give it a note or a day to call, it goes
   back to the list.
 
-Below the window, three more sections:
+Below the window, four more sections:
 
 - **Expired in the last six months.** They have already ended; if the renewal has not
   come out, the body is preparing it or has extended, and it is the moment to call.
@@ -815,6 +818,13 @@ Below the window, three more sections:
   because the source does not publish the duration. No date is made up: they go from the
   oldest award to the most recent.
 - **Doubtful match**, folded.
+- **Sin adjudicar** (Not awarded), folded. Procurement files that published how long the
+  contract was going to last but name no winner in any notice, and are resolved (in PLACSP,
+  that includes void and withdrawn ones), cancelled or still undecided. They are not
+  contracts that expire: they do not count in the totals, in the calendar or in «Lo que
+  vence» in Analytics, and do not show in [Hoy](#hoy-today) or in the alerts. On the real
+  database they were 6 of 41 at six months, and almost half of the value. They are shown
+  because some may have a winner that was never published.
 
 **Estimated dates.** When the source does not publish the end date, it is computed from
 the contract duration and the award or start date. If those are missing too —PLACSP's
@@ -848,7 +858,8 @@ file in your database. Discarded ones stop showing —the header says how many a
 and «Ver descartados» shows them—. If
 the same body has published something later in your profiles, the card says so
 («después publicó: …»): it may be the renewal, and then it is no longer time to call but
-to bid.
+to bid. If its re-tender was also overdue, the card does not say «aún no ha salido» (not out
+yet) but asks you to check whether that is it.
 
 **Expected re-tender.** For calling, what matters is not when the contract ends but when
 the tender that renews it will come out, so each card estimates it: **«relicitación
@@ -861,18 +872,20 @@ in…).
   pace; the next one is expected at that same interval after the last.
 - **Medium**: two publications, or more at an irregular pace.
 - **Low**: no history, between six and two months before the contract ends, which is how
-  long a tender takes to prepare.
+  long a tender takes to prepare. Also with history, if the current contract outlasts the
+  pace: RENFE tendered its email security every year, but the latest contract runs to
+  the end of 2030, and no tender is expected until then.
 
 If the window has passed and nothing has come out, it says so («aún no ha salido»: not
 out yet — it may be about to, may have been extended or may have come out under another
 title); after a year it stops expecting it. High and medium ones also show in the
 contracting body's profile and in the alert on opening when it is close. On the real
-database: 3 high, 28 medium and 153 low.
+database: 4 high, 26 medium and 188 low.
 
 **Exportar Excel** (Export to Excel) asks where to save it (next time it suggests the same
-folder) and downloads an `.xlsx` with four sheets: the ones
+folder) and downloads an `.xlsx` with five sheets: the ones
 ending in the chosen window (3 months gives fewer rows than 6), the recently expired, the
-ones with no date and the doubtful matches. They go in full, without the on-screen cut, with what it takes to
+ones with no date, the doubtful matches and the ones not awarded. They go in full, without the on-screen cut, with what it takes to
 understand each contract —subject, description, body, incumbent, value, duration, dates,
 whether the end date is estimated and how, CPV, the expected re-tender with its
 confidence and reason, follow-up, day to call back, match, note and the link to the
@@ -1361,7 +1374,10 @@ From the **«Términos de búsqueda»** (Search terms) tab in the application. E
 has one box per term type, one word per line. Before saving, **«Ver qué cambiaría»**
 (See what would change) tells you how many tenders come in and drop out with the new
 terms, with examples: changing a word blind across more than a hundred thousand records
-is the quickest way to fill the inbox with noise.
+is the quickest way to fill the inbox with noise. What you type and do not save is still
+there if you go to another tab and come back, with the notice «Tienes cambios sin guardar»
+(You have unsaved changes); **«Descartar cambios»** (Discard changes) puts it back as it was.
+Closing the application does lose it.
 
 **«Términos que quizá te faltan»** (Terms you may be missing), below the profiles, looks for
 the opposite: similar tenders that do **not** get in today. It compares each profile's

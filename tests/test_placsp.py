@@ -73,6 +73,10 @@ class TestLicitaciones(unittest.TestCase):
         self.assertEqual(PROCEDIMIENTOS["9"], "Abierto simplificado")
         self.assertEqual(PROCEDIMIENTOS["10"], "Asociación para la innovación")
 
+    def test_procedimiento_14_es_el_simplificado_abreviado(self):
+        """Lo estrenó PLACSP en noviembre de 2026 (lista 2.13) y salía «14» en la tarjeta."""
+        self.assertEqual(PROCEDIMIENTOS["14"], "Abierto simplificado abreviado")
+
     def test_adjudicaciones_traen_adjudicatario_e_importe(self):
         adjudicadas = [l for l in self.lics if l.estado == ESTADO_ADJUDICADA]
         self.assertTrue(adjudicadas)

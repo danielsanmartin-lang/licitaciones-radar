@@ -433,7 +433,8 @@ async function abrirPanel(id) {
       ? fmtImporte(d.importe_referencia) : ''],
     // Sin fecha, fuera: `fmtFecha` devuelve «—» y el filtro de abajo no lo quitaba, así
     // que un contrato adjudicado enseñaba «Fin de plazo —».
-    [d.sda ? 'Admite adhesiones hasta' : 'Fin de plazo',
+    [!d.sda ? 'Fin de plazo' : d.dias_restantes < 0 ? 'Admitía adhesiones hasta'
+      : 'Admite adhesiones hasta',
       d.fecha_limite_presentacion ? fmtFecha(d.fecha_limite_presentacion) : ''],
     ['Sistema', d.sda ? 'Sistema dinámico de adquisición (SDA)' : ''],
     ['Criterios', critTexto],

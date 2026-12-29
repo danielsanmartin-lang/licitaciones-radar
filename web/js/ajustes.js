@@ -20,6 +20,22 @@ const CAMPOS_TERMINOS = [
 ];
 
 let perfilesOriginales = null;
+// Lo que había en las cajas al pintarlas o al guardar, para saber si se ha tocado algo.
+let ajustesGuardados = null;
+const AVISO_SIN_GUARDAR = 'Tienes cambios sin guardar.';
+
+function hayCambiosSinGuardar() {
+  return Boolean($('lista-perfiles').querySelector('.perfil-caja'))
+    && JSON.stringify(leerAjustes()) !== ajustesGuardados;
+}
+
+function pintarSinGuardar() {
+  const hay = hayCambiosSinGuardar();
+  $('descartar-cambios').hidden = !hay;
+  // Deshecho a mano, el aviso sobra; cualquier otro («Guardado · …») se queda.
+  if (hay) $('ajustes-aviso').textContent = AVISO_SIN_GUARDAR;
+  else if ($('ajustes-aviso').textContent === AVISO_SIN_GUARDAR) $('ajustes-aviso').textContent = '';
+}
 
 // --- Búsqueda automática y avisos -------------------------------------------
 //
@@ -79,8 +95,15 @@ async function guardarAutomatica(cambio) {
   setTimeout(() => { $('auto-aviso').textContent = ''; }, 2500);
 }
 
-async function cargarAjustes() {
+// Se llama cada vez que se entra en la pestaña. Con cambios sin guardar no se vuelve a
+// pintar: ir a mirar la Bandeja y volver borraba los términos escritos, sin decir nada.
+// `descartar` los tira a propósito.
+async function cargarAjustes({ descartar = false } = {}) {
   cargarAutomatica();
+  if (!descartar && hayCambiosSinGuardar()) {
+    pintarSinGuardar();
+    return;
+  }
   const carga = empezarCarga('lista-perfiles');
   let d;
   try {
@@ -136,8 +159,10 @@ async function cargarAjustes() {
     }
     cont.appendChild(caja);
   });
+  ajustesGuardados = JSON.stringify(leerAjustes());
   $('previsualizacion').hidden = true;
   $('ajustes-aviso').textContent = '';
+  pintarSinGuardar();
 }
 
 // La lista de términos del equipo llega con cada versión. Si no habías tocado los tuyos
@@ -164,6 +189,14 @@ function pintarAvisoEquipo(pendiente) {
 async function decidirEquipo(accion) {
   const caja = $('aviso-equipo');
   const resultado = caja.querySelector('.resultado');
+  // Los del equipo sustituyen lo que hay en las cajas, y lo que no se ha guardado tampoco
+  // quedaría en `perfiles.anterior.json`.
+  if (accion === 'aplicar' && hayCambiosSinGuardar()) {
+    resultado.hidden = false;
+    resultado.textContent = 'Tienes cambios sin guardar abajo, y se perderían. Guárdalos o ' +
+      'descártalos antes de usar los del equipo.';
+    return;
+  }
   caja.querySelectorAll('button').forEach((b) => { b.disabled = true; });
   resultado.hidden = false;
   resultado.textContent = accion === 'descartar' ? 'Guardando…'
@@ -193,7 +226,7 @@ async function decidirEquipo(accion) {
     return;
   }
   if (accion === 'aplicar') {
-    await cargarAjustes();
+    await cargarAjustes({ descartar: true });
     $('ajustes-aviso').textContent = d.pendiente
       ? 'Términos del equipo guardados · se aplicarán en cuanto termine la búsqueda en curso'
       : `Términos del equipo aplicados · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
@@ -298,6 +331,7 @@ function anadirTerminos(perfil, campo, terminos) {
     `.perfil-caja[data-indice="${i}"] textarea[data-campo="${campo}"]`);
   const lineas = area.value.split('\n').filter((l) => l.trim() !== '');
   area.value = [...lineas, ...terminos.filter((t) => !lineas.includes(t))].join('\n');
+  pintarSinGuardar();
 }
 
 function leerAjustes() {
@@ -360,10 +394,13 @@ async function previsualizarAjustes() {
     caja.innerHTML = `<strong>No se puede guardar:</strong> ${d.error}`;
     return;
   }
-  const lista = (titulo, items) => items.length
-    ? `<h4>${titulo}</h4><ul>${items.map((x) =>
-        `<li>${(x.objeto || '').slice(0, 95)} — ${x.organo || ''}</li>`).join('')}</ul>`
-    : '';
+  // Nodo a nodo y no como HTML: el objeto y el órgano los escribe quien publica el anuncio.
+  const lista = (titulo, items) => {
+    if (!items.length) return;
+    const ul = crear('ul');
+    ul.append(...items.map((x) => crear('li', '', `${recortar(x.objeto, 95)} — ${x.organo || ''}`)));
+    caja.append(crear('h4', '', titulo), ul);
+  };
   const avisos = (d.avisos || []).length
     ? `<h4>Cosas a tener en cuenta</h4><ul>${
         d.avisos.map((a) => `<li>${a}</li>`).join('')}</ul>`
@@ -372,9 +409,9 @@ async function previsualizarAjustes() {
     `Pasarías de <strong>${d.antes.toLocaleString('es-ES')}</strong> a ` +
     `<strong>${d.despues.toLocaleString('es-ES')}</strong> coincidencias ` +
     `(${d.entran} entran, ${d.salen} salen).` +
-    avisos +
-    lista('Ejemplos de lo que entraría', d.muestra_entran) +
-    lista('Ejemplos de lo que saldría', d.muestra_salen);
+    avisos;
+  lista('Ejemplos de lo que entraría', d.muestra_entran);
+  lista('Ejemplos de lo que saldría', d.muestra_salen);
 }
 
 async function guardarAjustes() {
@@ -396,6 +433,8 @@ async function guardarAjustes() {
     ? 'Guardado · se aplicará en cuanto termine la búsqueda en curso'
     : `Guardado · ${d.coincidencias.toLocaleString('es-ES')} coincidencias`;
   perfilesOriginales = JSON.parse(JSON.stringify(perfiles));
+  ajustesGuardados = JSON.stringify(perfiles);
+  pintarSinGuardar();
   await cargarResumen();
   // Y la lista, no solo los contadores: «Guardar y aplicar» acaba de reevaluar todo lo
   // descargado, así que la bandeja de detrás es la de los términos viejos. Antes había

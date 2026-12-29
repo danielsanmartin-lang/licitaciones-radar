@@ -32,6 +32,7 @@ from pathlib import Path
 
 from radar import categorias, consultas, db, enlaces, pipeline, progreso, rutas, vigilante
 from radar.matching import cargar_perfiles, reevaluar
+from radar.model import recortar
 
 RAIZ = Path(__file__).resolve().parent
 
@@ -425,9 +426,9 @@ def cmd_vencimientos(args) -> int:
         imp = f"{it['importe']:,.0f} €" if it["importe"] else "s/i"
         marca = {"estimada": " ~", "aproximada": " ≈"}.get(it["fin_origen"], "  ")
         print(f"  {it['fecha_fin'][:10]}{marca}({it['dias_para_vencer']:>4} d)  {imp:>14}  "
-              f"{(it['objeto'] or '')[:58]}")
-        print(f"{'':16}incumbente: {(it['adjudicatario'] or '(no publicado)')[:60]}")
-        print(f"{'':16}{(it['organo'] or '')[:70]}")
+              f"{recortar(it['objeto'], 58)}")
+        print(f"{'':16}incumbente: {recortar(it['adjudicatario'] or '(no publicado)', 60)}")
+        print(f"{'':16}{recortar(it['organo'], 70)}")
     print("\n~ fecha estimada (formalización o anuncio de adjudicación + duración)")
     print("≈ fecha aproximada (publicación + duración: se adelanta a la real)")
     print("Sin duración publicada no hay estimación y la licitación no se lista.")
@@ -519,7 +520,7 @@ def cmd_adjudicatarios(args) -> int:
     print("Quién se lleva estos contratos\n")
     print(f"{'contratos':>9}  {'importe total':>16}  {'organismos':>10}  empresa")
     for f in filas:
-        print(f"{f['contratos']:>9}  {f['importe']:>14,.0f} €  {f['organos']:>10}  {f['empresa'][:52]}")
+        print(f"{f['contratos']:>9}  {f['importe']:>14,.0f} €  {f['organos']:>10}  {recortar(f['empresa'], 52)}")
     print("\nImportes de adjudicación cuando se publican; si no, el de licitación.")
     return 0
 

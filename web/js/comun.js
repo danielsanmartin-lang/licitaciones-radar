@@ -174,6 +174,17 @@ function fmtCuando(iso, ahora = new Date()) {
   return `${dia} a la${d.getHours() === 1 ? '' : 's'} ${hora}`;
 }
 
+// Los días que hace de algo, en la unidad en la que se leen: 5 años, y no 1.778 días. Hasta
+// dos meses, los días; hasta dos años, los meses. Va redondeado: la fecha exacta está
+// siempre al lado, en su etiqueta.
+function tiempoPasado(dias) {
+  if (dias < 60) return [dias, dias === 1 ? 'día' : 'días'];
+  const meses = Math.round(dias / 30.44);
+  return meses < 24 ? [meses, 'meses'] : [Math.round(dias / 365.25), 'años'];
+}
+
+const haceTiempo = (dias) => `hace ${tiempoPasado(dias).join(' ')}`;
+
 // "57 de 668 coincidencias" en lugar de "57 licitaciones": responde solo a la pregunta
 // de por qué no salen todas. Aparte de `cargarLista` porque el triaje en su sitio
 // (`aplicarTriajeEnListas`) lo rehace sin volver a pedir la lista.

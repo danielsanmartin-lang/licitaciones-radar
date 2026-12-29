@@ -541,7 +541,7 @@ function textoLotesEncajan(it) {
     const nombre = (l.nombre || '').replace(/^\s*lote\s*\d+\s*[:.\-–]?\s*/i, '')
       .replace(/[\s.;,]+$/, '');
     const cual = numero(l) ? `el lote ${l.lote}` : 'un lote';
-    return `Encaja ${cual}${nombre ? ` · ${nombre.slice(0, 90)}` : ''}${importe}${total}`;
+    return `Encaja ${cual}${nombre ? ` · ${recortar(nombre, 90)}` : ''}${importe}${total}`;
   }
   if (!lotes.every(numero)) return `Encajan ${lotes.length} lotes${importe}${total}`;
   const nums = lotes.map((l) => l.lote);

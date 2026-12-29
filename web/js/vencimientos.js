@@ -85,6 +85,7 @@ function pildoraOferta(o) {
 // El apartado de una tarjeta de prospección suelta, por sus días: lo que hace falta en
 // Siguiendo, donde se mezclan los que vencen, los vencidos y los que no tienen fecha.
 function tipoProspecto(it) {
+  if (it.sin_adjudicar) return 'sin-adjudicar';
   if (it.dias_para_vencer == null) return 'sin-fecha';
   return it.dias_para_vencer < 0 ? 'vencido' : 'vence';
 }
@@ -92,7 +93,7 @@ function tipoProspecto(it) {
 // Qué ha sido del pliego que salió de una consulta o un anuncio previo que sigues.
 function textoPliego(p) {
   if (p.adjudicatario) {
-    return `el pliego lo ganó ${p.adjudicatario.slice(0, 38)}`
+    return `el pliego lo ganó ${recortar(p.adjudicatario, 38)}`
       + (p.importe_adjudicacion ? ` · ${fmtImporte(p.importe_adjudicacion)}` : '');
   }
   const limite = p.fecha_limite_presentacion;
@@ -219,6 +220,11 @@ async function cargarVencimientos() {
       ` ${plural(d.dudosos_total, 'contrato', 'contratos')} de encaje dudoso no cuentan aquí: ` +
       'están aparte, al final.'));
   }
+  if (d.sin_adjudicar_total) {
+    $('total-ventana').appendChild(document.createTextNode(
+      ` ${plural(d.sin_adjudicar_total, 'expediente sin adjudicatario publicado no cuenta',
+        'expedientes sin adjudicatario publicado no cuentan')} aquí: al final, en «Sin adjudicar».`));
+  }
 
   if (!d.items.length && (q || soloPartners)) {
     const que = [soloPartners && 'de un partner', q && `que case con «${q}»`]
@@ -248,6 +254,11 @@ async function cargarVencimientos() {
     'Entraron solo por palabras que valen para muchas cosas («formación», «correo»…) y su ' +
     'título no habla de seguridad. Si alguno te interesa, síguelo, ponle una nota o un día ' +
     'para llamar, y pasará a la lista de arriba.', null);
+  pintarApartadoProspeccion('prospeccion-sin-adjudicar', d.sin_adjudicar, d.sin_adjudicar_total,
+    'Sin adjudicar',
+    'Publicaron cuándo iba a acabar el contrato, pero no consta que se adjudicara: quedaron ' +
+    'desiertos, se anularon o siguen sin resolver. No cuentan arriba. Alguno puede tener ' +
+    'ganador sin publicar: si te interesa, compruébalo en la ficha oficial.', 'sin-adjudicar');
 }
 
 // El desplegable de perfiles de Vencimientos. Los perfiles salen del último resumen,
@@ -317,21 +328,34 @@ function explicacionFin(it) {
 const TEXTO_CONFIANZA = {
   alta: 'Se ha repetido al menos tres veces con un ritmo regular.',
   media: 'Se ha visto dos veces, o con un ritmo irregular.',
-  baja: 'No hay historia: se deduce del fin del contrato actual, porque el pliego suele ' +
-        'salir entre seis y dos meses antes.',
+  baja: 'El pliego suele salir entre seis y dos meses antes de que acabe el contrato.',
 };
-function pildoraRelicitacion(r) {
+// Con `renovacion` (lo que el órgano publicó después) no se puede decir «aún no ha salido»:
+// puede ser justo eso, y no se sabe hasta abrirlo.
+function pildoraRelicitacion(r, renovacion = null) {
   if (!r) return null;
   const texto = r.retrasada
-    ? `relicitación esperada en ${r.texto}: aún no ha salido`
+    ? `relicitación esperada en ${r.texto}: ` +
+      (renovacion ? 'mira si es lo que publicó después' : 'aún no ha salido')
     : r.abierta
       ? `relicitación esperada ahora (${r.texto}) · confianza ${r.confianza}`
       : `relicitación esperada ${r.texto} · confianza ${r.confianza}`;
   const clase = `relicitacion confianza-${r.confianza}${r.abierta ? ' abierta' : ''}`;
   return pildora(texto, { clase, ico: 'ico-reloj',
     titulo: `Por qué: ${r.motivo}. ${TEXTO_CONFIANZA[r.confianza] || ''}` +
-      (r.retrasada ? ' Puede estar al caer, haberse prorrogado el contrato o haber ' +
-        'salido con otro título.' : '') });
+      (!r.retrasada ? '' : renovacion
+        ? ' El órgano ha publicado algo después: si no es la renovación, puede estar al caer ' +
+          'o haberse prorrogado el contrato.'
+        : ' Puede estar al caer, haberse prorrogado el contrato o haber salido con otro título.') });
+}
+
+// Lo primero que el órgano publicó después. Se abre al pulsarla.
+function pildoraRenovacion(r) {
+  const el = pildora(`después publicó: ${recortar(r.objeto, 48)}`, {
+    clase: 'renovacion', ico: 'ico-destello',
+    titulo: `El ${fmtFecha(r.publicada)}. Puede ser la renovación: ábrela para comprobarlo.` });
+  el.addEventListener('click', (ev) => { ev.stopPropagation(); abrirPanel(r.id); });
+  return el;
 }
 
 // La píldora que dice que una fecha de fin es estimada y por qué. Null si es publicada.
@@ -343,7 +367,14 @@ function pildoraOrigenFin(it) {
 }
 
 // Una tarjeta de la prospección: el contrato, su incumbente y, debajo, en qué punto está
-// la llamada. `tipo` es el apartado: «vence», «vencido» o «sin-fecha».
+// la llamada. `tipo` es el apartado: «vence», «vencido», «sin-fecha» o «sin-adjudicar».
+const TEXTO_SIN_ADJUDICAR = {
+  resuelta: 'resuelta sin adjudicatario publicado',
+  anulada: 'anulada',
+  evaluacion: 'en evaluación',
+  publicada: 'publicada, sin resolver',
+  previo: 'anuncio previo',
+};
 function tarjetaProspecto(it, tipo) {
   const p = it.prospeccion || { estado: 'pendiente' };
   const el = document.createElement('article');
@@ -364,27 +395,34 @@ function tarjetaProspecto(it, tipo) {
 
   const derecha = el.querySelector('.derecha');
   const dias = crear('div', 'dias');
-  if (tipo === 'sin-fecha') {
-    dias.innerHTML = '<small>sin fecha</small>';
+  if (tipo === 'sin-fecha' || tipo === 'sin-adjudicar') {
+    dias.appendChild(crear('small', '', tipo === 'sin-fecha' ? 'sin fecha' : 'sin adjudicar'));
   } else {
-    const n = Math.abs(it.dias_para_vencer);
+    const n = it.dias_para_vencer;
+    const [cifra, unidad] = tipo === 'vencido' ? tiempoPasado(Math.abs(n)) : [n, n === 1 ? 'día' : 'días'];
     if (tipo === 'vencido') dias.classList.add('vencido');
-    else if (it.dias_para_vencer <= 90) dias.classList.add('pronto');
-    dias.appendChild(crear('span', '', n.toLocaleString('es-ES')));
-    dias.appendChild(crear('small', '', tipo === 'vencido' ? 'días desde' : 'días'));
+    else if (n <= 90) dias.classList.add('pronto');
+    dias.appendChild(crear('span', '', cifra.toLocaleString('es-ES')));
+    dias.appendChild(crear('small', '', tipo === 'vencido' ? `${unidad} desde` : unidad));
   }
   derecha.appendChild(dias);
 
   const meta = el.querySelector('.meta');
   // Una UTE de seis razones sociales no cabe y se recorta: el nombre entero, al pasar el ratón.
-  const incumbente = pildora('incumbente: ', { clase: 'incumbente', titulo: it.adjudicatario || '' });
-  incumbente.lastChild.appendChild(it.adjudicatario
-    ? enlacesEmpresas(it.adjudicatario)
-    : document.createTextNode('no publicado'));
-  meta.appendChild(incumbente);
+  if (tipo === 'sin-adjudicar') {
+    meta.appendChild(pildora(TEXTO_SIN_ADJUDICAR[it.sin_adjudicar] || 'sin adjudicatario publicado'));
+  } else {
+    const incumbente = pildora('incumbente: ', { clase: 'incumbente', titulo: it.adjudicatario || '' });
+    incumbente.lastChild.appendChild(it.adjudicatario
+      ? enlacesEmpresas(it.adjudicatario)
+      : document.createTextNode('no publicado'));
+    meta.appendChild(incumbente);
+  }
   if (it.partner) meta.appendChild(pildoraPartner(it.partner));
   meta.appendChild(pildora(fmtImporte(it.importe), { clase: 'importe' }));
-  if (it.fecha_fin) {
+  if (it.fecha_fin && tipo === 'sin-adjudicar') {
+    meta.appendChild(pildora(`iba a acabar el ${fmtFecha(it.fecha_fin)}`, { ico: 'ico-calendario' }));
+  } else if (it.fecha_fin) {
     meta.appendChild(pildora(`${tipo === 'vencido' ? 'venció' : 'vence'} ` +
                              fmtFecha(it.fecha_fin), { ico: 'ico-calendario' }));
     const origen = pildoraOrigenFin(it);
@@ -403,7 +441,9 @@ function tarjetaProspecto(it, tipo) {
       : 'prórroga prevista';
     meta.appendChild(pildora(pTxt, { clase: 'prorroga', titulo: `Prórroga: ${it.prorroga_texto}` }));
   }
-  if (it.num_ofertas !== null && it.num_ofertas !== undefined && it.num_ofertas > 0) {
+  if (it.num_ofertas > 0 && tipo === 'sin-adjudicar') {
+    meta.appendChild(pildora(plural(it.num_ofertas, 'oferta', 'ofertas'), { clase: 'ofertas' }));
+  } else if (it.num_ofertas > 0) {
     meta.appendChild(pildora(
       it.num_ofertas === 1 ? '1 oferta · baja competencia' : `${it.num_ofertas} ofertas`,
       { clase: it.num_ofertas === 1 ? 'ofertas-baja' : 'ofertas',
@@ -425,15 +465,9 @@ function tarjetaProspecto(it, tipo) {
   if (it.ccaa) meta.appendChild(pildora(it.ccaa));
   // Lo primero que el mismo órgano ha publicado después en tus perfiles: puede ser la
   // renovación —y entonces ya no hay que llamar, hay que presentarse— o algo distinto.
-  const reli = pildoraRelicitacion(it.relicitacion);
+  const reli = pildoraRelicitacion(it.relicitacion, it.renovacion);
   if (reli) meta.appendChild(reli);
-  if (it.renovacion) {
-    const r = pildora(`después publicó: ${(it.renovacion.objeto || '').slice(0, 48)}`, {
-      clase: 'renovacion', ico: 'ico-destello',
-      titulo: `El ${fmtFecha(it.renovacion.publicada)}. Puede ser la renovación: ábrela para comprobarlo.` });
-    r.addEventListener('click', (ev) => { ev.stopPropagation(); abrirPanel(it.renovacion.id); });
-    meta.appendChild(r);
-  }
+  if (it.renovacion) meta.appendChild(pildoraRenovacion(it.renovacion));
 
   // En qué punto está la llamada. Va dentro de la tarjeta, que al pulsarla abre la ficha:
   // los controles paran el clic para no abrirla al cambiar de estado.

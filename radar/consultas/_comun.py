@@ -388,18 +388,27 @@ CPV_DEL_PRODUCTO = {
 
 # La fuente catalana publica el procedimiento en catalán, así que sin esto «Obert» y
 # «Abierto» salen como dos barras distintas de lo que es el mismo procedimiento. La clave
-# va en minúsculas porque es como se compara; el valor es lo que se pinta.
+# va en minúsculas porque es como se compara; el valor es lo que se pinta. Se traduce al
+# leer y no al guardar: así vale también para lo que ya estaba descargado.
 PROCEDIMIENTOS_EN_CASTELLANO = {
     "obert": "Abierto",
     "obert simplificat": "Abierto simplificado",
-    "obert simplificat abreujat": "Abierto simplificado",
+    "obert simplificat abreujat": "Abierto simplificado abreviado",
+    # El código que PLACSP estrenó en noviembre de 2026: lo descargado antes de que el radar
+    # lo conociera está guardado como «14» (ver `PROCEDIMIENTOS` en radar/sources/placsp.py).
+    "14": "Abierto simplificado abreviado",
     "restringit": "Restringido",
     "negociat sense publicitat": "Negociado sin publicidad",
     "negociat amb publicitat": "Negociado con publicidad",
     "contracte menor": "Contrato menor",
     "normes internes": "Normas internas",
+    "altres procediments segons instruccions internes": "Normas internas",
+    "adjudicacions directes no menors": "Adjudicación directa no menor",
     "altres": "Otros",
 }
+# Un código que la fuente aún no explica: PLACSP va por números y los anuncios viejos de TED
+# mezclan números y letras.
+_CODIGO_SUELTO = re.compile(r"\d{1,3}|[A-Z]")
 
 
 def _condicion_viva() -> tuple[str, list]:
@@ -611,7 +620,10 @@ def _nombre_procedimiento(crudo: str | None) -> str | None:
     crudo = (crudo or "").strip()
     if not crudo:
         return None
-    return PROCEDIMIENTOS_EN_CASTELLANO.get(crudo.lower(), crudo)
+    nombre = PROCEDIMIENTOS_EN_CASTELLANO.get(crudo.lower())
+    if nombre is None and _CODIGO_SUELTO.fullmatch(crudo):
+        return f"Otro (código {crudo})"
+    return nombre or crudo
 
 
 # Lo calculado, guardado hasta que la base cambie. NO es una caché por tiempo: un TTL

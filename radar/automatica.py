@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import busqueda, consultas, db
+from .model import recortar
 
 log = logging.getLogger(__name__)
 
@@ -324,7 +325,7 @@ def avisos_pendientes(con, *, perfiles_activos: list[str] | None = None) -> dict
                          for it in novedades["items"][:TITULOS_EN_AVISO]]
     salida["titulo"] = _plural(total, "licitación nueva", "licitaciones nuevas")
     reparto = " · ".join(f"{p['perfil']} {p['total']}" for p in salida["por_perfil"])
-    primeras = "\n".join(f"• {t[:110]}" for t in salida["titulos"] if t)
+    primeras = "\n".join(f"• {recortar(t, 110)}" for t in salida["titulos"] if t)
     salida["cuerpo"] = "\n".join(x for x in (reparto, primeras) if x)
     return salida
 

@@ -239,6 +239,11 @@ class TestLlegoCerrada(Base):
         d = consultas.anotar_llego_cerrada(self.con, [{"id": lic_id}])[0]
         self.assertEqual(d["llego_cerrada"], {"motivo": "negociado"})
 
+    def test_el_negociado_en_catalan_tambien_se_reconoce(self):
+        lic_id = self.alta("cerrada", estado="adjudicada", procedimiento="Negociat sense publicitat")
+        d = consultas.anotar_llego_cerrada(self.con, [{"id": lic_id}])[0]
+        self.assertEqual(d["llego_cerrada"], {"motivo": "negociado"})
+
 
 class TestSiguiendo(Base):
     def test_reparte_ordena_y_dice_quien_gano(self):

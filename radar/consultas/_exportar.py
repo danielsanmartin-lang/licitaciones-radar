@@ -67,8 +67,8 @@ def prospeccion_excel(con: sqlite3.Connection, *, meses: int = 6, perfil: str | 
                       ver_descartados: bool = False, q: str | None = None,
                       solo_partners: bool = False, orden: str = "fecha") -> bytes:
     """La lista de Vencimientos en un `.xlsx`: la ventana elegida, lo vencido hace poco, lo
-    que no tiene fecha y lo de encaje dudoso, cada cosa en su hoja y entera, sin el recorte
-    de la pantalla.
+    que no tiene fecha, lo de encaje dudoso y lo que se quedó sin adjudicar, cada cosa en su
+    hoja y entera, sin el recorte de la pantalla.
     Con `q` o `solo_partners`, solo lo que se ve en pantalla."""
     from ..excel import Hoja, libro
 
@@ -82,6 +82,7 @@ def prospeccion_excel(con: sqlite3.Connection, *, meses: int = 6, perfil: str | 
              [_fila_prospeccion(e) for e in v["vencidos"]]),
         Hoja("Sin fecha", columnas, [_fila_prospeccion(e) for e in v["sin_fecha"]]),
         Hoja("Encaje dudoso", columnas, [_fila_prospeccion(e) for e in v["dudosos"]]),
+        Hoja("Sin adjudicar", columnas, [_fila_prospeccion(e) for e in v["sin_adjudicar"]]),
     ]
     return libro(hojas)
 

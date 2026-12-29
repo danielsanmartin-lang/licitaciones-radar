@@ -32,10 +32,10 @@ def _relicitaciones_de_hoy(con, hoy: date) -> tuple[list[dict], list[dict]]:
     se enseñó: que se haya leído el aviso no quiere decir que se haya llamado. Lo que tiene
     día para volver a llamar no sale: ya está decidido cuándo.
 
-    De confianza baja —no hay historia, solo el fin del contrato menos unos meses— entran
-    las que van con retraso y tienen el contrato todavía en vigor: el pliego tenía que haber
-    salido y no ha salido, y al incumbente le quedan semanas. Con las de contrato ya
-    acabado serían 70 en vez de 18, y la mayoría de hace medio año.
+    De confianza baja —solo el fin del contrato menos unos meses— entran las que van con
+    retraso y tienen el contrato todavía en vigor: el pliego tenía que haber salido y no ha
+    salido, y al incumbente le quedan semanas. Con las de contrato ya acabado serían 70 en
+    vez de 18, y la mayoría de hace medio año.
     """
     from .. import relicitacion
 

@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from radar import automatica, db, server
-from radar.model import Licitacion
+from radar.model import Licitacion, recortar
 
 PERFILES = ["Concienciación y phishing", "Protección del correo electrónico"]
 HORA = 3600
@@ -191,6 +191,13 @@ class TestAvisos(Base):
         self.assertIn("Objeto nueva-", r["cuerpo"])
         automatica.marcar_entregados(self.con, r["hasta"])
         self.assertEqual(self.avisos()["total"], 0)
+
+    def test_los_titulos_largos_se_cortan_por_una_palabra(self):
+        largo = "Servicio de formación y concienciación en ciberseguridad " * 4
+        self.assertEqual(recortar(" Dos  palabras ", 20), "Dos palabras")
+        self.assertEqual(recortar(None, 20), "")
+        self.assertEqual(recortar(largo, 30), "Servicio de formación y…")
+        self.assertLessEqual(len(recortar(largo, 110)), 111)
 
     def test_junta_las_busquedas_que_corrieron_con_la_ventana_cerrada(self):
         automatica.preparar_marca(self.con)

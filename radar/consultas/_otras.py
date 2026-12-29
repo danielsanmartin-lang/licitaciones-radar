@@ -6,7 +6,8 @@ import json
 import sqlite3
 
 from .. import categorias, enlaces
-from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marcas_protegidos, anotar_partners,
+from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marcas_protegidos,
+                     _nombre_procedimiento, anotar_partners,
                      DIAS_NUEVA, ESTADOS_PROTEGIDOS, ORDEN_POR_DEFECTO, ORDENES)
 from ._bandeja import _condiciones, anotar_llego_cerrada
 
@@ -208,6 +209,7 @@ def _fichas_completas(con: sqlite3.Connection, ids: list[int]) -> dict[int, dict
             d["urls_pliegos"] = []
         for columna in ("raw", "texto_busqueda", "texto_norm", "texto_reglas_norm"):
             d.pop(columna, None)
+        d["procedimiento"] = _nombre_procedimiento(d["procedimiento"])
         d["perfil"] = None
         d["categorias"] = []
         salida[d["id"]] = d

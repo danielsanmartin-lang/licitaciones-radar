@@ -2,8 +2,9 @@
 
 Lo que se protege: la ventana sale del ritmo con el que el órgano ha licitado lo mismo
 (confianza alta con tres veces regulares, media con dos) o, sin historia, del fin del
-contrato (baja); lo ya renovado no se predice; y el aviso al entrar sale una vez por
-ventana y solo para confianza alta o media.
+contrato (baja); el ritmo no se adelanta a un contrato con años por delante; lo ya
+renovado no se predice, y lo que no se adjudicó no tiene fin del que partir; y el aviso al
+entrar sale una vez por ventana y solo para confianza alta o media.
 """
 
 from __future__ import annotations
@@ -47,6 +48,34 @@ class TestPrediccion(unittest.TestCase):
         self.assertEqual(r["confianza"], BAJA)
         self.assertEqual((r["desde"], r["hasta"]), ("2027-07-04", "2027-11-01"))
 
+    def test_un_contrato_con_anios_por_delante_manda_sobre_el_ritmo(self):
+        """RENFE: licitaba cada año, pero el último contrato llega a finales de 2030."""
+        historia = {"g": [date(2024, 4, 16), date(2025, 3, 20), date(2026, 3, 30)]}
+        self.assertEqual(prediccion(e("g"), historia, set(), HOY)["confianza"], ALTA)
+        r = prediccion(e("g", fin="2030-11-27"), historia, set(), HOY)
+        self.assertEqual((r["confianza"], r["desde"], r["hasta"]),
+                         (BAJA, "2030-05-31", "2030-09-28"))
+        self.assertIn("licitó en abr 2024, mar 2025 y mar 2026", r["motivo"])
+        self.assertIn("no acaba hasta el 27/11/2030", r["motivo"])
+
+    def test_si_las_dos_ventanas_se_tocan_manda_el_ritmo(self):
+        historia = {"g": [date(2025, 2, 1), date(2026, 2, 1)]}
+        sin_fin = prediccion(e("g"), historia, set(), HOY)
+        # El pliego de un contrato que acaba en mayo saldría entre noviembre y marzo; y uno
+        # ya acabado no retrasa nada.
+        for fin in ("2027-05-25", "2026-06-01"):
+            with self.subTest(fin):
+                self.assertEqual(prediccion(e("g", fin=fin), historia, set(), HOY), sin_fin)
+
+    def test_lo_que_no_se_adjudico_no_tiene_contrato_que_acabe(self):
+        desierto = {**e("g", fin="2027-03-01"), "sin_adjudicar": "resuelta"}
+        self.assertIsNone(prediccion(desierto, {}, set(), HOY))
+        # El ritmo con el que licita sigue valiendo, y su «fin» no lo mueve.
+        historia = {"g": [date(2025, 2, 1), date(2026, 2, 1)]}
+        self.assertEqual(
+            prediccion({**desierto, "fecha_fin": "2031-01-01"}, historia, set(), HOY)["confianza"],
+            MEDIA)
+
     def test_lo_ya_renovado_no_se_predice(self):
         historia = {"g": [date(2024, 3, 1), date(2025, 3, 1)]}
         self.assertIsNone(prediccion(e("g", fin="2027-01-01"), historia, {"g"}, HOY))
@@ -77,15 +106,19 @@ class TestAviso(unittest.TestCase):
             {"clave": "baja", "id": 3, "objeto": "Formación", "organo": "Ayto",
              "adjudicatario": None, "fecha_fin": "2027-03-01",
              "prospeccion": {"estado": "pendiente"}},
+            {"clave": "desierta", "id": 4, "objeto": "Antispam", "organo": "Ayto",
+             "adjudicatario": None, "sin_adjudicar": "resuelta", "fecha_fin": None,
+             "prospeccion": {"estado": "pendiente"}},
         ]
         historia = {"pronto": [date(2025, 1, 20), date(2026, 1, 20)],
-                    "lejos": [date(2025, 11, 1), date(2026, 11, 1)]}
+                    "lejos": [date(2025, 11, 1), date(2026, 11, 1)],
+                    "desierta": [date(2025, 1, 20), date(2026, 1, 20)]}
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(relicitacion, "_expedientes",
                           side_effect=lambda con: [dict(x) for x in exps]).start()
         mock.patch.object(relicitacion, "cadenas", return_value=(historia, set())).start()
 
-    def test_avisa_de_lo_que_se_abre_pronto_y_no_de_la_confianza_baja(self):
+    def test_avisa_de_lo_que_se_abre_pronto_y_no_de_la_baja_ni_de_lo_desierto(self):
         self.assertEqual([r["clave"] for r in relicitacion.pendientes(self.con, HOY)],
                          ["pronto"])
 

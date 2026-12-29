@@ -145,6 +145,8 @@ $('auto-intervalo').addEventListener('change', (e) =>
 $('auto-avisos').addEventListener('change', (e) => guardarAutomatica({ avisos: e.target.checked }));
 $('auto-sonido').addEventListener('change', (e) => guardarAutomatica({ sonido: e.target.checked }));
 $('guardar-perfiles').addEventListener('click', () => guardarAjustes());
+$('descartar-cambios').addEventListener('click', () => cargarAjustes({ descartar: true }));
+$('lista-perfiles').addEventListener('input', () => pintarSinGuardar());
 
 // Tema (Automático / Claro / Oscuro), guardado en localStorage.
 const TEMA_APP = 'tema-app';

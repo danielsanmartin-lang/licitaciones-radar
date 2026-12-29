@@ -354,6 +354,13 @@ class TestRutas(BaseEnlaces):
         self.assertEqual([(x["id"], x["tipo"]) for x in d["consultas_previas"]],
                          [(self.c, "consulta")])
 
+    def test_la_ficha_dice_el_procedimiento_en_castellano(self):
+        self.con.execute("UPDATE licitaciones SET procedimiento = 'Obert simplificat' WHERE id = ?",
+                         (self.lic,))
+        self.con.commit()
+        _, d = self.pedir(f"/api/licitacion/{self.lic}")
+        self.assertEqual(d["procedimiento"], "Abierto simplificado")
+
     def test_la_ficha_de_un_anuncio_previo_tambien(self):
         previo = self._previo("Simulación de phishing para empleados públicos")
         enlaces.actualizar(self.con)
