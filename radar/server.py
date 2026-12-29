@@ -807,6 +807,8 @@ class Manejador(BaseHTTPRequestHandler):
             # Si llegó ya adjudicada y sin plazo, el panel lo explica (ver
             # `consultas.anotar_llego_cerrada`): la misma regla que la tarjeta.
             consultas.anotar_llego_cerrada(self.con, [d])
+            # El presupuesto base delante y el valor estimado al lado, como la tarjeta.
+            consultas.anotar_presupuesto(self.con, [d])
             # Si la ganó un partner, la ficha y cada lote lo dicen, como la tarjeta.
             consultas.anotar_partners(self.con, [d, *d["lotes_detalle"]])
             # Con quién ir: los partners que ya trabajan con este organismo y sus contratos.

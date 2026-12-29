@@ -649,91 +649,6 @@ function explicacionLlegoCerrada(it) {
   return { etiqueta, corto, largo: `${largo} ${cierre}` };
 }
 
-// --- Resaltado de coincidencias --------------------------------------------
-//
-// Subraya en el texto los términos que dispararon el perfil (del campo `motivo`) y los
-// de la búsqueda libre activa, sin distinguir tildes ni mayúsculas. Construye nodos DOM
-// (`Text` + `<mark class="resaltado">`), nunca HTML interpolado.
-
-function _sinTildes(s) {
-  return (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-}
-
-function terminosParaResaltar(motivo, consulta = '') {
-  const terminos = new Set();
-  if (motivo) {
-    const m = String(motivo).matchAll(/"([^"]{2,})"/g);
-    for (const [, t] of m) {
-      const limpio = t.trim();
-      if (limpio.length >= 2) terminos.add(limpio);
-    }
-  }
-  if (consulta) {
-    const tokens = String(consulta).match(/-?"[^"]*"|\S+/g) || [];
-    for (const tok of tokens) {
-      if (tok === 'OR' || tok === 'AND' || tok === 'NOT' || tok.startsWith('-')) continue;
-      const limpio = tok.replace(/^"+|"+$/g, '').trim();
-      if (limpio.length >= 2) terminos.add(limpio);
-    }
-  }
-  return [...terminos].sort((a, b) => b.length - a.length);
-}
-
-function pintarTextoResaltado(el, texto, terminos) {
-  el.textContent = '';
-  if (!texto) return;
-  if (!terminos || !terminos.length) {
-    el.textContent = texto;
-    return;
-  }
-  // Mapeo posición en texto normalizado -> índice en texto original, para respetar tildes.
-  const chars = [...texto];
-  let norm = '';
-  const mapa = [];
-  for (let i = 0; i < chars.length; i++) {
-    const n = chars[i].normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    for (let k = 0; k < n.length; k++) mapa.push(i);
-    norm += n;
-  }
-  const rangos = [];
-  for (const raw of terminos) {
-    const aguja = _sinTildes(raw);
-    if (!aguja) continue;
-    let desde = 0;
-    while (desde < norm.length) {
-      const idx = norm.indexOf(aguja, desde);
-      if (idx === -1) break;
-      // Ancla a inicio de palabra (como `matching.patron`) para no resaltar dentro de otra.
-      if (idx === 0 || !/[a-z0-9]/.test(norm[idx - 1])) {
-        const ini = mapa[idx];
-        const fin = mapa[idx + aguja.length - 1] + 1;
-        rangos.push([ini, fin]);
-      }
-      desde = idx + aguja.length;
-    }
-  }
-  if (!rangos.length) {
-    el.textContent = texto;
-    return;
-  }
-  rangos.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  const unidos = [];
-  for (const [ini, fin] of rangos) {
-    if (!unidos.length || ini > unidos[unidos.length - 1][1]) unidos.push([ini, fin]);
-    else if (fin > unidos[unidos.length - 1][1]) unidos[unidos.length - 1][1] = fin;
-  }
-  let pos = 0;
-  for (const [ini, fin] of unidos) {
-    if (ini > pos) el.appendChild(document.createTextNode(chars.slice(pos, ini).join('')));
-    const mark = document.createElement('mark');
-    mark.className = 'resaltado';
-    mark.textContent = chars.slice(ini, fin).join('');
-    el.appendChild(mark);
-    pos = fin;
-  }
-  if (pos < chars.length) el.appendChild(document.createTextNode(chars.slice(pos).join('')));
-}
-
 function resumenCriterios(it) {
   if (it.peso_precio === null || it.peso_precio === undefined) return null;
   const pp = Math.round(it.peso_precio);
@@ -742,12 +657,6 @@ function resumenCriterios(it) {
   if (pp >= 95) return { texto: '100 % precio', clase: 'criterios-precio', soloPrecio: true };
   if (pp <= 5 && pt > 0) return { texto: `${pt} % técnico`, clase: 'criterios', soloPrecio: false };
   return { texto: `Precio ${pp} % · Técnico ${pt} %`, clase: 'criterios', soloPrecio: false };
-}
-
-function consultaActivaVista() {
-  if (vistaActual === 'bandeja') return $('q').value.trim();
-  if (vistaActual === 'otras') return $('otras-q').value.trim();
-  return '';
 }
 
 function tarjeta(it) {
@@ -769,8 +678,7 @@ function tarjeta(it) {
     <div class="meta"></div>
     <div class="meta-sec"></div>`;
 
-  const terminos = terminosParaResaltar(it.motivo, consultaActivaVista());
-  pintarTextoResaltado(el.querySelector('h3'), it.objeto || '(sin objeto)', terminos);
+  el.querySelector('h3').textContent = it.objeto || '(sin objeto)';
   const organo = el.querySelector('.organo');
   if (it.organo) {
     organo.appendChild(icono('ico-organo'));
@@ -849,7 +757,17 @@ function tarjeta(it) {
     if (TEMAS.resto && c === TEMAS.resto.clave) continue;
     meta.appendChild(pildora(nombreTema(c), { clase: 'tema' }));
   }
-  meta.appendChild(pildora(fmtImporte(it.importe_referencia), { clase: 'importe' }));
+  // Manda el presupuesto base; la otra cifra que publica la fuente —casi siempre el valor
+  // estimado, que suma prórrogas— va al lado, con su nombre y sin color (ver
+  // `consultas.anotar_presupuesto`).
+  meta.appendChild(pildora(fmtImporte(it.importe_referencia), {
+    clase: 'importe', titulo: it.presupuesto_base ? 'Presupuesto base, sin IVA' : '' }));
+  if (it.otro_importe) {
+    const { etiqueta, valor } = it.otro_importe;
+    meta.appendChild(pildora(
+      `${etiqueta.charAt(0).toLowerCase()}${etiqueta.slice(1)} ${fmtImporte(valor)}`,
+      { titulo: AYUDA_OTRO_IMPORTE }));
+  }
   // La fecha en la que salió, al lado de la del cierre. La cifra pequeña de la derecha
   // dice «hace 3 días», que es la antigüedad y sirve para ordenar; esto dice el día, que
   // es lo que se pregunta al mirar la lista («¿esto de cuándo es?») y lo que se copia al

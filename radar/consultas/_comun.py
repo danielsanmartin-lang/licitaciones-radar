@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from .. import categorias
+from .. import categorias, db
 from ..model import (ESTADO_ADJUDICADA, ESTADO_ANULADA, ESTADO_FORMALIZADA, ESTADO_PREVIO,
                      ESTADO_RESUELTA, ESTADOS_VIVOS, ORIGEN_FIN_PUBLICADA)
 
@@ -348,6 +349,66 @@ def partner_de(adjudicatario: str | None, partners: list[tuple[str, str]],
                _claves: dict | None = None) -> str | None:
     """El nombre del partner que está entre las adjudicatarias, o None."""
     return next(iter(partners_de(adjudicatario, partners, _claves)), None)
+
+
+# --- El importe que se enseña ---------------------------------------------------
+#
+# El presupuesto base de licitación, sin IVA, siempre que se publique: es el dinero de este
+# contrato. El valor estimado suma prórrogas y modificaciones posibles, y enseñarlo como
+# «Importe» hacía pasar por 139.503 € un contrato de 68.050 €. Va al lado, con su nombre.
+#
+# TED no publica presupuesto base: su `importe_sin_iva` es el valor total del anuncio, que
+# en una adjudicación es lo adjudicado. Si el mismo expediente está en PLACSP o en Cataluña
+# se toma el de allí, y el mayor, porque un acuerdo marco trae además uno por lote.
+#
+# Se calcula al consultar y no se guarda: `importe_referencia` sigue siendo la cifra de las
+# reglas y de la unión de anuncios (ver `model.Licitacion.importe_referencia`).
+PRESUPUESTO_SQL = """(CASE
+    WHEN l.fuente <> 'ted' THEN CASE WHEN l.importe_sin_iva > 0 THEN l.importe_sin_iva END
+    WHEN l.clave_grupo IS NOT NULL THEN (
+        SELECT MAX(pb.importe_sin_iva) FROM licitaciones pb
+         WHERE pb.clave_grupo = l.clave_grupo AND pb.fuente <> 'ted'
+           AND pb.importe_sin_iva > 0)
+    END)"""
+IMPORTE_SQL = f"COALESCE({PRESUPUESTO_SQL}, l.importe_referencia)"
+# Lo que vale un contrato ya adjudicado: lo adjudicado y, si no se publica, el presupuesto.
+# Aquí TED se queda con lo suyo, que en sus adjudicaciones es justo lo adjudicado.
+IMPORTE_CONTRATO_SQL = """COALESCE(l.importe_adjudicacion,
+    CASE WHEN l.fuente <> 'ted' AND l.importe_sin_iva > 0 THEN l.importe_sin_iva END,
+    l.importe_referencia)"""
+
+
+def anotar_presupuesto(con, items: list[dict]) -> list[dict]:
+    """Deja en `importe_referencia` de cada tarjeta el importe que se enseña, y pone
+    `presupuesto_base` (None si no se conoce) y `otro_importe`: `{"etiqueta", "valor"}` de
+    la otra cifra publicada, si la hay y es distinta.
+
+    Lee de la base lo que necesita, como `anotar_llego_cerrada`: cada pestaña monta sus
+    tarjetas con columnas distintas.
+    """
+    importes: dict[int, sqlite3.Row] = {}
+    for tanda in db._por_tandas([it["id"] for it in items if it.get("id") is not None]):
+        for f in con.execute(
+                f"""SELECT l.id, l.fuente, l.importe_sin_iva, l.valor_estimado,
+                           l.importe_referencia, {PRESUPUESTO_SQL} AS base
+                      FROM licitaciones l
+                     WHERE l.id IN ({", ".join("?" * len(tanda))})""", tanda):
+            importes[f["id"]] = f
+    for it in items:
+        it["presupuesto_base"] = it["otro_importe"] = None
+        f = importes.get(it.get("id"))
+        if f is None:
+            continue
+        base = it["presupuesto_base"] = f["base"]
+        it["importe_referencia"] = f["importe_referencia"] if base is None else base
+        if base is None:
+            continue
+        etiqueta, otro = "Valor estimado", f["valor_estimado"]
+        if not otro and f["fuente"] == "ted":
+            etiqueta, otro = "Importe en TED", f["importe_sin_iva"]
+        if otro and abs(otro - base) >= 1:
+            it["otro_importe"] = {"etiqueta": etiqueta, "valor": otro}
+    return items
 
 
 def anotar_partners(con, items: list[dict], campo: str = "adjudicatario") -> list[dict]:

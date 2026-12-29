@@ -353,6 +353,8 @@ def _resumen(con: sqlite3.Connection, lic_id: int) -> dict | None:
     if not anuncios:
         return None
     ultimo = anuncios[0]
+    from .consultas import anotar_presupuesto   # `consultas` importa este módulo
+    importe = anotar_presupuesto(con, [{"id": ultimo["id"]}])[0]["importe_referencia"]
     return {
         "id": ultimo["id"],
         "objeto": ultimo["objeto"],
@@ -362,7 +364,7 @@ def _resumen(con: sqlite3.Connection, lic_id: int) -> dict | None:
         "publicada": min((a["fecha_publicacion"] for a in anuncios
                           if a["fecha_publicacion"]), default=None),
         "fecha_limite_presentacion": ultimo["fecha_limite_presentacion"],
-        "importe": ultimo["importe_referencia"],
+        "importe": importe,
         "adjudicatario": next((a["adjudicatario"] for a in anuncios if a["adjudicatario"]),
                               None),
         "importe_adjudicacion": next((a["importe_adjudicacion"] for a in anuncios

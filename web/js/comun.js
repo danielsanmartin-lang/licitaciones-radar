@@ -30,6 +30,9 @@ const AYUDA_BAJA = 'Baja: cuánto por debajo del presupuesto de licitación (sin
   'adjudicó. Una baja del 15 % es adjudicar por el 85 % de lo presupuestado. Se da la ' +
   'mediana: la mitad de los contratos se adjudicó con más baja y la otra mitad con menos.';
 
+const AYUDA_OTRO_IMPORTE = 'El presupuesto base es lo que se licita ahora, sin IVA. El valor ' +
+  'estimado suma además las prórrogas y modificaciones posibles.';
+
 // Subrayado punteado y cursor de ayuda: lo que avisa de que hay explicación. Va en la
 // etiqueta y no en el botón entero, que sigue siendo un botón.
 function conAyuda(el, texto) {

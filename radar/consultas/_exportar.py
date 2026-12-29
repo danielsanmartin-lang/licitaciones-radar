@@ -92,7 +92,8 @@ def para_csv(con: sqlite3.Connection, **filtros) -> tuple[list[str], list[list]]
     datos = bandeja(con, **filtros)
     columnas = [
         "perfil", "puntuacion", "estado_revision", "dias_restantes", "organo", "objeto",
-        "importe_referencia", "fecha_limite_presentacion", "fecha_publicacion", "estado",
+        "importe_referencia", "valor_estimado", "fecha_limite_presentacion",
+        "fecha_publicacion", "estado",
         "procedimiento", "ccaa", "expediente", "cpv", "fuente", "url_detalle", "motivo",
         "adjudicatario", "notas",
     ]
@@ -126,6 +127,7 @@ def _columnas_bandeja_excel():
         Columna("Publicada", FECHA, 12), Columna("Objeto", ancho=56),
         Columna("Órgano", ancho=38), Columna("Nivel admin", ancho=22),
         Columna("Comunidad", ancho=16), Columna("Importe (€)", EUROS, 14),
+        Columna("Valor estimado (€)", EUROS, 15),
         Columna("Criterios", ancho=22), Columna("Ofertas", ENTERO, 9),
         Columna("Estado", ancho=13), Columna("Procedimiento", ancho=18),
         Columna("Expediente", ancho=18), Columna("CPV", ancho=16),
@@ -149,6 +151,7 @@ def _fila_bandeja_excel(it: dict) -> list:
         it.get("nivel_admin"),
         it.get("ccaa"),
         round(imp, 2) if imp else None,
+        round(it["valor_estimado"], 2) if it.get("valor_estimado") else None,
         _criterios_texto(it),
         it.get("num_ofertas"),
         it.get("estado"),

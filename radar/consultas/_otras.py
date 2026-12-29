@@ -7,8 +7,8 @@ import sqlite3
 
 from .. import categorias, enlaces
 from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marcas_protegidos,
-                     _nombre_procedimiento, anotar_partners,
-                     DIAS_NUEVA, ESTADOS_PROTEGIDOS, ORDEN_POR_DEFECTO, ORDENES)
+                     _nombre_procedimiento, anotar_partners, anotar_presupuesto,
+                     DIAS_NUEVA, ESTADOS_PROTEGIDOS, IMPORTE_SQL, ORDEN_POR_DEFECTO, ORDENES)
 from ._bandeja import _condiciones, anotar_llego_cerrada
 
 
@@ -117,7 +117,8 @@ def otras(
 
     filas = con.execute(
         f"""WITH f AS (
-                SELECT l.id, {_GRUPO} AS g, l.fecha_publicacion, l.importe_referencia,
+                SELECT l.id, {_GRUPO} AS g, l.fecha_publicacion,
+                       {IMPORTE_SQL} AS importe_referencia,
                        l.fecha_limite_presentacion
                   {_DESDE_OTRAS}
                  WHERE {" AND ".join(where)}
@@ -180,9 +181,10 @@ def otras(
         d["es_nueva"] = dias is not None and 0 <= dias <= DIAS_NUEVA
         items.append(d)
 
+    anotar_presupuesto(con, anotar_llego_cerrada(con, enlaces.anotar(con, items)))
     return {
         "total": total,
-        "items": anotar_partners(con, anotar_llego_cerrada(con, enlaces.anotar(con, items))),
+        "items": anotar_partners(con, items),
         "por_categoria": por_categoria,
         "clasificacion_pendiente": not categorias.al_dia(con),
     }

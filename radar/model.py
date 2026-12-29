@@ -632,7 +632,15 @@ class Licitacion:
 
     @property
     def importe_referencia(self) -> float | None:
-        """El importe más representativo disponible, para filtrar por tamaño."""
+        """El importe con el que se aplican las reglas de los perfiles y se unen anuncios.
+
+        NO es el que se enseña: ese es el presupuesto base cuando se publica (ver
+        `consultas._comun.IMPORTE_SQL`). Aquí manda el valor estimado a propósito. Es el
+        único que publican igual PLACSP y TED, y con él se reconoce que dos anuncios son
+        el mismo expediente (`db.fusionar_grupos_ted`); y el mínimo de los perfiles sigue
+        midiendo el contrato entero, con sus prórrogas: con el presupuesto base habrían
+        salido de la Bandeja 20 fichas de 629.
+        """
         for valor in (self.valor_estimado, self.importe_sin_iva, self.importe_adjudicacion):
             if valor:
                 return valor
