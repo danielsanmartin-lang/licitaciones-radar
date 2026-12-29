@@ -14,7 +14,7 @@ from ._comun import (_codigos_cpv, _condicion_viva, _divisiones_cpv, _entrada_ex
                      empresas_en, normalizar_empresa)
 from ._bandeja import _tarjetas, fase_de, FASES_CARTERA
 from ._empresas import _ranking_empresas
-from ._vencimientos import EN_VENTANA, vencimientos_por_mes
+from ._vencimientos import _filas_vencimientos_por_mes, vencimientos_por_mes
 from ._quien_repite import bloque_incumbentes
 
 
@@ -457,14 +457,8 @@ def _bloque_renovaciones(con, ambito) -> dict:
     Ignora el rango temporal de la pestaña, porque «vence en seis meses» es de AHORA:
     filtrarlo por «publicados en 2024» daría un número que no significa nada.
     """
-    entrada, params = _entrada_expedientes(ambito)
-    f = con.execute(
-        "SELECT COUNT(*) AS expedientes, COUNT(inc) AS con_incumbente FROM ("
-        f"  SELECT {_GRUPO} AS g, MAX(l.adjudicatario) AS inc"
-        f"  {entrada} AND {EN_VENTANA}"
-        "   GROUP BY g)", params + [f"+{MESES_RENOVACION} months"]
-    ).fetchone()
-    return {"expedientes": f["expedientes"], "con_incumbente": f["con_incumbente"],
+    filas = _filas_vencimientos_por_mes(con, ambito, MESES_RENOVACION)
+    return {"expedientes": len(filas), "con_incumbente": sum(1 for f in filas if f["inc"]),
             "meses": MESES_RENOVACION, "siempre_a_fecha_de_hoy": True,
             "por_mes": vencimientos_por_mes(con, ambito)}
 

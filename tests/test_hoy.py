@@ -183,6 +183,23 @@ class TestRetrasadas(Base):
         self.assertEqual((h["retrasadas"], [ll["clave"] for ll in h["llamadas"]]),
                          ([], ["vigor"]))
 
+    def test_lo_que_no_se_adjudico_no_va_con_retraso(self):
+        self.alta("vigor", fecha_fin_prevista=dia(20))
+        self.alta("desierto", fecha_fin_prevista=dia(20), estado="resuelta", adjudicatario=None,
+                  fecha_adjudicacion=None)
+        self.assertEqual(self.claves(), ["vigor"])
+
+    def test_dice_lo_que_el_organo_publico_despues(self):
+        self.alta("vigor", fecha_fin_prevista=dia(20))
+        # Con otro título: si se parecieran, sería su renovación y ya no se esperaría nada.
+        nueva = self.alta("nueva", objeto="Licencias de antivirus", estado="publicada",
+                          adjudicatario=None,
+                          fecha_adjudicacion=None, fecha_publicacion=dia(-5) + "T10:00:00")
+        # Aunque la hayas descartado en Vencimientos: haber salido, ha salido.
+        consultas.fijar_prospeccion(self.con, "nueva", estado="descartado")
+        [e] = consultas.hoy(self.con)["retrasadas"]
+        self.assertEqual((e["clave"], e["renovacion"]["id"]), ("vigor", nueva))
+
     def test_descartarlo_lo_quita(self):
         self.alta("vigor", fecha_fin_prevista=dia(20))
         consultas.fijar_prospeccion(self.con, "vigor", estado="descartado")

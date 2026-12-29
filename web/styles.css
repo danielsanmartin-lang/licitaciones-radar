@@ -680,6 +680,15 @@ section > .intro { display: none; }
 /* Siete cifras en una fila también en la ventana de 1024. */
 #hoy .kpis { grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); margin-bottom: 0; }
 #hoy .kpi { padding: var(--e-3); }
+/* Un apartado sin nada, en una línea que se abre (ver `bloqueHoyVacio` en js/hoy.js). */
+#hoy .bloque-plegado { padding-block: var(--e-3); }
+.bloque-plegado summary { display: flex; align-items: center; gap: var(--e-2); cursor: pointer; list-style: none; }
+.bloque-plegado summary::-webkit-details-marker { display: none; }
+#hoy .bloque-plegado summary::before { margin-right: 0; color: var(--texto-ter); }
+.bloque-plegado h3 { color: var(--texto-sec); }
+.bloque-plegado .pregunta { margin-top: var(--e-2); }
+.bloque-plegado .nota { margin-top: var(--e-1); }
+.bloque-plegado + .bloque-plegado { margin-top: calc(-1 * var(--e-2)); }
 .hoy-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: var(--e-2) var(--e-4); margin-top: var(--e-2); }
 .hoy-acciones .contacto-linea { margin-top: 0; }
 .hoy-nota { margin: 4px 0 0; font-size: var(--txt-sm); color: var(--texto); white-space: pre-line; }
@@ -2514,7 +2523,8 @@ summary.apartado-titulo { cursor: pointer; }
   user-select: none;
 }
 .metodo summary::-webkit-details-marker { display: none; }
-.metodo summary::before {
+.metodo summary::before,
+.bloque-plegado summary::before {
   content: '';
   display: inline-block;
   width: 5px;
@@ -2525,12 +2535,13 @@ summary.apartado-titulo { cursor: pointer; }
   transform: rotate(-45deg);
   transition: transform .15s;
 }
-.metodo[open] summary::before { transform: rotate(45deg); }
+.metodo[open] summary::before,
+.bloque-plegado[open] summary::before { transform: rotate(45deg); }
 .metodo summary:hover { color: var(--texto-sec); }
 .metodo .nota:first-of-type { margin-top: var(--e-2); }
 .metodo .tabla-escueta { margin-top: var(--e-2); }
 @media (prefers-reduced-motion: reduce) {
-  .metodo summary::before { transition: none; }
+  .metodo summary::before, .bloque-plegado summary::before { transition: none; }
 }
 
 /* --- Columnas --------------------------------------------------------------- */

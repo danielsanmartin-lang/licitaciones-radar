@@ -754,6 +754,7 @@ class Manejador(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 raw_dict = {}
             d.pop("raw", None)
+            d["procedimiento"] = consultas._nombre_procedimiento(d["procedimiento"])
             d["lotes_encajan"] = consultas._lotes_encajan(d.get("lotes_encajan"))
             d["lotes_detalle"] = _construir_lotes_detalle(raw_dict, d["lotes_encajan"])
             d["criterios"] = raw_dict.get("criterios") or []

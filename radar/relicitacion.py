@@ -13,6 +13,11 @@ se puede influir en lo que pide. Dos maneras de deducirlo, de más a menos fiabl
 2. **Por el fin del contrato actual**, si no hay historia: el pliego suele salir entre
    seis y dos meses antes de que acabe. Confianza **baja**.
 
+El ritmo no puede adelantarse al contrato que hay en vigor: RENFE había licitado su correo
+seguro cada año, el último contrato lo firmó hasta finales de 2030, y se seguía
+esperando pliego para 2027 con confianza alta. Si la ventana del ritmo se cierra antes de
+que se abra la del fin del contrato, manda la del fin, con confianza baja.
+
 Si el contrato ya tiene renovación publicada no hay nada que esperar: Vencimientos ya
 dice «después publicó».
 
@@ -105,6 +110,10 @@ def prediccion(e: dict, historia: dict, renovados: set, hoy: date) -> dict | Non
     clave = e["clave"]
     if clave in renovados:
         return None
+    # Lo que no se llegó a adjudicar no tiene un contrato que acabe, aunque publique hasta
+    # cuándo iba a durar.
+    fin = None if e.get("sin_adjudicar") else _fecha(e.get("fecha_fin"))
+    por_fin = fin and tuple(fin - timedelta(days=d) for d in DIAS_ANTES_DEL_FIN)
     fechas = historia.get(clave) or []
     if len(fechas) >= 2:
         intervalos = [(b - a).days for a, b in zip(fechas, fechas[1:])]
@@ -116,14 +125,14 @@ def prediccion(e: dict, historia: dict, renovados: set, hoy: date) -> dict | Non
         confianza = ALTA if len(fechas) >= 3 and dispersion <= DISPERSION_REGULAR else MEDIA
         veces = ", ".join(_mes(f) for f in fechas[:-1]) + f" y {_mes(fechas[-1])}"
         motivo = f"licitó en {veces}"
-    else:
-        fin = _fecha(e.get("fecha_fin"))
-        if not fin:
-            return None
-        desde = fin - timedelta(days=DIAS_ANTES_DEL_FIN[0])
-        hasta = fin - timedelta(days=DIAS_ANTES_DEL_FIN[1])
-        confianza = BAJA
+        if por_fin and por_fin[0] > hasta:
+            (desde, hasta), confianza = por_fin, BAJA
+            motivo += f", pero el contrato actual no acaba hasta el {fin.strftime('%d/%m/%Y')}"
+    elif por_fin:
+        (desde, hasta), confianza = por_fin, BAJA
         motivo = f"por el fin del contrato actual ({fin.strftime('%d/%m/%Y')})"
+    else:
+        return None
     if (hoy - hasta).days > DIAS_RETRASO_MAXIMO:
         return None
     return {
@@ -150,18 +159,21 @@ def anotar(con, expedientes: list[dict], hoy: date | None = None) -> None:
 
 
 def _expedientes(con) -> list[dict]:
-    from .consultas import _expedientes_prospeccion
+    from .consultas import _expedientes_prospeccion, _marcar_renovaciones
 
-    return [e for e in _expedientes_prospeccion(con, None)
-            if e["prospeccion"]["estado"] != "descartado"]
+    todos = _expedientes_prospeccion(con, None)
+    # Antes de quitar nada: «después publicó» mira todo lo del órgano.
+    _marcar_renovaciones(todos)
+    return [e for e in todos if e["prospeccion"]["estado"] != "descartado"]
 
 
 def _para_avisar(con) -> list[dict]:
     """Los que merecen un aviso: sin los de encaje dudoso, que son un curso de agroturismo
-    con un módulo de ciberseguridad."""
+    con un módulo de ciberseguridad, ni lo que no se adjudicó, que no tiene a quién le
+    acabe nada."""
     from .consultas import en_dudosos
 
-    return [e for e in _expedientes(con) if not en_dudosos(e)]
+    return [e for e in _expedientes(con) if not e.get("sin_adjudicar") and not en_dudosos(e)]
 
 
 def de_organismo(con, organo: str, hoy: date | None = None) -> list[dict]:

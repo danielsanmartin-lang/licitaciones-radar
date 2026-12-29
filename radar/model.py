@@ -90,6 +90,15 @@ _ENS_DETRAS_NO = re.compile(r"\s+(d['’]|de\s+gesti)", re.IGNORECASE)
 EXPANSION_ENS = "esquema nacional de seguridad"
 
 
+def recortar(texto: str | None, largo: int) -> str:
+    """El texto en `largo` caracteres como mucho, por una palabra entera y con «…» si se
+    ha cortado. Lo mismo que `recortar` de la interfaz."""
+    texto = " ".join((texto or "").split())
+    if len(texto) <= largo:
+        return texto
+    return re.sub(r"\s+\S*$", "", texto[:largo]) + "…"
+
+
 def menciona_sigla_ens(texto: str | None) -> bool:
     """Si el texto habla del Esquema Nacional de Seguridad por su sigla.
 

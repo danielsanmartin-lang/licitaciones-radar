@@ -107,6 +107,26 @@ class TestCadaFiltro(Base):
         self.assertEqual(self.objetos(procedimiento="Abierto"), ["A", "B"])
         self.assertEqual(self.objetos(procedimiento="Diálogo competitivo"), [])
 
+    def test_el_procedimiento_sale_traducido_en_todas_las_vistas(self):
+        """Se traduce al leer: en la base sigue lo que publicó la fuente, y eso incluye el
+        «14» de lo que se descargó antes de conocer el código."""
+        ids = {}
+        for ide, crudo in (("a", "Obert"), ("b", "Obert simplificat abreujat"), ("c", "14"),
+                           ("d", "Restringit"), ("e", "15"), ("f", None),
+                           ("g", "Diálogo competitivo")):
+            ids[ide] = self.alta(ide, objeto=ide, procedimiento=crudo)
+        bien = {"a": "Abierto", "b": "Abierto simplificado abreviado",
+                "c": "Abierto simplificado abreviado", "d": "Restringido",
+                "e": "Otro (código 15)", "f": None, "g": "Diálogo competitivo"}
+        lista = consultas.bandeja(self.con, solo_vivas=False)["items"]
+        self.assertEqual({it["objeto"]: it["procedimiento"] for it in lista}, bien)
+        fichas = consultas._fichas_completas(self.con, list(ids.values()))
+        self.assertEqual({d["objeto"]: d["procedimiento"] for d in fichas.values()}, bien)
+        columnas, filas = consultas.para_csv(self.con, solo_vivas=False)
+        objeto, proc = columnas.index("objeto"), columnas.index("procedimiento")
+        self.assertEqual({f[objeto]: f[proc] for f in filas}, bien)
+        self.assertEqual(self.objetos(procedimiento="Abierto simplificado abreviado"), ["b", "c"])
+
     def test_importe_maximo_y_minimo_juntos(self):
         for n, importe in enumerate((10_000, 60_000, 200_000)):
             self.alta(f"i{n}", objeto=f"I{n}", importe_sin_iva=importe)

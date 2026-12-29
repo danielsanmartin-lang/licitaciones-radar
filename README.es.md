@@ -456,9 +456,9 @@ cualquier contador y se recuerda la próxima vez.
   firmantes, y una empresa trae todas sus razones sociales y también los lotes que ganó
   junto a otras.
 - **CPV** (una división, como «72 · servicios de TI», o uno de los códigos de tu
-  producto), **procedimiento** (en castellano: «Abierto» incluye «Obert»), **importe
-  máximo** y **fuente**. Cada opción lleva cuántos expedientes de la Bandeja tiene, y es
-  exactamente lo que sale al elegirla.
+  producto), **procedimiento** (en castellano, como en las tarjetas y los Excel: «Abierto»
+  incluye «Obert»), **importe máximo** y **fuente**. Cada opción lleva cuántos expedientes de
+  la Bandeja tiene, y es exactamente lo que sale al elegirla.
 - **Publicada desde / hasta**: la fecha de la *primera* publicación del expediente, la de
   la píldora «publicada». Un pliego de 2024 adjudicado este año sigue siendo de 2024.
 - **SDA**: «Solo SDA vigentes» deja los sistemas dinámicos de adquisición que todavía
@@ -659,7 +659,8 @@ Cuando entran licitaciones nuevas desde tu última visita aparece una pestaña v
 ### Hoy
 
 La pantalla con la que se abre: lo que hay que hacer, sacado de las demás vistas. Arriba,
-las cifras, que llevan a su apartado; debajo:
+las cifras, que llevan a su apartado; debajo, lo que tiene algo y, al final y en una línea
+cada uno, los apartados vacíos:
 
 - **Llamadas apuntadas**: las atrasadas, las de hoy y las de los próximos siete días, con
   el teléfono, el correo y tu nota. «Ya he llamado» quita la fecha; cambiarla la aplaza.
@@ -669,7 +670,8 @@ las cifras, que llevan a su apartado; debajo:
 - **Pliegos al caer**: contratos que se repiten y cuya relicitación se espera ya o en dos
   meses, con confianza alta o media.
 - **Pliegos con retraso**: ya tenían que haber salido. De los de confianza baja, solo los
-  de un contrato todavía en vigor; con todos, sobre la base real, serían 70 en vez de 18.
+  de un contrato todavía en vigor; con todos, sobre la base real, serían 58 en vez de 8. Si
+  el órgano ha publicado algo después, la fila lo enlaza: puede ser la renovación.
 
 Lo que tiene día para volver a llamar pasa a las llamadas y no sale dos veces, y
 «Descartar» es el mismo de Vencimientos. La cifra de la barra lateral son las llamadas que
@@ -763,7 +765,7 @@ muchas cosas: agroturismo, cuñas de radio, videoasistencia. La lista se ordena 
   espacio publicitario. Van **aparte**, en un apartado plegado al final, y no cuentan en
   los totales. Si sigues uno, le pones una nota o un día para llamar, vuelve a la lista.
 
-Debajo de la ventana, tres apartados más:
+Debajo de la ventana, cuatro apartados más:
 
 - **Vencidos en los últimos seis meses.** Ya han acabado; si la renovación no ha salido,
   el órgano la está preparando o ha prorrogado, y es el momento de llamar.
@@ -771,6 +773,12 @@ Debajo de la ventana, tres apartados más:
   estimar cuándo acaban, porque la fuente no publica la duración. No se inventa una
   fecha: van de la adjudicación más antigua a la más reciente.
 - **Encaje dudoso**, plegado.
+- **Sin adjudicar**, plegado. Expedientes que publicaron hasta cuándo iba a durar el contrato
+  pero no dicen quién lo ganó en ningún anuncio, y están resueltos (en PLACSP, también los
+  desiertos y desistidos), anulados o sin resolver. No son contratos que venzan: no cuentan
+  en los totales, en el calendario ni en «Lo que vence» de la Analítica, y no salen en
+  [Hoy](#hoy) ni en los avisos. Sobre la base real eran 6 de 41 a seis meses, y casi la mitad
+  del importe. Se enseñan porque alguno puede tener ganador sin publicar.
 
 **Fechas estimadas.** Cuando la fuente no publica la fecha de fin, se calcula con la
 duración del contrato a partir de la adjudicación o del inicio de ejecución. Si tampoco
@@ -803,7 +811,8 @@ y **Descartar** la quita de la lista; cada una lleva además una nota de una lí
 con Marta, volver en enero»). Se guarda por expediente en tu base. Lo descartado deja de
 salir —la cabecera dice cuántos hay ocultos y «Ver descartados» los enseña—. Si el mismo órgano ha publicado algo después en tus
 perfiles, la tarjeta lo dice («después publicó: …»): puede ser la renovación, y entonces
-ya no toca llamar sino presentarse.
+ya no toca llamar sino presentarse. Si además su relicitación iba con retraso, no dice que
+«aún no ha salido» sino que mires si es eso.
 
 **Relicitación esperada.** Para llamar, lo que importa no es cuándo acaba el contrato
 sino cuándo saldrá el pliego que lo renueva, así que cada tarjeta lo estima:
@@ -815,18 +824,20 @@ sino cuándo saldrá el pliego que lo renueva, así que cada tarjeta lo estima:
   regular; la siguiente se espera a ese mismo intervalo de la última.
 - **Media**: dos publicaciones, o más a un ritmo irregular.
 - **Baja**: sin historia, entre seis y dos meses antes del fin del contrato, que es lo que
-  tarda un pliego en prepararse.
+  tarda un pliego en prepararse. Y también con historia, si el contrato de ahora dura más que
+  el ritmo: RENFE licitaba su correo seguro cada año, pero el último contrato llega a
+  finales de 2030, y hasta entonces no se espera pliego.
 
 Si la ventana ya pasó y no ha salido nada, lo dice («aún no ha salido»: puede estar al
 caer, haberse prorrogado o haber salido con otro título); pasado un año se deja de
 esperar. Las de confianza alta y media salen también en la ficha del organismo y en el
-aviso al abrir cuando falta poco. Sobre la base real salen 3 de confianza alta, 28 de
-media y 153 de baja.
+aviso al abrir cuando falta poco. Sobre la base real salen 4 de confianza alta, 26 de
+media y 188 de baja.
 
 **Exportar Excel** pregunta dónde guardarlo (la próxima vez propone la misma carpeta) y
-baja un `.xlsx` con cuatro hojas: los que vencen en la ventana elegida
-(con 3 meses, menos filas que con 6), los vencidos hace poco, los que no tienen fecha y los
-de encaje dudoso.
+baja un `.xlsx` con cinco hojas: los que vencen en la ventana elegida
+(con 3 meses, menos filas que con 6), los vencidos hace poco, los que no tienen fecha, los
+de encaje dudoso y los que se quedaron sin adjudicar.
 Van enteros, sin el recorte de la pantalla, con lo necesario para entender cada contrato
 —objeto, descripción, órgano, incumbente, importe, duración, fechas, si la de fin es
 estimada y cómo, CPV, la relicitación esperada con su confianza y su porqué, el
@@ -1306,7 +1317,9 @@ Desde la pestaña **«Términos de búsqueda»** de la aplicación. Cada perfil 
 caja por tipo de término, una palabra por línea. Antes de guardar, **«Ver qué
 cambiaría»** te dice cuántas licitaciones entran y salen con los términos nuevos, con
 ejemplos: cambiar una palabra a ciegas sobre más de cien mil registros es la forma más
-rápida de llenar la bandeja de ruido.
+rápida de llenar la bandeja de ruido. Lo que escribes y no guardas sigue ahí si vas a otra
+pestaña y vuelves, con el aviso «Tienes cambios sin guardar»; **«Descartar cambios»** lo deja
+como estaba. Al cerrar la aplicación sí se pierde.
 
 **«Términos que quizá te faltan»**, debajo de los perfiles, busca lo contrario: lo parecido
 que hoy **no** entra. Compara las coincidencias de cada perfil con el resto del mercado IT y

@@ -57,6 +57,38 @@ def _clases_del_js() -> set[str]:
     return clases
 
 
+def _funcion(nombre: str) -> str:
+    """El cuerpo de una función de nivel superior de la interfaz."""
+    return re.split(rf"\nfunction {nombre}\(|\nasync function {nombre}\(", JS)[1].split("\n}\n", 1)[0]
+
+
+class TestTextos(unittest.TestCase):
+    def test_ningun_titulo_se_corta_a_media_palabra(self):
+        """Para acortar un texto está `recortar`, que corta por palabras y pone «…». Lo único
+        que se corta a secas es el nombre del fichero de un PDF y el error de una fuente."""
+        cortes = [(f, m) for f, texto in JS_POR_FICHERO.items()
+                  for m in re.findall(r"\.slice\(0, ?(\d{2,})\)", texto) if int(m) > 16]
+        self.assertEqual(sorted(cortes), [("bandeja.js", "1000"), ("fichas.js", "70")])
+
+    def test_un_plazo_pasado_se_cuenta_en_pasado(self):
+        cuerpo = _funcion("tarjeta")
+        self.assertIn("d < 0 ? 'cerró' : 'cierra'", cuerpo)
+        self.assertIn("d < 0 ? tiempoPasado(-d)", cuerpo)
+        self.assertIn("haceTiempo(desde)", cuerpo)
+
+    def test_lo_vacio_de_hoy_va_plegado_y_al_final(self):
+        self.assertIn("cont.append(...conAlgo, ...vacios)", _funcion("cargarHoy"))
+        vacio = _funcion("bloqueHoyVacio")
+        self.assertIn("crear('details'", vacio)
+        # Las cifras de arriba llevan a su apartado por el id, esté lleno o vacío, y lo abren.
+        self.assertIn("el.id = `bloque-${ancla}`", vacio)
+        self.assertIn("destino.open = true", _funcion("irAAncla"))
+
+    def test_los_ejemplos_de_ajustes_no_se_pintan_como_html(self):
+        """El objeto y el órgano los escribe quien publica el anuncio."""
+        self.assertNotRegex(_funcion("previsualizarAjustes"), r"<li>\$\{[^}]*(objeto|organo)")
+
+
 class TestIds(unittest.TestCase):
     def test_todo_id_que_busca_la_interfaz_existe(self):
         pedidos = set(re.findall(r"\$\('([\w-]+)'\)", JS))
@@ -129,6 +161,17 @@ class TestEstilos(unittest.TestCase):
         # Comparten los id de las tarjetas: con las dos pintadas, las frases no bajaban.
         cuerpo = JS.split("async function cargarFicha()", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("? 'ficha-competidor' : 'ficha-organismo').textContent = ''", cuerpo)
+
+    def test_volver_a_los_terminos_no_borra_lo_escrito(self):
+        """`cargarAjustes` corre cada vez que se entra en la pestaña y vacía las cajas: lo
+        de no perder lo que no se ha guardado va antes de empezar a cargar."""
+        cuerpo = _funcion("cargarAjustes")
+        self.assertLess(cuerpo.index("hayCambiosSinGuardar()"), cuerpo.index("empezarCarga("))
+
+    def test_no_dice_que_no_ha_salido_si_hay_algo_publicado_despues(self):
+        self.assertIn("pildoraRelicitacion(it.relicitacion, it.renovacion)", JS)
+        self.assertRegex(_funcion("pildoraRelicitacion"),
+                         r"renovacion \? '[^']+' : 'aún no ha salido'")
 
     def test_lo_que_webkit_no_sabe_hacer_y_chrome_si(self):
         """La app es WebKit y las pruebas a mano suelen hacerse en Chrome: esto se escapa."""

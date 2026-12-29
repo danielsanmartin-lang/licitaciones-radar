@@ -9,9 +9,10 @@ from datetime import date, datetime
 
 from .. import db
 from ..matching import encaje_de, ENCAJE_DUDOSO, ORDEN_ENCAJE
-from ..model import (normalizar, ORIGEN_FIN_APROXIMADA, ORIGEN_FIN_ESTIMADA,
-                     ORIGEN_FIN_PUBLICADA)
-from ._comun import (_entrada_expedientes, _GRUPO, _normalizar_busqueda, Ambito,
+from ..model import (ESTADO_ANULADA, ESTADO_PREVIO, ESTADO_RESUELTA, ESTADOS_VIVOS, normalizar,
+                     ORIGEN_FIN_APROXIMADA, ORIGEN_FIN_ESTIMADA, ORIGEN_FIN_PUBLICADA)
+from ._comun import (_entrada_expedientes, _GRUPO, _nombre_procedimiento,
+                     _normalizar_busqueda, Ambito,
                      anotar_partners, BASE_FIN_SQL, FIN_SQL, normalizar_empresa,
                      ORIGEN_FIN_SQL)
 
@@ -47,6 +48,37 @@ ESTADOS_PROSPECCION = ("pendiente", "siguiendo", "descartado")
 # Cómo se ordena la ventana: por fecha de fin, o primero lo que mejor encaja (ver
 # `matching.encaje_de`) y dentro de eso por fecha. La pantalla abre por encaje.
 ORDENES_VENCIMIENTOS = ("fecha", "encaje")
+# Los estados en los que un expediente sin adjudicatario no es un contrato: sin resolver,
+# resuelto sin ganador (en PLACSP, «resuelta» es también desierta o desistida) o anulado.
+# Una «adjudicada» que no dice a quién sí lo es: hay contrato y falta el nombre.
+ESTADOS_SIN_CONTRATO = ESTADOS_VIVOS | {ESTADO_RESUELTA, ESTADO_ANULADA}
+
+
+def _estados_sin_adjudicar(con, claves) -> dict[str, str]:
+    """{expediente: su estado} de los que no son un contrato, entre estos `claves`.
+
+    Muchos pliegos publican cuándo iba a acabar el contrato, y con eso se colaban en
+    Vencimientos concursos desiertos y hasta uno todavía en plazo: 6 de 41, casi la mitad
+    del importe. El criterio es el de la Analítica (`_filas_desiertas`): nadie dice quién
+    ganó en NINGÚN anuncio del expediente —case o no con tus perfiles— y el último,
+    dejando aparte los anuncios previos, está en ESTADOS_SIN_CONTRATO.
+    """
+    claves = list(claves)
+    anuncios: dict[str, list] = {}
+    for i in range(0, len(claves), 500):
+        tanda = claves[i:i + 500]
+        for f in con.execute(
+                "SELECT clave_grupo, id, estado, adjudicatario, fecha_publicacion"
+                f" FROM licitaciones WHERE clave_grupo IN ({','.join('?' * len(tanda))})", tanda):
+            anuncios.setdefault(f["clave_grupo"], []).append(f)
+    salida = {}
+    for clave, lista in anuncios.items():
+        ultimo = max(lista, key=lambda a: (a["estado"] != ESTADO_PREVIO,
+                                           a["fecha_publicacion"] or "", a["id"]))["estado"]
+        if ultimo in ESTADOS_SIN_CONTRATO and not any(
+                (a["adjudicatario"] or "").strip() for a in lista):
+            salida[clave] = ultimo
+    return salida
 
 
 def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> list[dict]:
@@ -102,6 +134,7 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
         e = dict(base)
         e.pop("revision")
         e.pop("motivo")
+        e["procedimiento"] = _nombre_procedimiento(e["procedimiento"])
         e["clave"] = clave
         # El mejor de sus anuncios: el de adjudicación suele traer solo el título, y el del
         # pliego, los lotes y la descripción.
@@ -125,6 +158,11 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
                                                   "nota": None, "actualizado_en": None,
                                                   "llamar_el": None}
         salida.append(e)
+    # `sin_adjudicar`: en qué estado se quedó lo que no llegó a ser un contrato, o None.
+    sin_adjudicar = _estados_sin_adjudicar(
+        con, [e["clave"] for e in salida if not e["adjudicatario"]])
+    for e in salida:
+        e["sin_adjudicar"] = sin_adjudicar.get(e["clave"])
     # El incumbente, si es un partner: la renovación se prepara con él, no contra él.
     return anotar_partners(con, salida)
 
@@ -189,7 +227,7 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     """La lista de prospección: contratos ya adjudicados que vencen pronto.
 
     Es la lista para llamar ANTES de que salga el pliego, cuando el incumbente aún no
-    ha renovado. Cuatro apartados:
+    ha renovado. Cinco apartados:
 
     - `items`: los que vencen en los próximos `meses`. Con fecha de fin publicada o, si
       la fuente no la da, estimada a partir de la duración (`fin_origen` dice cuál y
@@ -200,15 +238,18 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
       cuyo título no habla de seguridad (ver `matching.encaje_de`). Salen aparte y no
       cuentan en las ventanas: eran 26 de 142, y entre ellos agroturismo y videoasistencia.
       Lo que ya se ha tocado no se aparta nunca (`en_dudosos`).
+    - `sin_adjudicar`: los que acabarían en la ventana, o habrían acabado hace poco, pero no
+      tienen ganador publicado (ver `_estados_sin_adjudicar`). No son contratos y no cuentan;
+      se enseñan porque alguno puede tenerlo sin publicar.
 
-    `vencidos`, `sin_fecha` y `dudosos` se recortan a `limite_apartados` (None, enteros: la
-    exportación los lleva todos).
+    `vencidos`, `sin_fecha`, `dudosos` y `sin_adjudicar` se recortan a `limite_apartados`
+    (None, enteros: la exportación los lleva todos).
 
     Cada uno lleva su estado de prospección (pendiente, siguiendo o descartado). Los
     descartados en la prospección se cuentan pero no se listan, salvo con
     `ver_descartados`.
 
-    `q` filtra los tres apartados y sus recuentos (ver `_casa_busqueda_prospeccion`), y
+    `q` filtra todos los apartados y sus recuentos (ver `_casa_busqueda_prospeccion`), y
     `solo_partners` deja los que tiene adjudicados un partner, solo o en UTE. El
     calendario de renovaciones (`por_mes`) no: es la foto del ámbito entero.
     """
@@ -276,10 +317,15 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
     futuros, en_ventana, vencidos, sin_fecha = (
         [e for e in lista if not en_dudosos(e)]
         for lista in (futuros, en_ventana, vencidos, sin_fecha))
+    # Y lo que no llegó a adjudicarse, también: no es de nadie, así que no vence.
+    sin_adjudicar = [e for e in en_ventana + vencidos if e["sin_adjudicar"]]
+    futuros, en_ventana, vencidos = (
+        [e for e in lista if not e["sin_adjudicar"]] for lista in (futuros, en_ventana, vencidos))
 
     en_ventana.sort(key=lambda e: (ORDEN_ENCAJE[e["encaje"]] if orden == "encaje" else 0,
                                    e["fecha_fin"], -(e["importe"] or 0), e["id"]))
     dudosos.sort(key=lambda e: (e["fecha_fin"] is None, e["fecha_fin"] or "", e["id"]))
+    sin_adjudicar.sort(key=lambda e: (e["fecha_fin"], e["id"]))
     vencidos.sort(key=lambda e: (e["fecha_fin"], e["id"]), reverse=True)
     sin_fecha.sort(key=lambda e: ((e["fecha_adjudicacion"] or e["primera_publicacion"] or ""),
                                   e["id"]))
@@ -309,6 +355,8 @@ def vencimientos(con: sqlite3.Connection, *, meses: int = 6, limite: int = 200,
         "anios_sin_fecha": ANIOS_SIN_FECHA,
         "dudosos": dudosos[:limite_apartados],
         "dudosos_total": len(dudosos),
+        "sin_adjudicar": sin_adjudicar[:limite_apartados],
+        "sin_adjudicar_total": len(sin_adjudicar),
         "descartados_ocultos": 0 if ver_descartados else ocultos,
     }
 
@@ -401,9 +449,10 @@ INCUMBENTES_POR_MES = 3
 
 def _filas_vencimientos_por_mes(con, ambito: "Ambito | None", meses: int) -> list:
     """Cada expediente que acaba dentro de los próximos `meses`, con su fin más tardío
-    (`fin`, el mes; `fin_dia`, la fecha) y un incumbente."""
+    (`fin`, el mes; `fin_dia`, la fecha) y un incumbente. Sin lo que no se adjudicó, igual
+    que la lista (ver `_estados_sin_adjudicar`)."""
     entrada, params = _entrada_expedientes(ambito)
-    return [
+    filas = [
         {"g": f["g"], "fin": (f["fin_dia"] or "")[:7] or None, "fin_dia": f["fin_dia"],
          "inc": f["inc"]}
         for f in con.execute(
@@ -414,6 +463,8 @@ def _filas_vencimientos_por_mes(con, ambito: "Ambito | None", meses: int) -> lis
             params + [f"+{int(meses)} months"],
         )
     ]
+    fuera = _estados_sin_adjudicar(con, [f["g"] for f in filas if not f["inc"]])
+    return [f for f in filas if f["g"] not in fuera]
 
 
 def vencimientos_por_mes(con: sqlite3.Connection, ambito: "Ambito | None" = None,

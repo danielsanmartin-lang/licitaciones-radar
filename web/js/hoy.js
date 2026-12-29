@@ -192,7 +192,7 @@ function controlLlamar(clave, dia, alGuardar = () => {}) {
 // `radar/consultas/_hoy.py`). Cada cifra de arriba baja a su apartado.
 
 const CUANDO_LLAMAR = (n) => (n === 0 ? 'hoy' : n === 1 ? 'mañana'
-  : n < 0 ? `hace ${plural(-n, 'día', 'días')}` : `en ${n} días`);
+  : n < 0 ? haceTiempo(-n) : `en ${n} días`);
 
 // Una fila de las de llamar: el contrato, quién lo tiene, el contacto y qué hacer con él.
 function filaLlamar(it, { fecha, cerca, pil, partes = [], conDescartar = true }) {
@@ -239,8 +239,11 @@ function filaRelicitacion(it) {
   const r = it.relicitacion;
   const pil = pildora(`confianza ${r.confianza}`, { clase: 'renueva espera' });
   conExplicacion(pil, `Confianza ${r.confianza}`, `${r.motivo}. ${TEXTO_CONFIANZA[r.confianza] || ''}`);
-  return filaLlamar(it, { fecha: ventanaRelicitacion(r), cerca: !r.retrasada, pil,
+  const fila = filaLlamar(it, { fecha: ventanaRelicitacion(r), cerca: !r.retrasada, pil,
     partes: [it.fecha_fin && `acaba el ${fmtFecha(it.fecha_fin)}`] });
+  // Puede ser la renovación: hay que verlo antes de llamar por un pliego que ya salió.
+  if (it.renovacion) fila.querySelector('.detalle').append(' ', pildoraRenovacion(it.renovacion));
+  return fila;
 }
 
 // Un cambio o una adjudicación de lo que sigues. `visto_en` solo lo lleva lo ya confirmado.
@@ -259,10 +262,22 @@ function filaCambio(a) {
   });
 }
 
-function bloqueHoy(titulo, pregunta, ancla, filas, vacio, tope = 5) {
+function bloqueHoy(titulo, pregunta, ancla, filas, opciones = {}) {
   const el = bloqueAnalitica(titulo, pregunta, ancla);
-  if (filas.length) plegable(el, filas, { tope });
-  else nota(el, vacio);
+  plegable(el, filas, { tope: 5, ...opciones });
+  return el;
+}
+
+// Un apartado sin nada: una línea que se abre con la explicación. Con su tarjeta entera,
+// tres vacíos seguidos dejaban los pliegos —lo que sí había que mirar— fuera de la pantalla.
+// Conserva el id: la cifra de arriba sigue llevando a él, y al llegar lo abre (`irAAncla`).
+function bloqueHoyVacio(titulo, pregunta, ancla, vacio, corto = 'nada') {
+  const el = crear('details', 'bloque bloque-plegado');
+  el.id = `bloque-${ancla}`;
+  const linea = crear('summary');
+  linea.append(crear('h3', '', titulo), crear('span', 'bloque-alcance', corto));
+  el.append(linea, crear('p', 'pregunta', pregunta));
+  nota(el, vacio);
   return el;
 }
 
@@ -308,34 +323,41 @@ async function cargarHoy() {
   }
   cont.appendChild(cifras);
 
-  const llamadas = bloqueHoy('Llamadas apuntadas',
+  // Lo que tiene algo va delante y en este orden; lo vacío, plegado y al final.
+  const conAlgo = [];
+  const vacios = [];
+  const apartado = (titulo, pregunta, ancla, filas, vacio, opciones, corto) => {
+    if (filas.length) conAlgo.push(bloqueHoy(titulo, pregunta, ancla, filas, opciones));
+    else vacios.push(bloqueHoyVacio(titulo, pregunta, ancla, vacio, corto));
+  };
+
+  const despues = d.llamadas_despues
+    ? `${plural(d.llamadas_despues, 'llamada', 'llamadas')} más adelante` : '';
+  apartado('Llamadas apuntadas',
     'Las atrasadas, las de hoy y las de los próximos siete días', 'hoy-llamadas',
     d.llamadas.map((ll) => filaLlamar(ll, { fecha: ll.llamar_el, cerca: ll.dias <= 0,
       pil: pildora(CUANDO_LLAMAR(ll.dias), { clase: `renueva ${ll.dias <= 0 ? 'cambia' : 'espera'}` }),
       conDescartar: false })),
-    'Ninguna. Pon un día en «Volver a llamar» —aquí abajo o en Vencimientos— y te avisaré ' +
-    'cuando llegue.');
-  if (d.llamadas_despues) {
-    nota(llamadas, `Y ${plural(d.llamadas_despues, 'llamada', 'llamadas')} más adelante.`);
-  }
-
-  cont.append(
-    llamadas,
-    bloqueHoy('Qué ha cambiado en lo que sigues',
-      `Plazos, documentos y adjudicaciones de los últimos ${d.dias_cambios} días`, 'hoy-cambios',
-      [...cambios, ...d.recientes].map(filaCambio), 'Nada en estos días.'));
-  const cierran = bloqueAnalitica('Cierran pronto',
-    `De lo que sigues o vas a presentar, en los próximos ${d.dias_cierran} días`, 'hoy-cierran');
-  if (d.cierran.length) plegable(cierran, d.cierran.map((it) => tarjeta(it)), { clase: 'lista', que: 'las' });
-  else nota(cierran, 'Nada de lo que sigues cierra en estos días.');
-  cont.append(
-    cierran,
-    bloqueHoy('Pliegos al caer',
-      'Contratos que se repiten y tienen que volver a salir ya o en dos meses: es el momento de llamar',
-      'hoy-caer', d.relicitaciones.map(filaRelicitacion), 'Ninguno en los próximos dos meses.'),
-    bloqueHoy('Pliegos con retraso',
-      'Ya tenían que haber salido. O están al caer, o han prorrogado el contrato: una llamada lo aclara',
-      'hoy-retraso', d.retrasadas.map(filaRelicitacion), 'Ninguno.', 8));
+    'Pon un día en «Volver a llamar» —en un pliego de esta página o en Vencimientos— y te ' +
+    'avisaré cuando llegue.', {}, despues || 'ninguna');
+  if (despues && d.llamadas.length) nota(conAlgo[0], `Y ${despues}.`);
+  apartado('Qué ha cambiado en lo que sigues',
+    `Plazos, documentos y adjudicaciones de los últimos ${d.dias_cambios} días`, 'hoy-cambios',
+    [...cambios, ...d.recientes].map(filaCambio), 'Nada en estos días.');
+  apartado('Cierran pronto',
+    `De lo que sigues o vas a presentar, en los próximos ${d.dias_cierran} días`, 'hoy-cierran',
+    d.cierran.map((it) => tarjeta(it)), 'Nada de lo que sigues cierra en estos días.',
+    { tope: FILAS_A_LA_VISTA, clase: 'lista', que: 'las' });
+  apartado('Pliegos al caer',
+    'Contratos que se repiten y tienen que volver a salir ya o en dos meses: es el momento de llamar',
+    'hoy-caer', d.relicitaciones.map(filaRelicitacion), 'Ninguno en los próximos dos meses.',
+    {}, 'ninguno');
+  apartado('Pliegos con retraso',
+    'Ya tenían que haber salido. O están al caer, o han prorrogado el contrato: una llamada lo ' +
+    'aclara. Si el órgano ha publicado algo después, míralo antes: puede ser la renovación',
+    'hoy-retraso', d.retrasadas.map(filaRelicitacion), 'Ninguno de los que se esperaban.',
+    { tope: 8 }, 'ninguno');
+  cont.append(...conAlgo, ...vacios);
   if (vistaActual === 'hoy') $('cuerpo').scrollTop = altura;
 }
 

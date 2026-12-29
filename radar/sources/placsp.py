@@ -94,7 +94,8 @@ TIPOS_CONTRATO = {
     "50": "Patrimonial",
 }
 
-# TenderingProcessCode-2.08. Ojo: el código 9 (Abierto simplificado) es el más
+# TenderingProcessCode-2.13. Los avisos citan todavía la 2.07, que acaba en el 13, pero desde
+# noviembre de 2026 traen el 14. Ojo: el código 9 (Abierto simplificado) es el más
 # frecuente con diferencia, y es fácil confundirlo con el 10.
 PROCEDIMIENTOS = {
     "1": "Abierto",
@@ -110,6 +111,7 @@ PROCEDIMIENTOS = {
     "11": "Derivado de asociación para la innovación",
     "12": "Basado en sistema dinámico de adquisición",
     "13": "Licitación con negociación",
+    "14": "Abierto simplificado abreviado",
     "100": "Normas internas",
     "999": "Otros",
 }

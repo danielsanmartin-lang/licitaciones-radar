@@ -301,7 +301,7 @@ function vigilarBusqueda() {
           (det.segundos ? ` · ${fmtDuracion(det.segundos)}` : '');
       } else {
         const ultima = (d.progreso || []).filter((l) => !l.startsWith('Evaluando')).pop();
-        $('ultima-busqueda').textContent = ultima ? ultima.slice(0, 90) : 'descargando…';
+        $('ultima-busqueda').textContent = ultima ? recortar(ultima, 90) : 'descargando…';
       }
 
       // Solo los contadores, y no la lista: cada etapa de la carga inicial reevalúa

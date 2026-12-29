@@ -805,12 +805,10 @@ function tarjeta(it) {
     dias.innerHTML = cerrada ? '<small>cerrada</small>' : '<small>sin plazo</small>';
   } else {
     dias.className = d < 0 ? 'dias vencido' : d <= 7 ? 'dias pronto' : 'dias';
-    const n = document.createElement('span');
-    n.textContent = String(d);
-    dias.appendChild(n);
-    const u = document.createElement('small');
-    u.textContent = 'días';
-    dias.appendChild(u);
+    // Con el plazo pasado, cuánto lleva cerrada: «-1778 días» no lo leía nadie.
+    const [n, unidad] = d < 0 ? tiempoPasado(-d) : [d, d === 1 ? 'día' : 'días'];
+    dias.append(crear('span', '', String(n)),
+      crear('small', '', d < 0 ? `${unidad} cerrada` : unidad));
   }
   derecha.appendChild(dias);
 
@@ -819,8 +817,7 @@ function tarjeta(it) {
     const p = document.createElement('div');
     p.className = it.es_nueva ? 'publicada recien' : 'publicada';
     p.textContent = desde === 0 ? 'hoy'
-      : desde === 1 ? 'hace 1 día'
-      : `hace ${desde.toLocaleString('es-ES')} días`;
+      : haceTiempo(desde);
     p.title = 'primera publicación del expediente';
     derecha.appendChild(p);
   }
@@ -838,7 +835,7 @@ function tarjeta(it) {
   // alguien a un contrato ya cerrado.
   if (it.es_nueva) {
     const cuando = desde === 0 ? 'publicada hoy'
-      : `publicada hace ${desde} ${desde === 1 ? 'día' : 'días'}`;
+      : `publicada ${haceTiempo(desde)}`;
     meta.appendChild(pildora('Nueva', { clase: 'nueva', ico: 'ico-destello', titulo: cuando }));
   }
   // `perfil` puede traer varios separados por coma: una licitación de protección de
@@ -877,7 +874,7 @@ function tarjeta(it) {
     const c = d === null ? '' : d < 0 ? 'plazo-vencido' : d <= 7 ? 'plazo-pronto' : 'plazo-ok';
     const texto = it.sda
       ? `${d !== null && d < 0 ? 'admitía' : 'admite'} adhesiones hasta ${fmtFecha(it.fecha_limite_presentacion)}`
-      : `cierra ${fmtFecha(it.fecha_limite_presentacion)}`;
+      : `${d !== null && d < 0 ? 'cerró' : 'cierra'} ${fmtFecha(it.fecha_limite_presentacion)}`;
     meta.appendChild(pildora(texto, { clase: c, ico: 'ico-reloj' }));
   }
   // Delante de «ganó …»: es lo que dice que esto nunca fue una oportunidad para
@@ -888,7 +885,8 @@ function tarjeta(it) {
     meta.appendChild(p);
   }
   if (it.adjudicatario) {
-    meta.appendChild(pildora(`ganó ${it.adjudicatario.slice(0, 38)}`, { clase: 'incumbente' }));
+    meta.appendChild(pildora(`ganó ${recortar(it.adjudicatario, 38)}`,
+                             { clase: 'incumbente', titulo: it.adjudicatario }));
   }
   if (it.partner) meta.appendChild(pildoraPartner(it.partner));
   const conPartners = pildoraPartnersOrgano(it.partners_organo);

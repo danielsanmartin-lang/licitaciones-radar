@@ -5,7 +5,8 @@ from __future__ import annotations
 import sqlite3
 
 from .. import categorias
-from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marca_visita, _preferencia,
+from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marca_visita,
+                     _nombre_procedimiento, _preferencia,
                      DIAS_NUEVA)
 from ._bandeja import anotar_llego_cerrada
 from ._siguiendo import _ultima_visita
@@ -328,6 +329,7 @@ def _resumen_de_ventana(con: sqlite3.Connection, v: dict, periodo: str | None, *
                 continue
             d["primera_publicacion"] = gr["fecha"]
             d["perfil"] = ",".join(sorted(gr["perfiles"]))
+            d["procedimiento"] = _nombre_procedimiento(d["procedimiento"])
             d["dias_restantes"] = _dias_restantes(d.get("fecha_limite_presentacion"))
             dias = _dias_desde(gr["fecha"])
             d["dias_desde_publicacion"] = dias
