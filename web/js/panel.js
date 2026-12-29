@@ -326,7 +326,7 @@ function textoCompetenciaPanel(d) {
   return partes.join(' · ');
 }
 
-function pintarLotesPanel(lotes, terminos) {
+function pintarLotesPanel(lotes) {
   const caja = $('p-lotes');
   if (!lotes || !lotes.length) {
     caja.hidden = true;
@@ -338,19 +338,16 @@ function pintarLotesPanel(lotes, terminos) {
   for (const l of lotes) {
     const item = crear('div', `lote-item${l.encaja ? ' encaja' : ''}`);
     const cab = crear('div', 'lote-cab');
-    const titulo = crear('strong', 'lote-titulo');
     const prefijo = l.lote ? `Lote ${l.lote}` : 'Lote';
-    pintarTextoResaltado(titulo, l.nombre ? `${prefijo} · ${l.nombre}` : prefijo, terminos);
-    cab.appendChild(titulo);
+    cab.appendChild(crear('strong', 'lote-titulo',
+      l.nombre ? `${prefijo} · ${l.nombre}` : prefijo));
     if (l.encaja) cab.appendChild(pildora('Encaja', { clase: 'lote-ok' }));
     if (l.importe !== null && l.importe !== undefined) {
       cab.appendChild(crear('span', 'lote-imp', fmtImporte(l.importe)));
     }
     item.appendChild(cab);
     if (l.descripcion && l.descripcion !== l.nombre) {
-      const desc = crear('p', 'lote-desc');
-      pintarTextoResaltado(desc, l.descripcion, terminos);
-      item.appendChild(desc);
+      item.appendChild(crear('p', 'lote-desc', l.descripcion));
     }
     const detalles = [];
     if (l.cpv && l.cpv.length) detalles.push(`CPV ${l.cpv.join(', ')}`);
@@ -424,12 +421,16 @@ async function abrirPanel(id) {
     ['DIR3', d.dir3],
     ['Contacto órgano', hayContacto ? '__contacto__' : ''],
     ['Expediente', d.expediente],
-    // «De licitación» y no «Importe» a secas: es el valor estimado o el presupuesto base,
-    // lo que se licita, y unas líneas más abajo, al lado de «Importe adjudicado», se leían
-    // como dos versiones de la misma cifra. Si la fuente solo publica la adjudicación,
-    // `importe_referencia` es esa misma cifra y aquí no se repite; sin ninguna de las
-    // dos, «sin importe», como siempre.
-    ['Importe de licitación', (d.valor_estimado || d.importe_sin_iva || !d.importe_adjudicacion)
+    // El presupuesto base manda, y debajo la otra cifra publicada con su nombre (ver
+    // `consultas.anotar_presupuesto`). Sin presupuesto base, lo que haya: «de licitación» y
+    // no «Importe» a secas porque unas líneas más abajo, al lado de «Importe adjudicado»,
+    // se leían como dos versiones de la misma cifra. Si la fuente solo publica la
+    // adjudicación, `importe_referencia` es esa misma cifra y aquí no se repite; sin
+    // ninguna, «sin importe», como siempre.
+    ['Presupuesto base', d.presupuesto_base ? fmtImporte(d.presupuesto_base) : ''],
+    ...(d.otro_importe ? [[d.otro_importe.etiqueta, fmtImporte(d.otro_importe.valor)]] : []),
+    ['Importe de licitación', !d.presupuesto_base
+      && (d.valor_estimado || d.importe_sin_iva || !d.importe_adjudicacion)
       ? fmtImporte(d.importe_referencia) : ''],
     // Sin fecha, fuera: `fmtFecha` devuelve «—» y el filtro de abajo no lo quitaba, así
     // que un contrato adjudicado enseñaba «Fin de plazo —».
@@ -465,7 +466,7 @@ async function abrirPanel(id) {
   // competitiva (criterios o nº de ofertas).
   const impResumen = d.importe_adjudicacion
     ? ['Adjudicado', fmtImporte(d.importe_adjudicacion)]
-    : ['Importe', fmtImporte(d.importe_referencia)];
+    : [d.presupuesto_base ? 'Presupuesto base' : 'Importe', fmtImporte(d.importe_referencia)];
   let plazoResumen = ['Estado', d.estado || '—'];
   if (d.sda && d.dias_restantes !== null && d.dias_restantes !== undefined && d.dias_restantes >= 0) {
     plazoResumen = ['Adhesiones SDA', fmtFecha(d.fecha_limite_presentacion)];
@@ -533,8 +534,7 @@ async function abrirPanel(id) {
     resPanel.appendChild(kpi);
   }
 
-  const terminos = terminosParaResaltar(d.motivo, consultaActivaVista());
-  pintarTextoResaltado(cont.querySelector('h2'), d.objeto || '(sin objeto)', terminos);
+  cont.querySelector('h2').textContent = d.objeto || '(sin objeto)';
   const ambitoFicha = d.perfil || !TEMAS.toda_la_it ? '' : 'categoria:' + TEMAS.toda_la_it.clave;
   for (const [k, v] of campos) {
     const dd = cont.querySelector(`dd[data-c="${k}"]`);
@@ -594,7 +594,7 @@ async function abrirPanel(id) {
   if (d.descripcion) {
     const p = document.createElement('p');
     p.className = 'descripcion';
-    pintarTextoResaltado(p, d.descripcion, terminos);
+    p.textContent = d.descripcion;
     $('p-motivo').after(p);
   }
   const cerrada = explicacionLlegoCerrada(d);
@@ -604,7 +604,7 @@ async function abrirPanel(id) {
       `${cerrada.etiqueta}. ${cerrada.largo}`;
   }
 
-  pintarLotesPanel(d.lotes_detalle, terminos);
+  pintarLotesPanel(d.lotes_detalle);
   pintarCriteriosPanel(d.criterios);
   pintarBajasPanel(d.bajas);
   pintarPartnersPanel(d);

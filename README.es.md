@@ -543,6 +543,14 @@ qué está en ese sitio de la lista, ahora que la bandeja abre por lo último pu
 De cada licitación se ve el órgano, el importe, el plazo y los enlaces a los pliegos
 oficiales.
 
+**El importe es el presupuesto base**, sin IVA, siempre que se publique, y al lado, más
+discreto, el **valor estimado** si es otra cifra: ese suma las prórrogas y modificaciones
+posibles, y un contrato de 68.050 € podía salir como de 139.503 €. La ficha enseña las dos
+con su nombre, y el filtro por importe, la ordenación y las exportaciones usan la que se ve
+delante. TED no publica presupuesto base: si el expediente está también en PLACSP o en
+Cataluña se toma el de allí, y si no, sale el valor estimado. La Analítica y el
+`importe_minimo` de los perfiles siguen con el valor estimado.
+
 En la fila de píldoras van **las dos fechas juntas**: «publicada 17 sept 2026» y
 «cierra 02 oct 2026». La de arriba a la derecha dice la antigüedad («hace 5 días»), que
 es para ordenar de un vistazo; esta dice el día, que es lo que se pregunta al mirar la
@@ -1354,7 +1362,7 @@ usable en lugar de un vertedero:
 | `contexto_requerido` | Lo que confirma que va de seguridad: `ciberseguridad`, `malware`, `iso 27001`… |
 | `cpv_prefijos` | Suman puntos, pero **nunca** aceptan por sí solos. Acotan la familia: `72500000` cubre todo el grupo `725*`, incluido `72514300`. |
 | `excluir` | Manda sobre todo lo demás. |
-| `importe_minimo` | Solo descarta cuando el importe se conoce. |
+| `importe_minimo` | Solo descarta cuando el importe se conoce. Se compara con el valor estimado, no con el presupuesto base. |
 | `terminos_consulta` | Lo que se le pregunta a TED y Cataluña, que filtran en su servidor. |
 
 Cinco cosas aprendidas peleando con los datos reales, y que conviene respetar al

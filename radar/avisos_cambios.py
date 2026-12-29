@@ -17,7 +17,7 @@ Se compara lo que importa con lo que había la última vez que se enseñó, por 
 - anulación: algún anuncio anulado o desistido.
 - resuelta / desierta: el expediente pasa a estado `resuelta`.
 - evaluación: el expediente pasa a fase de `evaluacion`.
-- importe: cambio en el importe de referencia / presupuesto.
+- importe: cambio en el presupuesto base o, si no se publica, en el valor estimado.
 - cierre inminente: quedan `DIAS_CIERRE_INMINENTE` (3) días o menos para el cierre de un
   expediente vivo que sigues.
 
@@ -40,6 +40,10 @@ from .model import (
 # Cuántos días antes del cierre se lanza el recordatorio de cierre inminente.
 DIAS_CIERRE_INMINENTE = 3
 
+# Se sube cuando cambia QUÉ importe se guarda en la foto: ver `_pasar_importes`.
+VERSION_IMPORTE = "1"
+CLAVE_IMPORTE = "version_importe_avisos"
+
 
 def _dias_hasta(fecha_iso: str | None, hoy: date) -> int | None:
     if not fecha_iso:
@@ -50,13 +54,29 @@ def _dias_hasta(fecha_iso: str | None, hoy: date) -> int | None:
         return None
 
 
+def _importe_de(filas, cara) -> float | None:
+    """El importe del expediente que se vigila: el mismo que enseña la tarjeta.
+
+    El presupuesto base del anuncio más reciente que lo publica, y no el del más reciente a
+    secas: TED no lo publica, y un anuncio suyo posterior al de PLACSP se habría leído como
+    un cambio de presupuesto. Sin ninguno, el valor estimado.
+    """
+    sin_previas = [f for f in filas if f["estado"] != ESTADO_PREVIO]
+    base = next((f["importe_sin_iva"] for f in sin_previas
+                 if f["fuente"] != "ted" and (f["importe_sin_iva"] or 0) > 0), None)
+    if base is not None:
+        return base
+    return next((f["importe_referencia"] for f in sin_previas
+                 if f["importe_referencia"] is not None), cara["importe_referencia"])
+
+
 def _foto(con, clave: str, hoy: date | None = None) -> dict | None:
     """Lo que se compara del expediente, y la ficha que se enseña."""
     donde, params = _donde(clave)
     filas = con.execute(
         f"""SELECT id, objeto, organo, estado, estado_origen, fecha_limite_presentacion,
                    urls_pliegos, fecha_publicacion, fecha_actualizacion,
-                   importe_referencia, importe_sin_iva, valor_estimado
+                   importe_referencia, importe_sin_iva, fuente
               FROM licitaciones WHERE {donde}
              ORDER BY COALESCE(fecha_actualizacion, fecha_publicacion) DESC, id DESC""",
         params,
@@ -74,11 +94,7 @@ def _foto(con, clave: str, hoy: date | None = None) -> dict | None:
         pliegos += [u for u in urls if isinstance(u, str) and u not in pliegos]
     # La cara: el anuncio que no es la consulta previa, como en `avisos_adjudicacion`.
     cara = next((f for f in filas if f["estado"] != ESTADO_PREVIO), filas[0])
-    importe = next(
-        (f["importe_referencia"] for f in filas
-         if f["importe_referencia"] is not None and f["estado"] != ESTADO_PREVIO),
-        cara["importe_referencia"],
-    )
+    importe = _importe_de(filas, cara)
     hoy_d = hoy or date.today()
     dias = _dias_hasta(plazo, hoy_d)
     cierre_inminente = (
@@ -233,12 +249,34 @@ def reconocer(con, lic_id: int, hoy: date | None = None) -> int:
     return _apuntar(con, fotos)
 
 
+def _pasar_importes(con, guardadas: dict[str, dict], hoy: date) -> None:
+    """Rehace, una vez, el importe de las fotos que guardaban el valor estimado.
+
+    Hasta la 2.18.0 la foto llevaba el valor estimado. Comparado con el presupuesto base,
+    todo lo que se sigue habría avisado al actualizar de un «Importe modificado» que no ha
+    ocurrido. A cambio, un cambio de importe real que estuviera justo entonces sin enseñar
+    no se avisa: no se sabe cuál era el presupuesto base de antes.
+    """
+    if db.leer_preferencia(con, CLAVE_IMPORTE) == VERSION_IMPORTE:
+        return
+    nuevos = []
+    for clave, g in guardadas.items():
+        if g.get("importe") is None:
+            continue
+        foto = _foto(con, clave, hoy=hoy)
+        if foto and foto["importe"] is not None:
+            nuevos.append((foto["importe"], clave))
+    con.executemany("UPDATE avisos_cambios SET importe = ? WHERE clave = ?", nuevos)
+    db.escribir_preferencia(con, CLAVE_IMPORTE, VERSION_IMPORTE)
+
+
 def preparar(con, hoy: date | None = None) -> int:
     """La foto de lo que se sigue y aún no tiene ninguna (o le faltan columnas nuevas).
     En cada arranque: es barato (solo lo que sigues) y recoge lo seguido por caminos
     que no pasan por `reconocer`."""
     hoy_d = hoy or date.today()
     guardadas = _guardadas(con)
+    _pasar_importes(con, guardadas, hoy_d)
     fotos_nuevas = [f for f in (_foto(con, c, hoy=hoy_d) for c in _claves_seguidas(con)
                                 if c not in guardadas) if f]
     n = _apuntar(con, fotos_nuevas, solo_nuevas=True)

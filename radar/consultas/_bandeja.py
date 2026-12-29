@@ -18,8 +18,8 @@ from ._comun import (_CERRADOS_SQL, _codigos_cpv, _condicion_viva, _DESDE_BANDEJ
                      _MEMO_FICHAS, _MEMO_FICHAS_MAXIMO, _nombre_procedimiento,
                      _normalizar_busqueda, _PLAZO_SIN_VENCER, _SEPARADORES_EMPRESAS,
                      _VISIBLE, Ambito, CPV_DEL_PRODUCTO, DIAS_NUEVA, DIVISIONES_CPV,
-                     ESTADOS_CERRADOS, ESTADOS_PROTEGIDOS, anotar_partners, claves_partner,
-                     normalizar_empresa, ORDEN_POR_DEFECTO, ORDENES, partner_de)
+                     ESTADOS_CERRADOS, ESTADOS_PROTEGIDOS, IMPORTE_SQL, anotar_partners,
+                     anotar_presupuesto, claves_partner, normalizar_empresa, ORDEN_POR_DEFECTO, ORDENES, partner_de)
 
 
 _RE_PALABRA = re.compile(r"\w+", re.UNICODE)
@@ -182,7 +182,7 @@ def _condiciones(
     if fuente:
         where.append("l.fuente LIKE ?")
         params.append(f"{fuente}%")
-    importe = _IMPORTE_POR_LOTE if por_lote else "l.importe_referencia"
+    importe = _IMPORTE_POR_LOTE if por_lote else IMPORTE_SQL
     if importe_min:
         where.append(f"{importe} >= ?")
         params.append(importe_min)
@@ -316,7 +316,7 @@ def _es_dia(valor: str) -> bool:
 # El importe con el que la Bandeja filtra: el de los lotes que encajan, si de la
 # licitación solo encajan algunos lotes, o el de la licitación. Solo donde la consulta
 # une `matches` como `m` (la Bandeja y su contador): «Otras» no tiene coincidencias.
-_IMPORTE_POR_LOTE = "COALESCE(m.importe_lotes, l.importe_referencia)"
+_IMPORTE_POR_LOTE = f"COALESCE(m.importe_lotes, {IMPORTE_SQL})"
 
 # Valores del filtro de sistemas dinámicos de adquisición. «vigentes»: los SDA que aún
 # admiten adhesiones (fin de plazo sin pasar, o sin fecha). No se mira el estado: PLACSP
@@ -328,7 +328,7 @@ SDA_SIN = "sin"
 def _condiciones_mas_filtros(con, where: list, params: list, *, organo, empresa, cpv,
                              procedimiento, publicada_desde, publicada_hasta,
                              importe_max, sda=None, nivel_admin=None, partner=False,
-                             importe="l.importe_referencia") -> None:
+                             importe=IMPORTE_SQL) -> None:
     """Añade a `where` los de «Más filtros». Todos van por anuncio, como los de siempre,
     salvo las fechas, que van por expediente: «publicada» es la PRIMERA publicación, la de
     la píldora de la tarjeta y la de la Analítica, y la adjudicación de un pliego de 2024
@@ -579,7 +579,7 @@ def bandeja(
                    group_concat(m.motivo, '  ||  ') AS motivo,
                    MAX(m.lotes) AS lotes_encajan,
                    MAX(m.importe_lotes) AS importe_lotes,
-                   COALESCE(MAX(m.importe_lotes), l.importe_referencia) AS importe_orden,
+                   COALESCE(MAX(m.importe_lotes), {IMPORTE_SQL}) AS importe_orden,
                    COALESCE(r.estado, 'nuevo') AS estado_revision,
                    r.asignado_a, r.notas, r.motivo_descarte,
                    CASE
@@ -623,6 +623,7 @@ def bandeja(
 
     items = enlaces.anotar(con, [_preparar_item(dict(f)) for f in filas])
     anotar_llego_cerrada(con, items)
+    anotar_presupuesto(con, items)
     anotar_partners(con, items)
     return {"total": total, "total_sin_filtros": total_sin_filtros, "items": items}
 
@@ -904,4 +905,5 @@ def _tarjetas(con, expedientes: list[dict]) -> list[dict]:
         d["primera_publicacion"] = e["primera_publicacion"]
         items.append(_preparar_item(d))
     orden = {e["id"]: i for i, e in enumerate(expedientes)}
-    return anotar_partners(con, enlaces.anotar(con, sorted(items, key=lambda d: orden[d["id"]])))
+    items.sort(key=lambda d: orden[d["id"]])
+    return anotar_partners(con, anotar_presupuesto(con, enlaces.anotar(con, items)))

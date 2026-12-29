@@ -571,6 +571,14 @@ place in the list, now that the inbox opens sorted by most recently published. F
 tender you see the contracting authority, the value, the deadline and links to the
 official tender documents.
 
+**The value is the base budget** («presupuesto base»), excluding VAT, whenever it is
+published, with the **estimated value** next to it, more discreetly, if it is a different
+figure: that one adds possible extensions and modifications, and a €68,050 contract could
+show up as €139,503. The record shows both by name, and the value filter, the sorting and
+the exports use the one shown first. TED does not publish a base budget: if the procurement
+file is also in PLACSP or Catalonia it is taken from there, and otherwise the estimated
+value is shown. Analytics and the profiles' `importe_minimo` still use the estimated value.
+
 The row of pills shows **both dates together**: «publicada 17 sept 2026» (published
 17 Sept 2026) and «cierra 02 oct 2026» (closes 02 Oct 2026). The one at the top right
 gives the age («hace 5 días», 5 days ago), which is for sorting at a glance; this one
@@ -1413,7 +1421,7 @@ rather than a dumping ground:
 | `contexto_requerido` | What confirms it is about security: `ciberseguridad`, `malware`, `iso 27001`… |
 | `cpv_prefijos` | Add points, but **never** accept a tender on their own. They narrow down the family: `72500000` covers the whole `725*` group, including `72514300`. |
 | `excluir` | Overrides everything else. |
-| `importe_minimo` | Only discards when the value is known. |
+| `importe_minimo` | Only discards when the value is known. Compared with the estimated value, not the base budget. |
 | `terminos_consulta` | What is sent as a query to TED and Catalonia, which filter on their own servers. |
 
 Five things learnt from wrestling with the real data, which are worth respecting when

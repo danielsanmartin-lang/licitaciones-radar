@@ -6,7 +6,7 @@ import sqlite3
 
 from .. import categorias
 from ._comun import (_dias_desde, _dias_restantes, _GRUPO, _marca_visita,
-                     _nombre_procedimiento, _preferencia,
+                     _nombre_procedimiento, _preferencia, anotar_presupuesto,
                      DIAS_NUEVA)
 from ._bandeja import anotar_llego_cerrada
 from ._siguiendo import _ultima_visita
@@ -336,4 +336,5 @@ def _resumen_de_ventana(con: sqlite3.Connection, v: dict, periodo: str | None, *
             d["es_nueva"] = dias is not None and 0 <= dias <= DIAS_NUEVA
             salida["items"].append(d)
         anotar_llego_cerrada(con, salida["items"])
+        anotar_presupuesto(con, salida["items"])
     return salida

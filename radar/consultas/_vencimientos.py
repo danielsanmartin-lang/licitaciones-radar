@@ -13,8 +13,8 @@ from ..model import (ESTADO_ANULADA, ESTADO_PREVIO, ESTADO_RESUELTA, ESTADOS_VIV
                      ORIGEN_FIN_APROXIMADA, ORIGEN_FIN_ESTIMADA, ORIGEN_FIN_PUBLICADA)
 from ._comun import (_entrada_expedientes, _GRUPO, _nombre_procedimiento,
                      _normalizar_busqueda, Ambito,
-                     anotar_partners, BASE_FIN_SQL, FIN_SQL, normalizar_empresa,
-                     ORIGEN_FIN_SQL)
+                     anotar_partners, BASE_FIN_SQL, FIN_SQL, IMPORTE_CONTRATO_SQL,
+                     normalizar_empresa, ORIGEN_FIN_SQL)
 
 
 EN_VENTANA = (
@@ -104,7 +104,7 @@ def _expedientes_prospeccion(con: sqlite3.Connection, perfil: str | None) -> lis
                    l.procedimiento, l.descripcion,
                    l.num_ofertas, l.prorroga_texto, l.prorroga_meses,
                    l.organo_telefono, l.organo_email, l.nivel_admin, l.organo_padre,
-                   COALESCE(l.importe_adjudicacion, l.importe_referencia) AS importe,
+                   {IMPORTE_CONTRATO_SQL} AS importe,
                    group_concat(DISTINCT m.perfil) AS perfil,
                    group_concat(m.motivo, ' || ') AS motivo,
                    COALESCE(r.estado, 'nuevo') AS revision

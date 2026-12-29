@@ -3018,14 +3018,7 @@ summary.apartado-titulo { cursor: pointer; }
  * que es lo que hace scroll en pantalla. */
 .solo-impresion { display: none; }
 
-/* --- Resaltado, píldoras enriquecidas, lotes, criterios, documentos y contacto --- */
-mark.resaltado {
-  background: var(--ambar-tenue);
-  color: inherit;
-  border-radius: 3px;
-  padding: 0 2px;
-}
-
+/* --- Píldoras enriquecidas, lotes, criterios, documentos y contacto --- */
 .pill.criterios { background: var(--turquesa-tenue); color: var(--turquesa); }
 .pill.criterios-precio { background: var(--ambar-tenue); color: var(--ambar); }
 .pill.ofertas { background: var(--relleno); color: var(--texto-sec); }
